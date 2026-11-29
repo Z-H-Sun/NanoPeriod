@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+"""Loading a Qt binding and hiding the differences between bindings.
+
+NanoPeriod is developed against PyQt6.  The other bindings differ from it in
+a handful of well-known places, all of which are dealt with here, so that
+``gui_qt.py`` contains no version checks:
+
+===========================  ==================================================
+difference                   handled by
+===========================  ==================================================
+which package to import      :func:`load` tries PyQt6, PySide6, PyQt5, PySide2
+                             and PyQt4 (or what the ``QT_API`` environment
+                             variable asks for)
+widgets live in ``QtGui``    :attr:`QtBinding.QtWidgets` (Qt 4)
+enumerations are scoped      :meth:`QtBinding.enum`
+(``Qt.CursorShape.X`` versus
+``Qt.X``)
+``exec()`` versus            :meth:`QtBinding.exec_`
+``exec_()``
+file dialogs return a tuple  :meth:`QtBinding.open_file_name`
+or a string
+Matplotlib canvas module     :attr:`QtBinding.FigureCanvas`,
+                             :attr:`QtBinding.NavigationToolbar`
+high-DPI scaling opt-in      :meth:`QtBinding.application` (Qt 5)
+window icon twice too large  :meth:`QtBinding.set_window_icon` (Qt 5 with
+                             monitors of different scaling)
+===========================  ==================================================
+
+Only PyQt6 and PySide6 are exercised by the test-suite; PyQt5/PySide2/PyQt4
+support is written to the documented API differences but untested.
+
+Two bindings must never be mixed in one process, so once a binding has been
+imported (by this module or by anybody else) it is the only one considered.
+"""
+
+import os
+import sys
+from importlib import import_module
+
+__all__ = ["QtBinding", "QtUnavailable", "load", "BINDINGS"]
+
+#: name, Qt major version, module holding the widgets, Matplotlib backends to try
+BINDINGS = (
+    ("PyQt6", 6, "QtWidgets", ("backend_qtagg",)),
+    ("PySide6", 6, "QtWidgets", ("backend_qtagg",)),
+    ("PyQt5", 5, "QtWidgets", ("backend_qtagg", "backend_qt5agg")),
+    ("PySide2", 5, "QtWidgets", ("backend_qtagg", "backend_qt5agg")),
+    ("PyQt4", 4, "QtGui", ("backend_qt4agg",)),
+)
+
+_loaded = None
+
+
+class QtUnavailable(ImportError):
+    """No usable Qt binding (with a matching Matplotlib backend) was found."""
+
+
+class QtBinding(object):
+    """A loaded Qt binding.
+
+    Attributes
+    ----------
+    name : str
+        ``"PyQt6"``, ``"PySide6"``, ...
+    major : int
+        Qt major version (6, 5 or 4).
+    QtCore, QtGui, QtWidgets : module
+        The Qt modules.  ``QtWidgets`` is ``QtGui`` for Qt 4.
+    Qt : class
+        The ``QtCore.Qt`` namespace.
+    FigureCanvas, NavigationToolbar : class
+        Matplotlib's canvas widget and its toolbar for this binding.
+    """
+
+    def __init__(self, name, major, core, gui, widgets, backend):
+        self.name = name
+        self.major = major
+        self.QtCore = core
+        self.QtGui = gui
+        self.QtWidgets = widgets
+        self.Qt = core.Qt
+        self.FigureCanvas = backend.FigureCanvasQTAgg
+        self.NavigationToolbar = backend.NavigationToolbar2QT
+
+    # -- enumerations ------------------------------------------------------
+    @staticmethod
+    def enum(owner, group, name):
+        """Look up an enumeration value in either spelling.
+
+        ``enum(Qt, "CursorShape", "CrossCursor")`` returns
+        ``Qt.CursorShape.CrossCursor`` where enumerations are scoped (Qt 6)
+        and ``Qt.CrossCursor`` otherwise.
+        """
+        scoped = getattr(owner, group, None)
+        if scoped is not None and hasattr(scoped, name):
+            return getattr(scoped, name)
+        return getattr(owner, name)
+
+    def qt_enum(self, group, name):
+        """Shorthand for an enumeration of the ``Qt`` namespace."""
+        return self.enum(self.Qt, group, name)
+
+    # -- small behavioural differences --------------------------------------
+    @staticmethod
+    def exec_(target):
+        """Run an event loop or a modal dialog (``exec`` is ``exec_`` before Qt 6)."""
+        run = getattr(target, "exec", None) or getattr(target, "exec_")
+        return run()
+
+    def application(self, arguments):
+        """Return the running ``QApplication`` or create one."""
+        application = self.QtWidgets.QApplication.instance()
+        if application is None:
+            if self.major == 5:
+                # Qt 6 scales for high-DPI screens by itself; Qt 5 must be asked
+                # before the application object exists.
+                for attribute in ("AA_EnableHighDpiScaling", "AA_UseHighDpiPixmaps"):
+                    if hasattr(self.Qt, attribute):
+                        self.QtCore.QCoreApplication.setAttribute(getattr(self.Qt, attribute))
+                # Qt 5 rounds scale factors to whole numbers by default, so a
+                # 150 % monitor is treated as 200 %: everything is drawn too
+                # large there and the true scaling can no longer be told.
+                # Use the exact factor, as Qt 6 does (available from Qt 5.14).
+                policy = getattr(self.Qt, "HighDpiScaleFactorRoundingPolicy", None)
+                setter = getattr(self.QtGui.QGuiApplication,
+                                 "setHighDpiScaleFactorRoundingPolicy", None)
+                if policy is not None and setter is not None:
+                    setter(policy.PassThrough)
+            application = self.QtWidgets.QApplication(list(arguments))
+        return application
+
+    def set_window_icon(self, window, icon):
+        """Give a top-level window (already shown) its icon.
+
+        Qt 6 needs nothing special.  Qt 5 has a flaw when high-DPI pixmaps
+        are enabled (as they are here, and as Matplotlib does): the images
+        handed to the window system for the title bar and the task bar are
+        enlarged by the highest scale factor of *any* connected screen,
+        although the sizes requested are already in device pixels.  With a
+        200 % monitor attached, a window on a 100 % monitor then gets the
+        32 px image where 16 px was asked for, and 64 px instead of 32 px.
+        The setting is read at the moment the icon is installed, so it is
+        switched off just for that call.
+        """
+        attribute = getattr(self.Qt, "AA_UseHighDpiPixmaps", None) if self.major == 5 else None
+        application = self.QtCore.QCoreApplication
+        if attribute is None or not application.testAttribute(attribute):
+            window.setWindowIcon(icon)
+            return
+        application.setAttribute(attribute, False)
+        try:
+            window.setWindowIcon(icon)
+        finally:
+            application.setAttribute(attribute, True)
+
+    def open_file_name(self, parent, caption, directory, filters):
+        """``QFileDialog.getOpenFileName`` returning just the path (or ``""``).
+
+        PyQt5 and later return ``(path, selected_filter)``; PyQt4 returns the
+        path alone.
+        """
+        result = self.QtWidgets.QFileDialog.getOpenFileName(parent, caption, directory, filters)
+        if isinstance(result, tuple):
+            result = result[0]
+        return str(result or "")
+
+    def shift_held(self, qt_event):
+        """True if Shift was down when *qt_event* (mouse or key) happened."""
+        try:
+            modifiers = qt_event.modifiers()
+        except (AttributeError, RuntimeError):
+            return None
+        shift = self.qt_enum("KeyboardModifier", "ShiftModifier")
+        try:
+            return bool(modifiers & shift)
+        except TypeError:
+            return bool(int(modifiers) & int(shift))
+
+
+def _already_imported():
+    return [entry for entry in BINDINGS if entry[0] + ".QtCore" in sys.modules]
+
+
+def _candidates(preferred):
+    """Bindings to try, in order."""
+    loaded = _already_imported()
+    if len(loaded) > 1:
+        raise QtUnavailable("More than one Qt binding is already imported (%s); they cannot "
+                            "be mixed." % ", ".join(entry[0] for entry in loaded))
+    if loaded:
+        return loaded
+    wanted = (preferred or os.environ.get("QT_API") or "").strip().lower()
+    if wanted:
+        chosen = [entry for entry in BINDINGS if entry[0].lower() == wanted]
+        if not chosen:
+            raise QtUnavailable("Unknown Qt binding %r; choose one of %s."
+                                % (wanted, ", ".join(entry[0] for entry in BINDINGS)))
+        return chosen
+    return list(BINDINGS)
+
+
+def load(preferred=None):
+    """Import a Qt binding together with its Matplotlib canvas.
+
+    Parameters
+    ----------
+    preferred : str, optional
+        Name of the binding to use (case-insensitive).  By default the
+        ``QT_API`` environment variable is honoured, and otherwise the first
+        binding that can be imported wins.
+
+    Returns
+    -------
+    QtBinding
+        The same object on every call.
+
+    Raises
+    ------
+    QtUnavailable
+        If no binding could be loaded; the message lists what went wrong.
+    """
+    global _loaded
+    if _loaded is not None:
+        return _loaded
+    problems = []
+    for name, major, widgets_name, backends in _candidates(preferred):
+        try:
+            core = import_module(name + ".QtCore")
+            gui = import_module(name + ".QtGui")
+            widgets = import_module(name + "." + widgets_name)
+        except Exception as error:               # ImportError, or a broken installation
+            problems.append("%s: %s" % (name, error))
+            if name + ".QtCore" in sys.modules:
+                break                            # half-loaded: no other binding may follow
+            continue
+        # Make Matplotlib use the binding that was just imported.
+        os.environ["QT_API"] = name.lower()
+        backend = None
+        for backend_name in backends:
+            try:
+                backend = import_module("matplotlib.backends." + backend_name)
+                break
+            except Exception as error:
+                problems.append("%s with Matplotlib %s: %s" % (name, backend_name, error))
+        if backend is None:
+            break                                # the binding is loaded; cannot try another
+        _loaded = QtBinding(name, major, core, gui, widgets, backend)
+        return _loaded
+    raise QtUnavailable("No usable Qt binding found. "
+                        + ("; ".join(problems) if problems else
+                           "Install PyQt6 (or PySide6, PyQt5, PySide2)."))

@@ -1,0 +1,230 @@
+# -*- coding: utf-8 -*-
+"""The contract between the application logic and a GUI toolkit.
+
+Architecture
+------------
+The user interface is split in three layers so that toolkits can be exchanged
+the way Matplotlib exchanges its backends::
+
+    gui_controller.Controller      what the program does      (toolkit-neutral)
+    gui_image_panel.ImagePanel     image display and ROI      (toolkit-neutral,
+                                                               pure Matplotlib)
+    gui_qt.QtBackend / QtView      windows, buttons, dialogs  (toolkit-specific)
+
+Everything that is drawn (the micrograph with its region of interest, and
+the result figure) is a Matplotlib figure, and all mouse handling goes
+through Matplotlib's own event system.  A toolkit therefore only has to
+provide the *chrome*: a window with a few buttons and text fields, a file
+dialog, an error box, and a Matplotlib canvas widget.  That contract is the
+two abstract classes below; ``gui_qt.py`` implements them for Qt.  Adding Tk
+means writing a ``gui_tk.py`` with a ``TkBackend`` and registering it in
+:data:`BACKENDS`; nothing else needs to change.
+
+The view is *passive*: it never decides anything.  It forwards user actions
+to the controller (``controller.open_dialog()``, ``controller.analyze()``,
+...) and displays what the controller tells it to.
+"""
+
+from importlib import import_module
+
+__all__ = ["CURSORS", "View", "Backend", "BackendUnavailable", "BACKENDS", "load_backend",
+           "shift_from_event"]
+
+#: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
+CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_nesw",
+           "rotate", "wait")
+
+
+class BackendUnavailable(RuntimeError):
+    """The requested GUI toolkit cannot be used on this system."""
+
+
+def shift_from_event(event):
+    """Whether Shift was held during a Matplotlib event, toolkit-independently.
+
+    Newer Matplotlib versions report the modifiers of mouse events directly;
+    older ones only know the last key pressed while the canvas had the
+    keyboard focus.  A view may override :meth:`View.shift_pressed` with a
+    more reliable, toolkit-specific test.
+    """
+    modifiers = getattr(event, "modifiers", None)
+    if modifiers is not None:
+        return "shift" in modifiers
+    key = getattr(event, "key", None) or ""
+    return "shift" in key.split("+")
+
+
+class View(object):
+    """Abstract main window.  One instance per application.
+
+    A view is created by :meth:`Backend.create_view` and receives the
+    controller, whose public methods it calls in response to user actions:
+
+    ==========================  ===========================================
+    user action                 controller method
+    ==========================  ===========================================
+    "Open" button, Ctrl+O       ``open_dialog()``
+    file dropped on the window  ``open_image(path)``
+    "Auto contrast" toggled     ``set_auto_contrast(bool)``
+    "Full image" button         ``reset_roi()``
+    "Analyze" button            ``analyze()``
+    ==========================  ===========================================
+    """
+
+    # -- window ------------------------------------------------------------
+    def show(self):
+        """Make the main window visible."""
+        raise NotImplementedError
+
+    def close(self):
+        """Close all windows of the application."""
+        raise NotImplementedError
+
+    def set_title(self, text):
+        """Set the title of the main window."""
+        raise NotImplementedError
+
+    # -- canvases ----------------------------------------------------------
+    def make_image_canvas(self, figure):
+        """Embed *figure* (a :class:`matplotlib.figure.Figure`) as the image
+        area of the main window and return its canvas.
+
+        The canvas must accept keyboard focus, so that Matplotlib delivers key
+        events while the mouse is over it.
+        """
+        raise NotImplementedError
+
+    def set_cursor(self, shape):
+        """Show one of the :data:`CURSORS` over the image canvas."""
+        raise NotImplementedError
+
+    def shift_pressed(self, event):
+        """Whether Shift was held during the Matplotlib *event*."""
+        return shift_from_event(event)
+
+    # -- text --------------------------------------------------------------
+    def set_info(self, text):
+        """Show a few lines about the file: size, crop, pixel size, warnings."""
+        raise NotImplementedError
+
+    def set_roi_text(self, text):
+        """Show the size of the region of interest."""
+        raise NotImplementedError
+
+    def set_status(self, text):
+        """Show a hint or the latest result."""
+        raise NotImplementedError
+
+    # -- state of the controls ---------------------------------------------
+    def set_image_loaded(self, loaded):
+        """Enable or disable the controls that need an image."""
+        raise NotImplementedError
+
+    def set_auto_contrast(self, enabled):
+        """Reflect the state of the automatic contrast option (without
+        notifying the controller)."""
+        raise NotImplementedError
+
+    # -- dialogs -----------------------------------------------------------
+    def ask_open_path(self, directory):
+        """Let the user choose an image file; return its path or ``""``."""
+        raise NotImplementedError
+
+    def show_error(self, title, message):
+        """Report a problem in a modal box."""
+        raise NotImplementedError
+
+    # -- result ------------------------------------------------------------
+    def make_result_canvas(self, figure):
+        """Create the result window (hidden) with *figure* embedded in it,
+        Matplotlib's navigation toolbar and room for text; return the canvas.
+
+        Called once, before the first result is shown.  The controller redraws
+        the same figure for every later analysis.
+        """
+        raise NotImplementedError
+
+    def show_result(self, title, text):
+        """Show (or bring to the front) the result window after its figure
+        has been redrawn.  The first line of *text* is the headline."""
+        raise NotImplementedError
+
+    # -- testing hook ------------------------------------------------------
+    def snapshot(self, path):
+        """Save pictures of the windows for inspection without a screen.
+
+        Writes the main window to *path* and, if a result is shown, the result
+        window next to it with ``_result`` appended to the file name.  Returns
+        the list of files written.
+        """
+        raise NotImplementedError
+
+
+class Backend(object):
+    """Abstract GUI toolkit: application object, event loop and timers."""
+
+    #: Short name used on the command line (``--gui qt``).
+    name = None
+
+    def create_view(self, controller):
+        """Build the main window (not yet shown) and return the :class:`View`."""
+        raise NotImplementedError
+
+    def run(self):
+        """Enter the event loop; return the exit code when it ends."""
+        raise NotImplementedError
+
+    def call_later(self, milliseconds, function):
+        """Call *function* once, from the event loop, after a delay."""
+        raise NotImplementedError
+
+    def process_events(self):
+        """Handle pending events now (used before taking a snapshot)."""
+        raise NotImplementedError
+
+    def quit(self):
+        """Leave the event loop."""
+        raise NotImplementedError
+
+
+#: Known backends: name -> (module, class).  The module is imported only when
+#: the backend is requested, so an absent toolkit costs nothing.
+BACKENDS = {
+    "qt": ("gui_qt", "QtBackend"),
+}
+
+#: Order in which ``--gui auto`` tries the backends.
+AUTO_ORDER = ("qt",)
+
+
+def load_backend(name="auto", arguments=()):
+    """Create a GUI backend.
+
+    Parameters
+    ----------
+    name : str
+        A key of :data:`BACKENDS`, or ``"auto"`` for the first one that works.
+    arguments : sequence of str
+        Command-line arguments handed to the toolkit.
+
+    Returns
+    -------
+    Backend
+
+    Raises
+    ------
+    BackendUnavailable
+        If the toolkit (or all of them, for ``"auto"``) cannot be loaded.
+    """
+    if name != "auto" and name not in BACKENDS:
+        raise BackendUnavailable("Unknown GUI %r; choose one of: auto, %s."
+                                 % (name, ", ".join(sorted(BACKENDS))))
+    problems = []
+    for candidate in (AUTO_ORDER if name == "auto" else (name,)):
+        module_name, class_name = BACKENDS[candidate]
+        try:
+            backend_class = getattr(import_module(module_name), class_name)
+            return backend_class(arguments)
+        except (ImportError, BackendUnavailable) as error:
+            problems.append("%s: %s" % (candidate, error))
+    raise BackendUnavailable("Could not start a graphical interface.\n" + "\n".join(problems))

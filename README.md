@@ -1,1 +1,137 @@
 # NanoPeriod
+
+Measures the characteristic spacing of periodic or quasi-periodic patterns in
+SEM micrographs (Zeiss SmartSEM TIFFs in particular) from their Fourier
+transform.
+
+Open an image, optionally drag a region, click **Analyze**. The program
+
+1. reads the **pixel size** from the Zeiss metadata, or else from the scale
+   bar in the annotation panel, or else takes it from you (`--pixel-size`);
+2. finds and **removes the annotation panel** and shows the micrograph in
+   grey levels, optionally with automatic brightness and contrast;
+3. lets you select a **region of interest**, which may be rotated;
+4. Fourier-transforms the region, averages the power spectrum azimuthally,
+   fits a **Gaussian to the primary peak** and reports the spacing and its
+   standard deviation, with the 2-D spectrum and the fitted 1-D profile side
+   by side in physical units.
+
+## Install and run
+
+```
+python -m pip install -r requirements.txt
+python -m pip install PyQt6            # or PySide6 / PyQt5 / PySide2
+
+python NanoPeriod.py                   # start the program
+python NanoPeriod.py image.tif         # ... with an image
+python NanoPeriod.py --no-gui a.tif b.tif          # no window: print the results
+python NanoPeriod.py --no-gui a.tif --figure a.png # ... and save the figure
+python NanoPeriod.py --help
+```
+
+Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
+
+## Using the window
+
+| Action | Effect |
+|---|---|
+| **Open...** (Ctrl+O), or drop a file | load an image; the whole micrograph is selected |
+| drag on the image | draw a new upright region |
+| ... holding Shift | constrain it to a square |
+| drag a corner | resize (the opposite corner stays put) |
+| ... holding Shift | constrain it to a square |
+| drag a side | move that side (the opposite side stays put) |
+| Shift + drag a side | rotate about the centre |
+| Esc while dragging | cancel |
+| **Full image** | select the whole micrograph again |
+| **Auto contrast** | automatic brightness/contrast (display only) |
+| **Analyze** (Ctrl+Enter) | analyse the region; the result window opens |
+
+Shift means "square" whenever a corner is dragged, and it is followed live:
+pressing it during the drag snaps the region to a square under the pointer,
+releasing it gives the free rectangle back. A click without movement never
+changes the region.
+
+The region always stays inside the image: resizing stops at the border, and a
+region that is turned shrinks just enough to fit. A rotated region is
+resampled into an upright image before the Fourier transform.
+
+## How it works
+
+Each step is documented in detail at the top of its module.
+
+| Step | Module | In short |
+|---|---|---|
+| Loading | `sem_image.py` | Palette indices are translated through the palette: SmartSEM replaces some entries of the grey ramp by annotation colours, so an index is not a grey level. |
+| Pixel size from metadata | `metadata.py` | TIFF tag 34118. `Image Pixel Size` describes the saved picture. `Pixel Size` and the numeric preamble refer to a 1024-pixel-wide frame and are rescaled by 1024 / image width; the preamble then supplies seven significant digits. |
+| Annotation panel | `databar.py` | Rendered graphics consist of long runs of *exactly* equal pixels, detector noise does not. Panels are rectangles of such "flat" pixels with sharp straight edges, wherever they are and whatever their colour; the largest rectangle avoiding them is the micrograph. |
+| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), measured between the tick centres; the label is the nearest text cluster. |
+| Label reading | `glyphs.py` | A small built-in reader for `<number> <unit>`: a softmax classifier decides, prototype matching verifies, a grammar and a mild round-number prior combine the glyphs. Doubtful readings are flagged, not trusted. |
+| Calibration | `calibration.py` | user value > metadata > scale bar > none (pixels); metadata and scale bar are cross-checked. |
+| Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
+| Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
+| Analysis | `spectrum.py` | Hann window, FFT power, azimuthal average, peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/q0`, SD `sigma/q0^2`. |
+| Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
+
+## Layout of the code
+
+All modules live in the repository root.
+
+| File or folder | Purpose |
+|---|---|
+| `NanoPeriod.py` | entry point: command line, starts the GUI |
+| `sem_image.py`, `metadata.py`, `databar.py`, `scalebar.py`, `glyphs.py`, `_glyph_data.py`, `calibration.py`, `display.py`, `roi.py`, `spectrum.py`, `plotting.py`, `geometry.py`, `units.py`, `compat.py` | numerical core, no GUI imports |
+| `gui_base.py` | the contract between program logic and a GUI toolkit |
+| `gui_controller.py` | what the program does (toolkit-neutral) |
+| `gui_image_panel.py` | image display and region editing (pure Matplotlib) |
+| `gui_qt.py` | the Qt backend |
+| `gui_qt_compat.py` | differences between Qt bindings |
+| `tools/build_glyph_data.py` | regenerates `_glyph_data.py` (developer tool) |
+| `tools/build_cursors.py` | regenerates `data/rotate_*.png`, the rotation cursor |
+| `tools/build_icons.py` | regenerates `data/app_*.png`, the program icon |
+| `data/` | pre-rendered cursor and icon images |
+| `tests/` | pytest suite |
+
+Everything that is drawn is a Matplotlib figure and all mouse handling goes
+through Matplotlib events, so a GUI toolkit only supplies the window, the
+buttons and the dialogs. Adding Tk means writing a `gui_tk.py` that implements
+`gui_base.View` and `gui_base.Backend` and registering it in
+`gui_base.BACKENDS`.
+
+`compat.py` and `gui_qt_compat.py` collect all version-dependent code (old
+SciPy without `scipy.fft`, Pillow's renamed constants, Qt 4/5/6 differences).
+The code avoids syntax newer than Python 3.6.
+
+## Tests
+
+```
+python -m pip install pytest pytest-qt
+python -m pytest
+```
+
+The suite uses synthetic micrographs with known properties and runs Qt
+off-screen, so it needs neither sample files nor a display. If the sample
+images are present in `artifacts/` (not part of the repository) they are
+tested as well. `PYTEST_QT_API=pyside6` runs the GUI tests with another
+binding.
+
+On a machine without a display, check the interface with
+
+```
+set QT_QPA_PLATFORM=offscreen
+set QT_QPA_FONTDIR=C:\Windows\Fonts
+python NanoPeriod.py image.tif --analyze --snapshot shot.png --quit-after 30
+```
+
+which writes `shot.png` and `shot_result.png` and exits.
+
+## Limitations
+
+* Metadata is read for Zeiss SmartSEM TIFFs only (other vendors fall back to
+  the scale bar).
+* The panel detector needs lossless files; JPEG compression destroys the
+  exact uniformity it relies on.
+* Scale bars drawn as a ruler of dots, or split by their label, are not
+  recognised.
+* One pixel size is used for both axes; a tilted stage without tilt
+  correction is only pointed out, not corrected.

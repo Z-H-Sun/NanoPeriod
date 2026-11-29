@@ -1,0 +1,302 @@
+# -*- coding: utf-8 -*-
+"""Geometry, mouse logic and extraction of the region of interest."""
+
+import math
+
+import numpy as np
+import pytest
+
+import roi
+from roi import RoiInteraction, RotatedRect
+
+SHAPE = (300, 400)          # height, width
+TOL = 6.0
+
+
+def assert_inside(rect, shape=SHAPE):
+    assert rect.inside(shape, tolerance=1e-6), rect
+
+
+# ---------------------------------------------------------------------------
+# geometry
+# ---------------------------------------------------------------------------
+def test_corners_and_axes():
+    rect = RotatedRect.from_bounds(10, 20, 110, 70)
+    assert rect.corners().tolist() == [[10, 20], [110, 20], [110, 70], [10, 70]]
+    assert (rect.cx, rect.cy, rect.width, rect.height, rect.angle) == (60, 45, 100, 50, 0)
+    turned = RotatedRect(60, 45, 100, 50, 90)                # clockwise on screen
+    assert np.allclose(turned.corners(), [[85, -5], [85, 95], [35, 95], [35, -5]])
+    assert np.allclose(turned.to_local(*turned.from_local(7.0, -3.0)), (7.0, -3.0))
+    assert turned.contains(60, 90) and not turned.contains(100, 45)
+
+
+@pytest.mark.parametrize("angle, expected", [
+    (0, (100, 50, 0)), (30, (100, 50, 30)), (45, (100, 50, 45)), (60, (50, 100, -30)),
+    (90, (50, 100, 0)), (135, (50, 100, 45)), (180, (100, 50, 0)), (-30, (100, 50, -30)),
+    (-45, (50, 100, 45)), (-90, (50, 100, 0)), (200, (100, 50, 20)), (370, (100, 50, 10)),
+])
+def test_normalized_describes_the_same_region(angle, expected):
+    rect = RotatedRect(200, 150, 100, 50, angle)
+    normal = rect.normalized()
+    assert (normal.width, normal.height) == expected[:2]
+    assert normal.angle == pytest.approx(expected[2])
+    assert -45 < normal.angle <= 45
+    def key(points):
+        return sorted((round(x, 6), round(y, 6)) for x, y in points)
+    assert key(normal.corners()) == key(rect.corners())      # the same four corners
+
+
+def test_hit_test_and_resize_direction():
+    rect = RotatedRect.from_bounds(100, 100, 300, 200)
+    assert roi.hit_test(rect, 101, 99, TOL) == "nw"
+    assert roi.hit_test(rect, 300, 200, TOL) == "se"
+    assert roi.hit_test(rect, 200, 103, TOL) == "n"
+    assert roi.hit_test(rect, 296, 150, TOL) == "e"
+    assert roi.hit_test(rect, 200, 150, TOL) is None         # inside
+    assert roi.hit_test(rect, 50, 50, TOL) is None           # outside
+    assert roi.hit_test(rect, 104, 104, TOL) == "nw"         # corners win over sides
+    assert roi.resize_direction(rect, "e") == "ew"
+    assert roi.resize_direction(rect, "n") == "ns"
+    assert roi.resize_direction(rect, "se") == "nwse"
+    assert roi.resize_direction(rect, "ne") == "nesw"
+    tilted = RotatedRect(200, 150, 200, 100, 45)
+    assert roi.resize_direction(tilted, "e") == "nwse"       # the handle follows the rotation
+    assert roi.hit_test(tilted, *tilted.handle_point("sw"), tolerance=TOL) == "sw"
+
+
+# ---------------------------------------------------------------------------
+# gestures
+# ---------------------------------------------------------------------------
+def test_default_is_the_whole_image():
+    interaction = RoiInteraction(SHAPE)
+    assert interaction.roi == RotatedRect.from_bounds(0, 0, 400, 300)
+    assert not interaction.active and interaction.current is interaction.roi
+
+
+def test_drag_creates_a_rectangle_on_release():
+    interaction = RoiInteraction(SHAPE)
+    assert interaction.press(50.2, 60.4, False, TOL) == "create"
+    preview = interaction.drag(180.7, 140.1, False)
+    assert interaction.active and interaction.roi == RotatedRect.full(SHAPE)   # not yet committed
+    assert np.allclose(preview.bounds(), (50.2, 60.4, 180.7, 140.1))
+    rect, changed = interaction.release(180.7, 140.1, False)
+    assert changed and not interaction.active
+    assert rect.pixel_bounds() == (50, 60, 181, 140)         # snapped to whole pixels
+    assert rect == interaction.roi and rect.is_upright
+
+
+def test_shift_makes_a_square_limited_by_the_image():
+    interaction = RoiInteraction(SHAPE)
+    interaction.press(100, 100, True, TOL)
+    assert np.allclose(interaction.drag(180, 130, True).bounds(), (100, 100, 180, 180))
+    # Shift is followed continuously: released -> free rectangle again.
+    assert np.allclose(interaction.drag(180, 130, False).bounds(), (100, 100, 180, 130))
+    # Towards the top-left there are only 100 px of room.
+    rect, _ = interaction.release(-500, 40, True)
+    assert rect.pixel_bounds() == (0, 0, 100, 100)
+
+
+def test_new_rectangle_is_clamped_to_the_image():
+    interaction = RoiInteraction(SHAPE)
+    interaction.press(350, 250, False, TOL)
+    rect, _ = interaction.release(900, 900, False)
+    assert rect.pixel_bounds() == (350, 250, 400, 300)
+
+
+def test_click_and_tiny_drag_keep_the_previous_region():
+    interaction = RoiInteraction(SHAPE)
+    interaction.press(50, 60, False, TOL)
+    interaction.release(150, 160, False)
+    before = interaction.roi.copy()
+    interaction.press(200, 200, False, TOL)
+    rect, changed = interaction.release(202, 203, False)
+    assert not changed and rect == before
+    interaction.press(250, 250, False, TOL)
+    interaction.drag(300, 290, False)
+    interaction.cancel()
+    assert interaction.roi == before and not interaction.active
+
+
+@pytest.mark.parametrize("handle, to, expected", [
+    ("se", (350, 280), (100, 100, 350, 280)),
+    ("nw", (60, 40), (60, 40, 300, 200)),
+    ("e", (360, 999), (100, 100, 360, 200)),                 # a side moves along its normal only
+    ("n", (-50, 30), (100, 30, 300, 200)),
+    ("w", (40, 150), (40, 100, 300, 200)),
+    ("se", (50, 60), (50, 60, 100, 100)),                    # dragged past the fixed corner
+    ("se", (999, 999), (100, 100, 400, 300)),                # stops at the image border
+])
+def test_resize_upright(handle, to, expected):
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(100, 100, 300, 200))
+    x, y = interaction.roi.handle_point(handle)
+    assert interaction.action_at(x, y, False, TOL) == ("resize", handle)
+    assert interaction.press(x, y, False, TOL) == "resize"
+    rect, changed = interaction.release(to[0], to[1], False)
+    assert changed and rect.pixel_bounds() == expected
+
+
+def test_resize_keeps_the_grab_offset():
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(100, 100, 300, 200))
+    interaction.press(303, 198, False, TOL)                  # 3 px right of, 2 px above the corner
+    assert np.allclose(interaction.drag(303, 198, False).bounds(), (100, 100, 300, 200))
+    assert np.allclose(interaction.drag(323, 218, False).bounds(), (100, 100, 320, 220))
+
+
+def test_shift_on_a_corner_resizes_to_a_square():
+    """The square takes the larger extent of the pointer from the fixed corner."""
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(100, 100, 300, 200))
+    x, y = interaction.roi.handle_point("se")
+    assert interaction.action_at(x, y, True, TOL) == ("resize", "se")    # not a rotation
+    interaction.press(x, y, True, TOL)
+    assert interaction.preview == interaction.roi            # nothing jumps on press
+    assert np.allclose(interaction.drag(250, 180, True).bounds(), (100, 100, 250, 250))
+    # Shift is followed continuously: released -> free rectangle, pressed -> square.
+    assert np.allclose(interaction.drag(250, 180, False).bounds(), (100, 100, 250, 180))
+    assert np.allclose(interaction.drag(250, 180, True).bounds(), (100, 100, 250, 250))
+    # Dragged past the fixed corner, the square flips over.
+    assert np.allclose(interaction.drag(40, 70, True).bounds(), (40, 40, 100, 100))
+    # The image limits the square (only 200 px of room below the fixed corner).
+    rect, changed = interaction.release(390, 150, True)
+    assert changed and rect.pixel_bounds() == (100, 100, 300, 300)
+
+
+def test_shift_on_a_corner_of_a_rotated_region_gives_a_rotated_square():
+    start = RotatedRect(200, 150, 120, 60, 30)
+    interaction = RoiInteraction(SHAPE, start)
+    fixed = np.array(start.handle_point("nw"))
+    x, y = start.handle_point("se")
+    interaction.press(x, y, True, TOL)
+    (ux, uy), (vx, vy) = start.axes()
+    preview = interaction.drag(x + 15 * ux + 2 * vx, y + 15 * uy + 2 * vy, True)
+    assert preview.angle == pytest.approx(30)
+    assert preview.width == pytest.approx(135) and preview.height == pytest.approx(135)
+    assert np.allclose(preview.handle_point("nw"), fixed)
+    assert_inside(preview)
+    huge = interaction.drag(5000, 5000, True)                # as large as the image allows
+    assert huge.width == pytest.approx(huge.height) and huge.width > 135
+    assert np.allclose(huge.handle_point("nw"), fixed)
+    assert_inside(huge)
+
+
+@pytest.mark.parametrize("handle, shift", [("se", False), ("se", True), ("e", False), ("e", True)])
+def test_a_click_on_a_handle_changes_nothing(handle, shift):
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(100, 100, 300, 200))
+    before = interaction.roi.copy()
+    x, y = interaction.roi.handle_point(handle)
+    interaction.press(x + 1, y - 1, shift, TOL)
+    assert interaction.drag(x + 1.5, y - 0.5, shift) == before     # within the click radius
+    rect, changed = interaction.release(x + 1.5, y - 0.5, shift)
+    assert not changed and rect == before and not interaction.active
+
+
+def test_resize_rotated_keeps_the_opposite_corner_and_stays_inside():
+    start = RotatedRect(200, 150, 160, 80, 30)
+    interaction = RoiInteraction(SHAPE, start)
+    fixed = np.array(start.handle_point("nw"))
+    x, y = start.handle_point("se")
+    interaction.press(x, y, False, TOL)
+    preview = interaction.drag(x + 25, y + 30, False)
+    assert preview.angle == pytest.approx(30)
+    assert np.allclose(preview.handle_point("nw"), fixed)
+    assert np.allclose(preview.handle_point("se"), (x + 25, y + 30))
+    far = interaction.drag(5000, 5000, False)                # far outside the image
+    assert_inside(far)
+    assert np.allclose(far.handle_point("nw"), fixed)
+    assert far.width > start.width and far.height > start.height
+    rect, changed = interaction.release(5000, 5000, False)
+    assert changed and rect.angle == pytest.approx(30)
+    assert_inside(rect)
+
+
+def test_shift_drag_on_a_side_rotates_about_the_centre():
+    start = RotatedRect.from_bounds(150, 110, 250, 190)
+    interaction = RoiInteraction(SHAPE, start)
+    for side in roi.SIDES:
+        assert interaction.action_at(*start.handle_point(side), shift=True, tolerance=TOL) \
+            == ("rotate", side)
+        assert interaction.action_at(*start.handle_point(side), shift=False, tolerance=TOL) \
+            == ("resize", side)
+    x, y = start.handle_point("e")                           # due east of the centre
+    assert interaction.press(x, y, True, TOL) == "rotate"
+    preview = interaction.drag(start.cx + 50, start.cy + 50, True)      # 45 degrees clockwise
+    assert preview.angle == pytest.approx(45)
+    assert (preview.cx, preview.cy, preview.width, preview.height) == (200, 150, 100, 80)
+    rect, changed = interaction.release(start.cx + 50 * math.cos(math.radians(20)),
+                                        start.cy + 50 * math.sin(math.radians(20)), True)
+    assert changed and rect.angle == pytest.approx(20)
+    assert (rect.width, rect.height) == pytest.approx((100, 80))
+
+
+def test_rotation_snaps_to_the_axes_and_shrinks_to_fit():
+    interaction = RoiInteraction(SHAPE)                      # the whole image
+    x, y = interaction.roi.handle_point("e")
+    interaction.press(x, y, True, TOL)
+    tilted = interaction.drag(200 + 200 * math.cos(math.radians(10)),
+                              150 + 200 * math.sin(math.radians(10)), True)
+    assert tilted.angle == pytest.approx(10)
+    assert_inside(tilted)
+    assert tilted.width < 400 and tilted.width / tilted.height == pytest.approx(400 / 300.0)
+    # Turning back restores the original size; tiny angles snap to zero.
+    back = interaction.drag(200 + 200 * math.cos(math.radians(0.3)),
+                            150 + 200 * math.sin(math.radians(0.3)), True)
+    assert back.angle == 0 and (back.width, back.height) == (400, 300)
+    rect, changed = interaction.release(x, y, True)
+    assert not changed and rect == RotatedRect.full(SHAPE)
+
+
+def test_rotation_by_a_quarter_turn_is_upright_again():
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(150, 100, 250, 160))
+    x, y = interaction.roi.handle_point("e")
+    interaction.press(x, y, True, TOL)
+    rect, changed = interaction.release(interaction.roi.cx, interaction.roi.cy + 50, True)
+    assert changed and rect.is_upright
+    assert rect.pixel_bounds() == (170, 80, 230, 180)        # width and height exchanged
+
+
+def test_set_and_reset():
+    interaction = RoiInteraction(SHAPE)
+    rect = interaction.set_roi(RotatedRect(200, 150, 500, 100, 20))      # too large
+    assert_inside(rect)
+    assert rect.angle == pytest.approx(20) and rect.width / rect.height == pytest.approx(5.0)
+    assert interaction.reset() == RotatedRect.full(SHAPE)
+
+
+# ---------------------------------------------------------------------------
+# extraction
+# ---------------------------------------------------------------------------
+def test_extract_upright_is_an_exact_slice():
+    image = np.arange(300 * 400, dtype=np.float32).reshape(300, 400)
+    region = roi.extract(image, RotatedRect.from_bounds(40, 30, 140, 90))
+    assert region.shape == (60, 100)
+    assert np.array_equal(region, image[30:90, 40:140])
+    assert np.array_equal(roi.extract(image, RotatedRect.full(image.shape)), image)
+
+
+def test_extract_rotated_samples_the_right_points():
+    y, x = np.mgrid[0:300, 0:400]
+    plane = 2.0 * (x + 0.5) - 3.0 * (y + 0.5) + 7.0          # linear in the image coordinates
+    rect = RotatedRect(200, 150, 120, 60, 25)
+    region = roi.extract(plane, rect)
+    assert region.shape == (60, 120)
+    (ux, uy), (vx, vy) = rect.axes()
+    a = np.arange(120) + 0.5 - 60.0
+    b = np.arange(60) + 0.5 - 30.0
+    px = rect.cx + a[None, :] * ux + b[:, None] * vx
+    py = rect.cy + a[None, :] * uy + b[:, None] * vy
+    assert np.allclose(region, 2.0 * px - 3.0 * py + 7.0, atol=1e-6)    # splines reproduce planes
+
+
+def test_extract_quarter_turn_matches_numpy():
+    rng = np.random.RandomState(0)
+    image = rng.normal(size=(120, 160))
+    turned = roi.extract(image, RotatedRect(80, 60, 100, 60, 90))
+    assert turned.shape == (100, 60)                         # normalised: an upright slice
+    assert np.array_equal(turned, image[10:110, 50:110])
+
+
+def test_extract_rejects_regions_outside():
+    image = np.zeros((100, 100))
+    with pytest.raises(ValueError):
+        roi.extract(image, RotatedRect(50, 50, 120, 20, 0))
+    with pytest.raises(ValueError):
+        roi.extract(image, RotatedRect(50, 50, 90, 90, 30))

@@ -1,0 +1,394 @@
+# -*- coding: utf-8 -*-
+"""Measuring the scale bar inside the annotation panel and reading its label.
+
+The scale bar is the fallback source of the pixel size when a file carries no
+usable metadata (and a cross-check when it does).
+
+Finding the bar
+---------------
+Inside a panel (see :mod:`databar`) everything that differs
+strongly from the panel background is *ink*.  Each connected ink component is
+tested for the shape of a scale bar:
+
+* a **capped bar** ``|-----|``: a few adjacent rows are inked over the full
+  width of the component (the line), and every other row is inked only in two
+  short runs at the very left and right (the end ticks);
+* a **plain bar**: a solid rectangle at least three times wider than high.
+
+Lines that span (almost) the whole panel are frame lines and are ignored, and
+the line of a bar must be drawn in a single colour.
+
+How long is a capped bar?
+-------------------------
+From the **centre of one end tick to the centre of the other**.  On the Zeiss
+sample images the ticks are 2 px wide; tick-centre distances of 54 px and
+48 px correspond to 100 nm / 1.8608 nm = 53.74 px and 200 nm / 4.1646 nm =
+48.02 px from the metadata, whereas the outer extent (56 px, 50 px) would be
+4 % too long.  A plain bar is measured over its full extent.  The length is a
+whole number of pixels, so a scale derived from the bar is only good to about
+half a pixel in the bar length (roughly 1 %); metadata is far more precise.
+
+Reading the label
+-----------------
+The label is the line of text closest to the bar: above it (Zeiss), below it,
+or beside it.  Starting from the glyphs nearest to the bar, neighbouring
+glyphs are added while the gap stays below one text height, which separates
+the label from other annotations on the same line.  The ink is then passed to
+the built-in reader (:mod:`glyphs`).
+
+A bar candidate whose label can be read is preferred over one that merely
+looks like a bar, which protects against logos and rules being mistaken for
+the scale bar.
+"""
+
+import numpy as np
+from scipy import ndimage
+
+import glyphs
+from geometry import Rect
+
+__all__ = ["ScaleBar", "ink_mask", "find_bar_candidates", "find_scalebar"]
+
+_EIGHT_CONNECTED = np.ones((3, 3), dtype=bool)
+
+#: Narrowest accepted bar in pixels, and relative to the panel width.
+MIN_BAR_PIXELS = 12
+MIN_BAR_FRACTION = 0.01
+#: A "bar" wider than this fraction of the panel is a frame line or a rule.
+MAX_BAR_FRACTION = 0.9
+#: End ticks may take up at most this fraction of the bar length each.
+MAX_CAP_FRACTION = 0.15
+#: Number of bar candidates whose label is examined.
+MAX_CANDIDATES = 6
+
+
+class ScaleBar(object):
+    """A scale bar found in the annotation panel.
+
+    Coordinates refer to the full frame (see :mod:`geometry`).
+
+    Attributes
+    ----------
+    x0, x1 : float
+        The two ends of the measured length (tick centres for a capped bar).
+    y : float
+        Vertical centre of the horizontal line.
+    rect : Rect
+        Bounding box of the whole bar graphic, ticks included.
+    capped : bool
+        True if the bar has end ticks.
+    label : glyphs.LabelReading or None
+        What the label says, if it could be read.
+    label_rect : Rect or None
+        Where the label was found.
+    """
+
+    def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None):
+        self.x0 = float(x0)
+        self.x1 = float(x1)
+        self.y = float(y)
+        self.rect = rect
+        self.capped = bool(capped)
+        self.label = label
+        self.label_rect = label_rect
+
+    @property
+    def length_px(self):
+        """Length of the bar in pixels."""
+        return self.x1 - self.x0
+
+    @property
+    def label_nm(self):
+        """Length stated by the label in nm, or ``None``."""
+        return self.label.value_nm if self.label is not None else None
+
+    @property
+    def nm_per_pixel(self):
+        """Pixel size implied by the bar, or ``None`` if the label is unknown."""
+        if self.label is None or self.length_px <= 0:
+            return None
+        return self.label.value_nm / self.length_px
+
+    def __repr__(self):
+        text = self.label.text if self.label is not None else "unread label"
+        return "ScaleBar(%s over %.1f px, x=[%.1f, %.1f], y=%.1f)" % (
+            text, self.length_px, self.x0, self.x1, self.y)
+
+
+# ---------------------------------------------------------------------------
+# Ink
+# ---------------------------------------------------------------------------
+def ink_mask(rgb, background):
+    """Pixels that differ strongly from the panel background.
+
+    Parameters
+    ----------
+    rgb : ndarray of uint8, shape (h, w, 3)
+        Colours of the panel (``SEMImage.rgb(region)``).
+    background : sequence of 3 ints
+        Background colour.
+
+    Returns
+    -------
+    ndarray of bool
+        True where the largest channel difference exceeds half of the largest
+        difference found in the panel.  Thresholding at half contrast keeps
+        coloured graphics (a green bar on white) and drops the pale fringe of
+        anti-aliased text.
+    """
+    difference = np.abs(rgb.astype(np.int16) - np.asarray(background, dtype=np.int16)).max(axis=2)
+    peak = int(difference.max()) if difference.size else 0
+    if peak == 0:
+        return np.zeros(difference.shape, dtype=bool)
+    return difference >= 0.5 * peak
+
+
+def _runs(flags):
+    """``(start, stop)`` of each run of True values in a 1-D bool array."""
+    edges = np.flatnonzero(np.diff(np.concatenate(([False], flags, [False])).astype(np.int8)))
+    return edges.reshape(-1, 2)
+
+
+# ---------------------------------------------------------------------------
+# Bar shape
+# ---------------------------------------------------------------------------
+def _bar_shape(component):
+    """Decide whether a component mask is a scale bar.
+
+    Returns
+    -------
+    None or (capped, x0, x1, y)
+        End points and line centre relative to the component's bounding box.
+    """
+    height, width = component.shape
+    fill = component.sum(axis=1)
+    line_rows = np.flatnonzero(fill >= 0.9 * width)
+    if line_rows.size == 0 or line_rows[-1] - line_rows[0] + 1 != line_rows.size:
+        return None                               # no line, or two separate lines
+    centre = 0.5 * (line_rows[0] + line_rows[-1] + 1)
+    if line_rows.size == height:                  # solid rectangle
+        if width < 3 * height:
+            return None
+        return False, 0.0, float(width), centre
+
+    limit = max(2.0, MAX_CAP_FRACTION * width)
+    left, right = [], []
+    for row in np.flatnonzero(fill < 0.9 * width):
+        runs = _runs(component[row])
+        # Exactly two runs of ink, one at each end.  (The rounded tip of a
+        # thick tick may start a pixel or two inside the bounding box.)
+        if len(runs) != 2 or runs[0][1] > limit or runs[1][0] < width - limit:
+            return None
+        left.append(runs[0][1] - runs[0][0])
+        right.append(runs[1][1] - runs[1][0])
+    caps = []
+    for widths in (np.asarray(left, dtype=float), np.asarray(right, dtype=float)):
+        cap = float(np.median(widths))
+        # Ticks must be straight.  Thick ticks have rounded tips, so a few
+        # narrower rows are tolerated, but never a wider one.
+        if widths.max() > cap + 1 or np.mean(np.abs(widths - cap) <= 1) < 0.8:
+            return None
+        caps.append(cap)
+    # Measured between the centres of the two ticks.
+    return True, 0.5 * caps[0], width - 0.5 * caps[1], centre
+
+
+def find_bar_candidates(ink, codes):
+    """Find everything in a panel that is shaped like a scale bar.
+
+    Parameters
+    ----------
+    ink : ndarray of bool, shape (h, w)
+        Ink mask of the panel (:func:`ink_mask`).
+    codes : ndarray of int, shape (h, w)
+        Colour codes of the panel.
+
+    Returns
+    -------
+    candidates : list of dict
+        Keys ``capped``, ``x0``, ``x1``, ``y`` (panel coordinates),
+        ``box`` (slices) and ``label`` (component number).  Capped bars come
+        first, then longer before shorter.
+    labels : ndarray of int
+        Component labels of the ink mask.
+    frames : list of int
+        Labels of components that span (almost) the whole panel: frame lines
+        and rules.  They are neither bars nor text.
+    """
+    labels, count = ndimage.label(ink, structure=_EIGHT_CONNECTED)
+    panel_height, panel_width = ink.shape
+    shortest = max(MIN_BAR_PIXELS, MIN_BAR_FRACTION * panel_width)
+    candidates, frames = [], []
+    for index, box in enumerate(ndimage.find_objects(labels)):
+        width = box[1].stop - box[1].start
+        height = box[0].stop - box[0].start
+        if width > MAX_BAR_FRACTION * panel_width or height > MAX_BAR_FRACTION * panel_height:
+            frames.append(index + 1)
+            continue
+        if width < shortest:
+            continue
+        component = labels[box] == index + 1
+        shape = _bar_shape(component)
+        if shape is None:
+            continue
+        capped, x0, x1, y = shape
+        line = codes[box][int(y - 0.5)] if capped else codes[box][component]
+        if np.unique(line).size != 1:
+            continue                              # the line is not one colour
+        candidates.append({"capped": capped, "x0": box[1].start + x0, "x1": box[1].start + x1,
+                           "y": box[0].start + y, "box": box, "label": index + 1})
+    candidates.sort(key=lambda c: (not c["capped"], -(c["x1"] - c["x0"])))
+    return candidates, labels, frames
+
+
+# ---------------------------------------------------------------------------
+# Label
+# ---------------------------------------------------------------------------
+def _label_clusters(text, zone, anchor):
+    """Pick possible labels out of a search zone.
+
+    The text line nearest to the bar is split into *clusters*: groups of
+    glyphs separated by gaps wider than the line is high.  The space inside
+    ``200 nm`` is much narrower than that, the distance to the next
+    annotation on the same line (``Mag = ...``) much wider.
+
+    Parameters
+    ----------
+    text : ndarray of bool
+        Ink of the panel without the bar and without frame lines.
+    zone : (y0, y1, x0, x1)
+        Where to look (panel coordinates).
+    anchor : (x0, x1, placement)
+        Horizontal extent of the bar, and where the zone lies relative to the
+        bar: ``"above"``, ``"below"`` or ``"beside"``.
+
+    Returns
+    -------
+    list of (mask, Rect)
+        Ink mask and position (panel coordinates) of each candidate label,
+        most plausible first.  Above or below the bar only clusters that
+        overlap the bar horizontally qualify; beside it, only the nearest.
+    """
+    y0, y1, x0, x1 = zone
+    if y1 - y0 < 4 or x1 - x0 < 4:
+        return []
+    window = text[y0:y1, x0:x1]
+    bar_x0, bar_x1, placement = anchor
+
+    # Text lines are the row bands that contain ink.
+    bands = [b for b in _runs(window.any(axis=1)) if b[1] - b[0] >= 4]
+    if not bands:
+        return []
+    if placement == "above":
+        band = bands[-1]                          # the line nearest to the bar
+    elif placement == "below":
+        band = bands[0]
+    else:                                         # beside: the tallest line level with the bar
+        band = max(bands, key=lambda b: b[1] - b[0])
+    line = window[band[0]:band[1]]
+    line_height = band[1] - band[0]
+
+    # Glyph extents along the line, grouped into clusters by the gaps.
+    spans = _runs(line.any(axis=0))
+    if len(spans) == 0:
+        return []
+    clusters = [[int(spans[0][0]), int(spans[0][1])]]
+    for start, stop in spans[1:]:
+        if start - clusters[-1][1] <= line_height:
+            clusters[-1][1] = int(stop)
+        else:
+            clusters.append([int(start), int(stop)])
+
+    lo, hi = bar_x0 - x0, bar_x1 - x0
+    centre = 0.5 * (lo + hi)
+    if placement in ("above", "below"):
+        ranked = [c for c in clusters if c[0] < hi and c[1] > lo]
+        # Most overlap with the bar first, then the one best centred on it.
+        ranked.sort(key=lambda c: (-(min(c[1], hi) - max(c[0], lo)),
+                                   abs(0.5 * (c[0] + c[1]) - centre)))
+    else:
+        ranked = sorted(clusters, key=lambda c: min(abs(c[0] - hi), abs(c[1] - lo)))[:1]
+
+    found = []
+    for left, right in ranked:
+        mask = line[:, left:right]
+        rows = np.flatnonzero(mask.any(axis=1))
+        mask = mask[rows[0]:rows[-1] + 1]
+        found.append((mask, Rect(x0 + left, y0 + band[0] + rows[0],
+                                 x0 + right, y0 + band[0] + rows[-1] + 1)))
+    return found
+
+
+def _search_zones(box, shape):
+    """Zones around a bar in which the label may be, most likely first."""
+    panel_height, panel_width = shape
+    by0, by1 = box[0].start, box[0].stop
+    bx0, bx1 = box[1].start, box[1].stop
+    pad = max(bx1 - bx0, 3 * (by1 - by0), 40)
+    wide = (max(0, bx0 - pad), min(panel_width, bx1 + pad))
+    reach = max(2 * (by1 - by0), 24)
+    return [
+        ((0, by0, wide[0], wide[1]), (bx0, bx1, "above")),
+        ((by1, panel_height, wide[0], wide[1]), (bx0, bx1, "below")),
+        ((max(0, by0 - reach), min(panel_height, by1 + reach), bx1, min(panel_width, bx1 + 4 * pad)),
+         (bx0, bx1, "beside")),
+        ((max(0, by0 - reach), min(panel_height, by1 + reach), max(0, bx0 - 4 * pad), bx0),
+         (bx0, bx1, "beside")),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+def find_scalebar(image, layout, classifier=None):
+    """Locate the scale bar of a micrograph and read its label.
+
+    Parameters
+    ----------
+    image : sem_image.SEMImage
+    layout : databar.Layout
+        Result of :func:`databar.analyze_layout`.
+    classifier : glyphs.GlyphClassifier, optional
+
+    Returns
+    -------
+    ScaleBar or None
+        The best bar: one with a confidently read label if there is any, else
+        one with a doubtful label, else the most bar-like shape without a
+        label.  ``None`` if no panel contains anything bar-shaped.
+    """
+    best, best_rank = None, -1
+    for panel in layout.panels:
+        region = panel.rect.slices
+        rgb = image.rgb(region)
+        codes = image.codes[region]
+        background = rgb[codes == panel.background][0]
+        ink = ink_mask(rgb, background)
+        candidates, labels, frames = find_bar_candidates(ink, codes)
+        writing = ink & ~np.isin(labels, frames)
+        for candidate in candidates[:MAX_CANDIDATES]:
+            text = writing & (labels != candidate["label"])
+            reading, label_rect = None, None
+            for zone, anchor in _search_zones(candidate["box"], ink.shape):
+                for mask, rect in _label_clusters(text, zone, anchor):
+                    attempt = glyphs.read_label(mask, classifier)
+                    if attempt is None:
+                        continue
+                    if reading is None or (attempt.confident and not reading.confident):
+                        reading = attempt
+                        label_rect = rect.shifted(panel.rect.x0, panel.rect.y0)
+                    if reading.confident:
+                        break
+                if reading is not None and reading.confident:
+                    break
+            rank = 0 if reading is None else (2 if reading.confident else 1)
+            if rank > best_rank:
+                box = candidate["box"]
+                best_rank = rank
+                best = ScaleBar(panel.rect.x0 + candidate["x0"], panel.rect.x0 + candidate["x1"],
+                                panel.rect.y0 + candidate["y"],
+                                Rect.from_slices(box).shifted(panel.rect.x0, panel.rect.y0),
+                                candidate["capped"], reading, label_rect)
+            if best_rank == 2:
+                return best
+    return best

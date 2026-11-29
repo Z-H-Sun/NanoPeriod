@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""The command line, and the promise to stay compatible with Python 3.6."""
+
+import ast
+import glob
+import os
+import sys
+
+import pytest
+
+import synthetic
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _sources():
+    return sorted(glob.glob(os.path.join(ROOT, "*.py")) + glob.glob(os.path.join(ROOT, "tools", "*.py"))
+                  + glob.glob(os.path.join(ROOT, "tests", "*.py")))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 8), reason="ast.parse needs feature_version")
+@pytest.mark.parametrize("path", _sources(), ids=lambda p: os.path.relpath(p, ROOT))
+def test_syntax_is_valid_python_3_6(path):
+    """No walrus operator, positional-only parameters, ``match`` and the like.
+
+    This checks the grammar only; library calls newer than the supported
+    versions are not detected.
+    """
+    with open(path, "rb") as handle:
+        ast.parse(handle.read(), filename=path, feature_version=(3, 6))
+
+
+@pytest.mark.parametrize("path", [p for p in _sources() if os.path.dirname(p) == ROOT],
+                         ids=lambda p: os.path.basename(p))
+def test_no_modern_only_constructs(path):
+    """Things the 3.6 grammar accepts but that are not available at run time."""
+    with open(path, "rb") as handle:
+        source = handle.read().decode("utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert not (node.module == "__future__" and
+                        any(alias.name == "annotations" for alias in node.names)), path
+            assert node.module != "dataclasses", path
+            assert node.level == 0, "relative import in a flat layout: %s" % path
+        if isinstance(node, ast.Import):
+            assert all(alias.name != "dataclasses" for alias in node.names), path
+
+
+def test_numerical_core_does_not_import_a_gui():
+    """Importing the analysis modules must not pull in Qt or Tk."""
+    import subprocess
+    code = ("import sys; sys.path.insert(0, %r); "
+            "import sem_image, metadata, databar, scalebar, glyphs, calibration, display, roi, "
+            "spectrum, plotting; "
+            "bad = [m for m in sys.modules if m.split('.')[0] in "
+            "('PyQt6', 'PySide6', 'PyQt5', 'PySide2', 'PyQt4', 'tkinter', 'gui_qt')]; "
+            "print(bad); sys.exit(1 if bad else 0)" % ROOT)
+    done = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE)
+    assert done.returncode == 0, done.stdout.decode() + done.stderr.decode()
+
+
+@pytest.fixture
+def frame(tmp_path):
+    micro = synthetic.to_uint8(synthetic.ring_texture((300, 420), 0.08, 0.008, seed=21))
+    panel = synthetic.render_panel(420, 70, label=u"100 nm", bar_pixels=50)
+    path = str(tmp_path / "frame.tif")
+    synthetic.save_tiff(path, synthetic.compose(micro, panel))        # no metadata
+    return path
+
+
+def test_batch_mode(frame, tmp_path, capsys):
+    import NanoPeriod
+    figure = str(tmp_path / "result.png")
+    assert NanoPeriod.main(["--no-gui", frame, "--figure", figure]) == 0
+    out = capsys.readouterr().out
+    assert "frame.tif: spacing 25." in out and " nm" in out        # 100 nm / 50 px / 0.08
+    assert "scale bar, 100 nm over 50 px" in out and "removed bottom panel" in out
+    assert os.path.getsize(figure) > 10000
+
+    assert NanoPeriod.main(["--no-gui", frame, "--pixel-size", "4 nm"]) == 0
+    assert "spacing 50." in capsys.readouterr().out                 # the user's value wins
+
+    missing = str(tmp_path / "missing.tif")
+    assert NanoPeriod.main(["--no-gui", missing, frame]) == 1      # reported, the rest still runs
+    out = capsys.readouterr().out
+    assert "missing.tif: FAILED" in out and "frame.tif: spacing" in out
+
+
+def test_command_line_errors():
+    import NanoPeriod
+    for arguments in (["--no-gui"], ["--no-gui", "a.tif", "b.tif", "--figure", "x.png"],
+                      ["a.tif", "b.tif"], ["--pixel-size", "fast"], ["--pixel-size", "-1 nm"]):
+        with pytest.raises(SystemExit):
+            NanoPeriod.main(arguments)
+    assert NanoPeriod._pixel_size("1.86 nm") == pytest.approx(1.86)
+    assert NanoPeriod._pixel_size(u"0.5 µm") == pytest.approx(500.0)
+    assert NanoPeriod._pixel_size("2.5") == pytest.approx(2.5)      # plain numbers are nm
+
+
+def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
+    """The program can be started, snapshotted and stopped unattended."""
+    import subprocess
+    target = str(tmp_path / "shot.png")
+    environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
+                           "--analyze", "--snapshot", target, "--quit-after", "30"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+                          env=environment)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")
+    assert os.path.getsize(target) > 2000
+    assert os.path.getsize(str(tmp_path / "shot_result.png")) > 2000

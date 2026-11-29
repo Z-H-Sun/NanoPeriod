@@ -1,0 +1,156 @@
+# -*- coding: utf-8 -*-
+"""Fourier analysis on textures whose spectrum is known by construction."""
+
+import numpy as np
+import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+import plotting
+import roi
+import spectrum
+import synthetic
+
+
+def test_power_spectrum_normalisation():
+    """White noise of variance s**2 gives a flat spectrum of height s**2,
+    whatever the size of the region, and the mean leaves no trace."""
+    rng = np.random.RandomState(1)
+    for shape in ((128, 128), (96, 200)):
+        power = spectrum.power_spectrum(1000.0 + rng.normal(0.0, 5.0, shape))
+        assert power.shape == shape
+        assert power.mean() == pytest.approx(25.0, rel=0.08)
+        assert power[0, 0] < 1e-3
+
+
+def test_radial_profile_of_a_single_wave():
+    y, x = np.mgrid[0:256, 0:256]
+    wave = np.cos(2 * np.pi * (0.10 * x + 0.05 * y))         # |q| = 0.1118 cycles/px
+    frequency, profile, counts = spectrum.radial_profile(spectrum.power_spectrum(wave))
+    assert frequency[0] == 0 and frequency[-1] <= 0.5
+    assert np.all(np.diff(frequency) > 0)
+    assert frequency[np.argmax(profile[3:]) + 3] == pytest.approx(np.hypot(0.10, 0.05), abs=0.004)
+    assert counts.sum() == np.count_nonzero(
+        np.hypot(*np.meshgrid(np.fft.fftfreq(256), np.fft.fftfreq(256))) <= 0.5)
+
+
+@pytest.mark.parametrize("q0, sigma", [(0.07, 0.006), (0.065, 0.012), (0.15, 0.010),
+                                       (0.03, 0.003)])
+def test_ring_is_recovered(q0, sigma):
+    """Position within 1 %, width within 15 %, for narrow and broad rings."""
+    image = synthetic.ring_texture((700, 1000), q0, sigma, seed=3, noise_sigma=6.0, slow=20.0)
+    result = spectrum.analyze(image)
+    assert result.fit.center == pytest.approx(q0, rel=0.01)
+    assert result.fit.sigma == pytest.approx(sigma, rel=0.15)
+    assert result.spacing_px == pytest.approx(1.0 / q0, rel=0.01)
+    assert result.spacing_sd_px == pytest.approx(sigma / q0 ** 2, rel=0.16)
+    assert result.relative_sd == pytest.approx(sigma / q0, rel=0.16)
+    assert len(result.peaks) == 1 and result.primary == 0
+    assert result.fit.first < result.peak.index < result.fit.last
+
+
+def test_physical_units():
+    image = synthetic.ring_texture((512, 512), 0.08, 0.008, seed=4)
+    pixels = spectrum.analyze(image)
+    assert not pixels.is_calibrated and pixels.length_unit == ("px", 1.0)
+    assert pixels.spacing == pytest.approx(12.5, rel=0.01)
+    assert pixels.summary().startswith("spacing 12.") and " px" in pixels.summary()
+    nm = spectrum.analyze(image, nm_per_pixel=4.0)
+    assert nm.length_unit == ("nm", 4.0)
+    assert nm.spacing == pytest.approx(50.0, rel=0.01)
+    assert nm.spacing_sd == pytest.approx(4.0 * pixels.spacing_sd, rel=1e-6)
+    micron = spectrum.analyze(image, nm_per_pixel=400.0)     # 5 um spacing
+    assert micron.length_unit[0] == u"µm" and micron.spacing == pytest.approx(5.0, rel=0.01)
+
+
+def test_non_square_and_rotated_regions_agree():
+    image = synthetic.ring_texture((600, 900), 0.09, 0.008, seed=5)
+    whole = spectrum.analyze(image)
+    strip = spectrum.analyze(image[100:400, 50:850])
+    turned = spectrum.analyze(roi.extract(image, roi.RotatedRect(450, 300, 500, 300, 33.0)))
+    assert strip.shape == (300, 800) and turned.shape == (300, 500)
+    for other in (strip, turned):
+        assert other.spacing_px == pytest.approx(whole.spacing_px, rel=0.015)
+        assert other.fit.sigma == pytest.approx(whole.fit.sigma, rel=0.25)
+
+
+def test_grainy_ring_is_fitted_as_a_whole():
+    """A spike on the flank of a ring (one strong grain) must not shrink the
+    fit window to the core of the peak."""
+    image = synthetic.ring_texture((700, 1000), 0.07, 0.012, seed=6)
+    y, x = np.mgrid[0:700, 0:1000]
+    image = image + 12.0 * np.cos(2 * np.pi * (0.085 * x + 0.02 * y))    # |q| = 0.0873
+    result = spectrum.analyze(image)
+    assert result.fit.center == pytest.approx(0.07, rel=0.04)
+    assert result.fit.sigma == pytest.approx(0.012, rel=0.25)
+    assert result.fit.last >= result.peak.index + 15
+
+
+def test_harmonics_fundamental_is_primary():
+    """Edge-brightened lines: the second harmonic is stronger than the
+    fundamental, yet the fundamental gives the pitch."""
+    y, x = np.mgrid[0:512, 0:768]
+    phase = 2 * np.pi * (0.05 * x + 0.02 * y)
+    rng = np.random.RandomState(7)
+    image = 100 + 6 * np.cos(phase) + 20 * np.cos(2 * phase) + rng.normal(0, 3, phase.shape)
+    result = spectrum.analyze(image)
+    fundamental = np.hypot(0.05, 0.02)
+    assert len(result.peaks) >= 2
+    assert result.spacing_px == pytest.approx(1.0 / fundamental, rel=0.01)
+    strongest = max(result.peaks, key=lambda p: p.power)
+    assert strongest.frequency == pytest.approx(2 * fundamental, rel=0.02)
+    assert any("further peak" in note for note in result.notes)
+    assert any("resolution" in note for note in result.notes)            # perfectly sharp lines
+
+
+def test_interference_spike_is_not_the_primary_peak():
+    image = synthetic.ring_texture((600, 800), 0.06, 0.008, seed=8, contrast=15.0)
+    y, x = np.mgrid[0:600, 0:800]
+    image = image + 1.5 * np.cos(2 * np.pi * 0.31 * x)       # weak mains-like interference
+    result = spectrum.analyze(image)
+    assert result.spacing_px == pytest.approx(1 / 0.06, rel=0.015)
+
+
+def test_failures_are_reported_as_analysis_errors():
+    rng = np.random.RandomState(9)
+    with pytest.raises(spectrum.AnalysisError):
+        spectrum.analyze(rng.normal(100, 10, (400, 400)))    # white noise: nothing periodic
+    with pytest.raises(spectrum.AnalysisError):
+        spectrum.analyze(np.zeros((20, 200)))                # too small
+    with pytest.raises(spectrum.AnalysisError):
+        spectrum.analyze(np.full((200, 200), np.nan))
+
+
+def test_result_figure(tmp_path):
+    image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
+    for scale, unit in ((2.5, "nm"), (None, "px")):
+        result = spectrum.analyze(image, scale)
+        figure = plotting.result_figure(result, title="test image")
+        FigureCanvasAgg(figure)
+        target = tmp_path / ("figure_%s.png" % unit)
+        figure.savefig(str(target), dpi=60)
+        assert target.stat().st_size > 5000
+        axes = figure.get_axes()
+        assert "(%s$^{-1}$)" % unit in axes[0].get_xlabel()
+        assert "(%s$^{-1}$)" % unit in axes[1].get_xlabel()
+        assert result.summary() in axes[1].get_title(loc="left")
+        # Hovering reports frequency and spacing in physical units.
+        text = axes[1].format_coord(result.fit.center / result.length_unit[1], 1.0)
+        assert "1/q = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
+        assert axes[0].format_coord(0.0, 0.0).startswith("qx")
+
+
+def test_real_sample_spacing(sample):
+    """Regression values for the sample micrographs (whole micrograph)."""
+    import databar
+    from sem_image import SEMImage
+    path, nm_per_pixel = sample[0], sample[1]
+    expected = {"IrPS-40-1001.tif": (30.07, 6.17), "Pt100PS25-1-75-c40o30-2.tif": (55.73, 11.06),
+                "Pt100PS25-1-75-c40o30-1.tif": (59.17, 14.93),
+                "69oldthin-5.tif": (17.53, 0.16)}.get(path.replace("\\", "/").split("/")[-1])
+    if expected is None:
+        pytest.skip("no reference spacing for this sample (not a periodic pattern)")
+    image = SEMImage.load(path)
+    layout = databar.analyze_layout(image.codes)
+    result = spectrum.analyze(image.gray[layout.content.slices], nm_per_pixel)
+    assert result.spacing == pytest.approx(expected[0], abs=0.02)
+    assert result.spacing_sd == pytest.approx(expected[1], abs=0.02)

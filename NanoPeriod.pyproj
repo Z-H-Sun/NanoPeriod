@@ -22,8 +22,54 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="NanoPeriod.py" />
+    <Compile Include="calibration.py" />
+    <Compile Include="compat.py" />
+    <Compile Include="databar.py" />
+    <Compile Include="display.py" />
+    <Compile Include="geometry.py" />
+    <Compile Include="glyphs.py" />
+    <Compile Include="_glyph_data.py" />
+    <Compile Include="gui_base.py" />
+    <Compile Include="gui_controller.py" />
+    <Compile Include="gui_image_panel.py" />
+    <Compile Include="gui_qt.py" />
+    <Compile Include="gui_qt_compat.py" />
+    <Compile Include="metadata.py" />
+    <Compile Include="plotting.py" />
+    <Compile Include="roi.py" />
+    <Compile Include="scalebar.py" />
+    <Compile Include="sem_image.py" />
+    <Compile Include="spectrum.py" />
+    <Compile Include="units.py" />
+    <Compile Include="tools\build_cursors.py" />
+    <Compile Include="tools\build_glyph_data.py" />
+    <Compile Include="tools\build_icons.py" />
+    <Compile Include="tests\conftest.py" />
+    <Compile Include="tests\synthetic.py" />
+    <Compile Include="tests\test_calibration_chain.py" />
+    <Compile Include="tests\test_gui.py" />
+    <Compile Include="tests\test_program.py" />
+    <Compile Include="tests\test_roi.py" />
+    <Compile Include="tests\test_spectrum.py" />
   </ItemGroup>
   <ItemGroup>
+    <Folder Include="data\" />
+    <Folder Include="tests\" />
+    <Folder Include="tools\" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="data\app_16.png" />
+    <Content Include="data\app_24.png" />
+    <Content Include="data\app_32.png" />
+    <Content Include="data\app_48.png" />
+    <Content Include="data\app_64.png" />
+    <Content Include="data\app_256.png" />
+    <Content Include="data\rotate_24.png" />
+    <Content Include="data\rotate_30.png" />
+    <Content Include="data\rotate_36.png" />
+    <Content Include="data\rotate_42.png" />
+    <Content Include="data\rotate_48.png" />
+    <Content Include="README.md" />
     <Content Include="requirements.txt" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

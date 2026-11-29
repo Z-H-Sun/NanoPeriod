@@ -1,4 +1,11 @@
 numpy
-scipy>=1.1
-matplotlib>=3.1
+scipy>=1.1 # for peak finding (scipy.signal.find_peaks)
+matplotlib>=3.1 # for png saving
 Pillow
+
+# The window also needs ONE Qt binding.  It is not listed as a requirement so
+# that an existing installation is reused instead of a second one being added:
+#     python -m pip install PyQt6        (or PySide6, PyQt5, PySide2)
+#
+# For the tests:
+#     python -m pip install pytest pytest-qt
