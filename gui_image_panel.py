@@ -42,6 +42,16 @@ the start of the line are white instead of orange.  While something is being dra
 drawn quietly again, so that the bold line does not hide the image where the
 user is aiming; the highlight returns when the button is released.
 
+The frame of the region is drawn *on* the outermost screen pixels of the
+region, not around them: its left and top sides lie on the first column and
+row of the region as displayed, its right and bottom sides on the last.  For
+a region parallel to the image axes it is aligned to whole screen pixels, so
+that all four sides are exactly one pixel of black-and-white dashes.  The
+highlighted frame is two orange pixels between two dark ones; the inner
+orange pixel is where the quiet frame is, so the rest lies outside the
+region (and, for a region that reaches the border of the canvas, out of
+sight; one orange and one dark pixel remain).  See :meth:`ImagePanel._frame`.
+
 The panel also reports what is under the pointer (``on_context_changed``),
 so that the program can show a hint that fits.
 
@@ -96,9 +106,11 @@ QUIET_BORDER = "#ffffff"            # ... on a white line
 #: Length in screen pixels of each black and each white stretch.
 QUIET_DASH = 4
 HINT_COLOR = "#b8b8b8"
-#: Line widths in points when hot: the line itself and line plus border.
-HOT_WIDTH = 1.5
-HOT_BORDER_WIDTH = 3.5
+#: Line widths in screen pixels when hot: the line itself, and the line with
+#: one dark pixel on either side.  (Even numbers: such a line is centred
+#: *between* two screen pixels, see ``ImagePanel._frame``.)
+HOT_WIDTH = 2
+HOT_BORDER_WIDTH = 4
 #: Images with more pixels than this are shown in a simplified way while
 #: the window is being resized ...
 LARGE_PIXELS = 1000000
@@ -228,6 +240,7 @@ class ImagePanel(object):
         # The axes fill the canvas; the limits are fitted to its shape so
         # that the scale is the same in x and y (see _fit_view).
         self.ax.set_aspect("auto")
+        self._whole_pixels()
         self._fit_view()
 
         def handles(color=HOT_COLOR, zorder=7):
@@ -235,10 +248,13 @@ class ImagePanel(object):
                           markerfacecolor=color, markeredgecolor=HOT_BORDER,
                           markeredgewidth=1.0, animated=True, zorder=zorder)
 
+        # The frame is put on the centres of screen pixels by _frame().
+        # Matplotlib's own snapping is switched off for it: it rounds
+        # coordinates, and a value exactly half-way goes up or down by chance.
         self._roi_border = Polygon(np.zeros((4, 2)), closed=True, fill=False, animated=True,
-                                   zorder=5)
+                                   zorder=5, snap=False, joinstyle="miter")
         self._roi_outline = Polygon(np.zeros((4, 2)), closed=True, fill=False, animated=True,
-                                    zorder=6)
+                                    zorder=6, snap=False, joinstyle="miter")
         self._roi_handles = handles()
         self._roi_mark = handles(MARK_COLOR, 7.5)           # middle of the top side
         self._line_border = Line2D([], [], animated=True, zorder=8, solid_capstyle="butt")
@@ -315,9 +331,27 @@ class ImagePanel(object):
         self.ax.set_xlim(0.5 * width - half_x, 0.5 * width + half_x)
         self.ax.set_ylim(0.5 * height + half_y, 0.5 * height - half_y)
 
+    def _whole_pixels(self):
+        """Make the picture as large as the canvas widget.
+
+        The Qt canvas sets the figure size in inches from its size in pixels;
+        converted back, 1020 pixels may come out as 1019.9999, which
+        Matplotlib cuts down to 1019 when it allocates the picture.  The last
+        column or row of the widget would then show nothing, and a frame
+        drawn there would be missing.  Add the lost fraction back.
+        """
+        box, dpi = self.figure.bbox, self.figure.dpi
+        width, height = round(box.width), round(box.height)
+        if int(box.width) != width or int(box.height) != height:
+            self.figure.set_size_inches((width + 1e-7) / dpi, (height + 1e-7) / dpi,
+                                        forward=False)
+
     def _on_resize(self, event):
         """The canvas changed its size: fit the image again, and show a large
         image in a cheap way until the size has settled."""
+        # (Also before there is an image: the canvas usually has its final
+        # size by the time the first one is opened.)
+        self._whole_pixels()
         if self._image is None:
             return
         self._fit_view()
@@ -344,8 +378,8 @@ class ImagePanel(object):
         def style(border, outline, handles, mark, hot):
             mark.set_visible(hot)
             if hot:
-                border.set_linewidth(HOT_BORDER_WIDTH)
-                outline.set_linewidth(HOT_WIDTH)
+                border.set_linewidth(HOT_BORDER_WIDTH * pixel)
+                outline.set_linewidth(HOT_WIDTH * pixel)
                 outline.set_linestyle("solid")
             else:
                 # One pixel wide, alternately black and white: black dashes
@@ -353,7 +387,9 @@ class ImagePanel(object):
                 # line width, i.e. in pixels here.)
                 border.set_linewidth(1.0 * pixel)
                 outline.set_linewidth(1.0 * pixel)
-                outline.set_linestyle((0, (QUIET_DASH, QUIET_DASH)))
+                # The frame starts on the centre of a screen pixel; half a
+                # pixel of offset puts the ends of the dashes between pixels.
+                outline.set_linestyle((0.5, (QUIET_DASH, QUIET_DASH)))
             handles.set_visible(hot)
             return (HOT_BORDER, HOT_COLOR) if hot else (QUIET_BORDER, QUIET_COLOR)
 
@@ -361,14 +397,15 @@ class ImagePanel(object):
                               self._roi_mark, self._hot_roi)
         self._roi_border.set_edgecolor(border)
         self._roi_outline.set_edgecolor(color)
-        rect = self.interaction.current
-        corners = rect.corners()
+        corners = self._frame(self.interaction.current, self._hot_roi)    # nw, ne, se, sw
         self._roi_border.set_xy(corners)
         self._roi_outline.set_xy(corners)
-        points = np.array([rect.handle_point(name) for name in CORNERS + SIDES])
+        # Handles sit on the frame as drawn: its corners and the middles of
+        # its sides; the middle of the top side is the white one.
+        middles = 0.5 * (corners + np.roll(corners, -1, axis=0))    # n, e, s, w
+        points = np.vstack([corners, middles])
         self._roi_handles.set_data(points[:, 0], points[:, 1])
-        top = rect.handle_point("n")
-        self._roi_mark.set_data([top[0]], [top[1]])
+        self._roi_mark.set_data([middles[0, 0]], [middles[0, 1]])
 
         border, color = style(self._line_border, self._line_outline, self._line_handles,
                               self._line_mark, self._hot_line)
@@ -380,11 +417,82 @@ class ImagePanel(object):
             artist.set_data(xs, ys)
         self._line_mark.set_data(xs[:1], ys[:1])
 
+    def _frame(self, rect, hot=False):
+        """Where the frame of a region is drawn: its corners (nw, ne, se, sw)
+        in image coordinates.
+
+        For a region parallel to the image axes, the *quiet* frame (one
+        pixel wide) covers the first and the last screen column and row of
+        the region: with the borders of the region at the display
+        coordinates ``low`` and ``high``, rounded to whole pixels, these are
+        the pixels ``round(low)`` and ``round(high) - 1``, and the line runs
+        through their centres.  Where the region ends at the border of the
+        image, the border is taken where the image is actually painted (see
+        :meth:`_painted_image`), so that the frame of a region that reaches
+        the border lies on the first or last pixel that shows the image.  The
+        *hot* frame (two pixels of colour, one dark pixel on either side)
+        is centred half a pixel farther out, between that pixel and its
+        outer neighbour, so that its inner coloured pixel is the pixel of the
+        quiet frame.  Nothing is done to keep either inside the canvas.
+
+        A rotated region cannot be aligned to pixels; its quiet frame is
+        moved inwards by half a screen pixel, the hot one not at all, which
+        is the same placement.
+        """
+        transform = self.ax.transData
+        corners = transform.transform(rect.corners())           # display pixels
+        inset = 0.0 if hot else 0.5
+        if rect.quarter_turns is not None:
+            exact_low, exact_high = corners.min(axis=0), corners.max(axis=0)
+            low = np.floor(exact_low + 0.5)                     # rounded to whole pixels
+            high = np.floor(exact_high + 0.5)
+            image_low, image_high, painted_low, painted_high = self._painted_image()
+            low = np.where(np.abs(exact_low - image_low) < 1e-6, painted_low, low)
+            high = np.where(np.abs(exact_high - image_high) < 1e-6, painted_high, high)
+            centre = 0.5 * (low + high)
+            first, last = low + inset, high - inset
+            crossed = first > last                              # thinner than a screen pixel
+            first = np.where(crossed, centre, first)
+            last = np.where(crossed, centre, last)
+            frame = np.where(corners < 0.5 * (corners.min(axis=0) + corners.max(axis=0)),
+                             first, last)
+        else:
+            # Move every corner inwards along both sides that meet in it.
+            frame = corners.copy()
+            for index in range(4):
+                for neighbour in (index - 1, (index + 1) % 4):
+                    side = corners[neighbour] - corners[index]
+                    length = float(np.hypot(side[0], side[1]))
+                    if inset and length > 2.0 * inset:
+                        frame[index] += side * (inset / length)
+        return transform.inverted().transform(frame)
+
+    def _painted_image(self):
+        """Where the image is on screen, exactly and as painted.
+
+        Returns
+        -------
+        (ndarray, ndarray, ndarray, ndarray)
+            Lower and upper corner of the image in display coordinates
+            (x, y), and the same in whole pixels as Matplotlib paints it: it
+            puts the picture at the rounded lower corner and rounds its
+            width and height *up* to whole pixels.
+        """
+        height, width = self._shape
+        corners = self.ax.transData.transform([(0.0, 0.0), (float(width), float(height))])
+        low, high = corners.min(axis=0), corners.max(axis=0)
+        painted_low = np.floor(low + 0.5)
+        painted_high = painted_low + np.ceil(high - low - 1e-6)
+        return low, high, painted_low, painted_high
+
     def _on_draw(self, event):
         """After every full redraw: remember the picture, then add the outlines."""
         if not self._overlay:
             return
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
+        # The frame is aligned to screen pixels, so it depends on the size of
+        # the canvas, which may just have changed.
+        self._place_overlay()
         for artist in self._overlay:
             self.ax.draw_artist(artist)
 

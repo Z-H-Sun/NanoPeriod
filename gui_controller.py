@@ -31,7 +31,19 @@ Flow of ``analyze``::
 
     roi.extract            the region as an upright array (rotation undone)
     spectrum.analyze       FFT, azimuthal average, peak search, Gaussian fit
-    plotting.draw_result   redraws the figure of the result window
+    ResultPanel.draw       redraws the figure of the result window (plotting.draw_result)
+
+Options of the result
+---------------------
+Three choices are made in the menus of the result window and kept for the
+session: the *weighting* ``n`` of the curve ``k**n I(k)`` the Gaussian is
+fitted to (menu "Integration"), the axis *scales* of the profile, and the
+*colour map* of the spectrum.  Changing the weighting redoes the fit of the
+result on display (``SpectrumResult.reweighted``; the Fourier transform is
+not repeated) and therefore changes the numbers; the other two only redraw
+the figure.  A fourth, independent option at the end of the "Scale" menu,
+"Physical unit", presents the result in nm (or whatever fits) or in pixels,
+like the checkbox of the main window does for the sizes there.
 """
 
 import os
@@ -44,6 +56,7 @@ import roi
 import spectrum
 import units
 from gui_image_panel import ImagePanel
+from gui_result_panel import ResultPanel
 from sem_image import ImageLoadError, SEMImage
 
 __all__ = ["Controller", "HINT", "HINTS"]
@@ -90,6 +103,9 @@ class Controller(object):
     ----------
     view : gui_base.View
     panel : gui_image_panel.ImagePanel
+    result_panel : gui_result_panel.ResultPanel or None
+        The result figure and the switching of the fit's parts; ``None``
+        until the first result is shown.
     image : sem_image.SEMImage or None
         The full frame as loaded.
     layout : databar.Layout or None
@@ -105,6 +121,16 @@ class Controller(object):
     auto_contrast : bool
     result : spectrum.SpectrumResult or None
         Result of the latest successful analysis of the current image.
+    weighting : int
+        The Gaussian is fitted to ``k**weighting * I(k)`` (0 by default).
+    profile_scale : str
+        Axis scales of the profile, a key of ``plotting.SCALES``.
+    colormap : str
+        Colours of the spectrum, a key of ``plotting.COLORMAPS`` (or the name
+        of a Matplotlib colour map).
+    result_physical_unit : bool
+        Present results in physical units (True, the default) or in pixels.
+        ``result`` itself always carries the pixel size of the image.
     """
 
     def __init__(self, backend, user_nm_per_pixel=None):
@@ -118,7 +144,12 @@ class Controller(object):
         self.calibration = None
         self.auto_contrast = False
         self.result = None
-        self._result_figure = None
+        self.result_panel = None            # created with the first result
+        self._result_context = None         # name, region and pixel size of the result, as text
+        self.weighting = 0
+        self.profile_scale = plotting.DEFAULT_SCALE
+        self.colormap = plotting.DEFAULT_COLORMAP
+        self.result_physical_unit = True    # present results in nm (if calibrated) or in pixels
         self.physical_unit = False          # show sizes in nm (True) or in pixels
         self._message = u""                 # latest result or failure, for the status line
         self._context = None                # what is under the pointer
@@ -244,22 +275,99 @@ class Controller(object):
         self.backend.process_events()
         try:
             region = roi.extract(self.micrograph, self._absolute(rect))
-            result = spectrum.analyze(region, self.calibration.nm_per_pixel)
+            result = spectrum.analyze(region, self.calibration.nm_per_pixel, self.weighting)
         except (spectrum.AnalysisError, ValueError) as error:
             self._set_status(u"Analysis failed: %s" % error)
             return None
         finally:
             self.panel.restore_cursor()
         self.result = result
-        if self._result_figure is None:
-            # The result window keeps one figure, which is redrawn every time.
-            self._result_figure = plotting.new_figure()
-            self.view.make_result_canvas(self._result_figure)
-        plotting.draw_result(self._result_figure, result, title=self.image.name)
-        self.view.show_result(u"%s – %s" % (self.image.name, result.summary()),
-                              self._result_text(result, rect))
-        self._set_status(u"Result: %s" % result.summary())
+        # What the result refers to, in words; the region and the viewport
+        # may change while the result stays on display.
+        self._result_context = (self.image.name, self._roi_text(self._absolute(rect)),
+                                self.calibration.describe())
+        self._show_result()
         return result
+
+    def set_weighting(self, weighting):
+        """Fit the Gaussian to ``k**weighting * I(k)`` (0 ... 3) from now on,
+        and redo the fit of the result on display.
+
+        Returns
+        -------
+        bool
+            False if the fit failed for that weighting; the previous
+            weighting then stays (the reason is shown in the status line).
+        """
+        if weighting not in spectrum.WEIGHTINGS:
+            raise ValueError("Unknown weighting: %r" % (weighting,))
+        if self.result is not None and weighting != self.result.weighting:
+            try:
+                self.result = self.result.reweighted(weighting)
+            except spectrum.AnalysisError as error:
+                self._set_status(u"The fit of %s failed: %s" % (
+                    plotting.weighting_label(weighting, mathtext=False), error))
+                self._show_result_options()
+                return False
+        self.weighting = weighting
+        self._show_result()
+        return True
+
+    def set_profile_scale(self, scale):
+        """Choose the axis scales of the profile: ``"log-log"``,
+        ``"log-linear"`` (power logarithmic, frequency linear) or
+        ``"linear-linear"``."""
+        if scale not in plotting.SCALES:
+            raise ValueError("Unknown scale: %r" % (scale,))
+        self.profile_scale = scale
+        self._show_result()
+
+    def set_colormap(self, colormap):
+        """Choose the colours of the 2-D spectrum: a key of
+        ``plotting.COLORMAPS`` or the name of any colour map Matplotlib
+        knows (which the menu shows as "Other...")."""
+        if not plotting.colormap_exists(colormap):
+            raise ValueError("Unknown colour map: %r" % (colormap,))
+        self.colormap = colormap
+        self._show_result()
+
+    def set_result_physical_unit(self, enabled):
+        """Present results (figure, numbers, status line) in physical units
+        or in pixels.  An uncalibrated image is in pixels either way."""
+        self.result_physical_unit = bool(enabled)
+        self._show_result()
+
+    def choose_colormap(self):
+        """Let the user pick any other colour map ("Other..." in the menu).
+
+        Not implemented yet: the dialog is still to be designed.  For now the
+        current choice simply stays marked in the menu.
+        """
+        self._show_result_options()
+
+    def _show_result_options(self):
+        calibrated = self.result is None or self.result.is_calibrated
+        self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
+                                     self.result_physical_unit and calibrated, calibrated)
+
+    def _show_result(self):
+        """(Re)draw the result on display with the current options, and mark
+        the options in the menus.  Without a result only the menus are
+        updated."""
+        result = self.result
+        if result is not None:
+            if not self.result_physical_unit:
+                result = result.with_pixel_size(None)       # the same, in pixels
+            name = self._result_context[0]
+            if self.result_panel is None:
+                # The result window keeps one figure, which is redrawn every time.
+                self.result_panel = ResultPanel(plotting.new_figure())
+                self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
+            self.result_panel.draw(result, name, self.profile_scale, self.colormap)
+            self.view.show_result(u"%s – NanoPeriod Results" % name,
+                                  self._result_text(result))
+            self._set_status(u"Result: %s" % result.summary())
+        self._show_result_options()
 
     # ------------------------------------------------------------------
     # Helpers
@@ -429,18 +537,19 @@ class Controller(object):
             text += u", whole image"
         return text
 
-    def _result_text(self, result, rect):
+    def _result_text(self, result):
         label, per_pixel = result.length_unit
         frequency = u"%s⁻¹" % label
         fit = result.fit
         lines = [
             result.summary()[0].upper() + result.summary()[1:],
-            u"Peak position q₀ = %s %s, width σ = %s %s;  spacing = 1/q₀, "
-            u"SD = σ/q₀²;  fit uncertainty of the spacing ±%s %s" % (
+            u"Gaussian fitted to %s:  peak position k₀ = %s %s, width σ = %s %s;  "
+            u"spacing = 1/k₀, SD = σ/k₀²;  fit uncertainty of the spacing ±%s %s" % (
+                plotting.weighting_label(result.weighting, mathtext=False),
                 units.format_number(fit.center / per_pixel, 5), frequency,
                 units.format_number(fit.sigma / per_pixel, 3), frequency,
                 units.format_number(result.spacing_error_px * per_pixel, 2), label),
-            u"%s;  pixel size %s" % (self._roi_text(self._absolute(rect)), self.calibration.describe()),
+            u"%s;  pixel size %s" % self._result_context[1:],
         ]
         lines.extend(u"Note: %s" % note for note in result.notes)
         return u"\n".join(lines)

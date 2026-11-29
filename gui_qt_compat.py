@@ -12,6 +12,8 @@ which package to import      :func:`load` tries PyQt6, PySide6, PyQt5, PySide2
                              and PyQt4 (or what the ``QT_API`` environment
                              variable asks for)
 widgets live in ``QtGui``    :attr:`QtBinding.QtWidgets` (Qt 4)
+``QActionGroup`` moved to    :attr:`QtBinding.QActionGroup`
+``QtGui`` (Qt 6)
 enumerations are scoped      :meth:`QtBinding.enum`
 (``Qt.CursorShape.X`` versus
 ``Qt.X``)
@@ -79,6 +81,8 @@ class QtBinding(object):
         self.QtGui = gui
         self.QtWidgets = widgets
         self.Qt = core.Qt
+        # QActionGroup moved from QtWidgets to QtGui with Qt 6.
+        self.QActionGroup = getattr(gui, "QActionGroup", None) or widgets.QActionGroup
         self.FigureCanvas = backend.FigureCanvasQTAgg
         self.NavigationToolbar = backend.NavigationToolbar2QT
 

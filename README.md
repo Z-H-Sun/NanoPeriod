@@ -82,6 +82,34 @@ The region always stays inside the image: resizing stops at the border, and a
 region that is turned shrinks just enough to fit. A rotated region is
 resampled into an upright image before the Fourier transform.
 
+The result window shows the 2-D power spectrum (left) and its azimuthal
+average over the spatial frequency `k = 1/d` (right). Its menus hold three
+single choices, which are kept for the following analyses:
+
+| Menu | Choices | Effect |
+|---|---|---|
+| **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
+| **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
+| | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
+| **Colormap** | **Default**, Grayscale, Viridis, Inferno, Other… | colours of the left plot and its colour bar; display only ("Other…" is not implemented yet) |
+
+What the fit drew can be switched off to see the bare data: the dashed
+circle in the spectrum, and the Gaussian, the baseline and the dotted line at
+the peak position (together with its shaded band of one standard deviation)
+in the profile. Near one of them the cursor becomes a hand, and a click (left
+or right) hides it; a click on its legend entry hides it or shows it again. These are
+ordinary Matplotlib lines, so their colour, style and width can also be
+changed in the toolbar's "Customize" dialog (until the figure is next
+redrawn). The circle has a half-transparent white outline, which keeps it
+visible on any colour map.
+
+The same choices can be made on the command line with `--integration N`
+(0 to 3), `--logscale xy|y|none` (which axes of the profile are logarithmic)
+and `--colormap NAME`, also together with `--no-gui` and `--figure`; `--pixel`
+gives the result in pixels (switches "Physical unit" off). `NAME` is
+`default`, `grayscale` or any colour map of Matplotlib (`viridis`, `plasma`,
+...); an unknown name falls back to `default`.
+
 ## How it works
 
 Each step is documented in detail at the top of its module.
@@ -97,7 +125,7 @@ Each step is documented in detail at the top of its module.
 | Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
 | Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
-| Analysis | `spectrum.py` | Hann window, FFT power, azimuthal average, peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/q0`, SD `sigma/q0^2`. |
+| Analysis | `spectrum.py` | Hann window, FFT power, azimuthal average, peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
 ## Layout of the code
@@ -111,6 +139,7 @@ All modules live in the repository root.
 | `gui_base.py` | the contract between program logic and a GUI toolkit |
 | `gui_controller.py` | what the program does (toolkit-neutral) |
 | `gui_image_panel.py` | image display and region editing (pure Matplotlib) |
+| `gui_result_panel.py` | result figure: hiding and showing what the fit drew (pure Matplotlib) |
 | `gui_qt.py` | the Qt backend |
 | `gui_qt_compat.py` | differences between Qt bindings |
 | `tools/build_glyph_data.py` | regenerates `_glyph_data.py` (developer tool) |

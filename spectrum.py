@@ -14,7 +14,7 @@ The steps
 
 2. **Azimuthal average** (:func:`radial_profile`).  Fourier pixels are sorted
    into rings by their distance from the origin, i.e. by spatial frequency
-   ``q = 1/d`` in cycles per pixel.  The ring width is one frequency step of
+   ``k = 1/d`` in cycles per pixel.  The ring width is one frequency step of
    the *shorter* side of the region (the coarser of the two resolutions) and
    only frequencies up to the Nyquist limit (0.5 cycles/px) are used.  Each
    ring is represented by the mean power and the mean radius of its pixels.
@@ -46,9 +46,24 @@ The steps
    valley towards a neighbouring peak if that valley is deep; a shallow dip
    only separates ripples of one and the same ring and is ignored.
 
-5. **Spacing.**  With the fitted position ``q0`` and width ``sigma_q``, the
-   characteristic spacing is ``d = 1 / q0`` and its standard deviation follows
-   from first-order error propagation, ``sigma_d = sigma_q / q0**2``.
+5. **Spacing.**  With the fitted position ``k0`` and width ``sigma_k``, the
+   characteristic spacing is ``d = 1 / k0`` and its standard deviation follows
+   from first-order error propagation, ``sigma_d = sigma_k / k0**2``.
+
+Weighting
+---------
+The spatial frequency is written ``k = 1/d`` (cycles per length, without the
+factor 2 pi of scattering vectors; the variables in this module still call
+it ``frequency``).  The azimuthal average ``I(k)`` is the mean power on a
+ring.  A ring of radius ``k`` holds power in proportion to its circumference,
+so the power per unit of ``k`` is ``k I(k)``; ``k**2 I(k)`` and ``k**3 I(k)``
+are the weightings customary for three-dimensional scattering and for
+Porod-type plots.  The Gaussian can be fitted to any of the four curves
+``k**n I(k)``, n = 0 ... 3 (:data:`WEIGHTINGS`); a higher power moves the
+maximum of a broad peak to a slightly higher frequency.  *Which* ring is the
+primary peak, and the window in which it is fitted, are always decided on
+the unweighted profile, so that the choice of the weighting changes the
+fitted numbers but never the peak that is measured.
 
 What the width means
 --------------------
@@ -71,11 +86,14 @@ from scipy import ndimage, optimize, signal
 import units
 from compat import fft
 
-__all__ = ["MIN_SIDE", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
+__all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
            "power_spectrum", "radial_profile", "find_peaks", "fit_peak", "analyze"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
+#: Powers n of the frequency by which the profile may be multiplied before
+#: the fit: the curve fitted is ``k**n * I(k)``.
+WEIGHTINGS = (0, 1, 2, 3)
 #: Rings below this index are ignored when looking for peaks: they hold the
 #: mean and the slowest brightness variations, and too few pixels.
 MIN_PEAK_BIN = 3
@@ -147,7 +165,7 @@ class Peak(object):
 
 
 class PeakFit(object):
-    """Gaussian on a straight baseline, fitted to the profile.
+    """Gaussian on a straight baseline, fitted to the (weighted) profile.
 
     The model is ``amplitude * exp(-(q - center)**2 / (2 * sigma**2))
     + base + slope * (q - center)`` with ``q`` in cycles per pixel.
@@ -376,7 +394,7 @@ def find_peaks(frequency, profile, counts):
 # ---------------------------------------------------------------------------
 # Step 4: Gaussian fit
 # ---------------------------------------------------------------------------
-def fit_peak(frequency, profile, peaks, primary):
+def fit_peak(frequency, profile, peaks, primary, weighting=0):
     """Fit a Gaussian on a linear baseline to the primary peak.
 
     Parameters
@@ -386,6 +404,10 @@ def fit_peak(frequency, profile, peaks, primary):
     peaks : list of Peak
     primary : int
         Index of the peak to fit.
+    weighting : int
+        The curve fitted is ``frequency**weighting * profile`` (see
+        :data:`WEIGHTINGS`).  The fit window is found on the unweighted
+        profile whatever the weighting.
 
     Returns
     -------
@@ -427,7 +449,7 @@ def fit_peak(frequency, profile, peaks, primary):
     # Fit in ring units and normalised power: a well-conditioned problem.
     step = frequency[1] - frequency[0]
     x = (frequency[first:last + 1] - frequency[peak.index]) / step
-    y = profile[first:last + 1]
+    y = profile[first:last + 1] * frequency[first:last + 1] ** weighting
     scale = float(y.max() - y.min())
     if not scale > 0:
         raise AnalysisError("The peak has no contrast.")
@@ -479,7 +501,10 @@ class SpectrumResult(object):
         All significant peaks, ordered by frequency.
     primary : int
         Index of the primary peak in *peaks*.
+    weighting : int
+        The fit was made to ``frequency**weighting * profile``.
     fit : PeakFit
+        In units of the weighted profile (see :attr:`weighted_profile`).
     view : ndarray, shape (m, n)
         Central part of the 2-D power spectrum, zero frequency in the middle
         (at ``view[m // 2, n // 2]``), for display.
@@ -490,7 +515,8 @@ class SpectrumResult(object):
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
-                 view, view_step, notes):
+                 view, view_step, notes, weighting=0):
+        self.weighting = int(weighting)
         self.shape = (int(shape[0]), int(shape[1]))
         self.nm_per_pixel = nm_per_pixel
         self.frequency = frequency
@@ -503,6 +529,52 @@ class SpectrumResult(object):
         self.view_step = view_step
         self.notes = list(notes)
 
+    # -- weighting ---------------------------------------------------------
+    @property
+    def weighted_profile(self):
+        """The curve the Gaussian was fitted to: ``frequency**weighting *
+        profile`` (frequency in cycles per pixel; arbitrary units anyway)."""
+        if self.weighting == 0:
+            return self.profile
+        return self.profile * self.frequency ** self.weighting
+
+    def reweighted(self, weighting):
+        """The same analysis with the Gaussian fitted to another weighting
+        of the profile (see :data:`WEIGHTINGS`).
+
+        The spectrum, the profile and the choice of the primary peak are
+        reused; only the fit and the notes that depend on it are redone.
+
+        Returns
+        -------
+        SpectrumResult
+            A new result (``self`` if the weighting is the same).
+
+        Raises
+        ------
+        AnalysisError
+            If the fit fails for that weighting.
+        """
+        weighting = _check_weighting(weighting)
+        if weighting == self.weighting:
+            return self
+        fit = fit_peak(self.frequency, self.profile, self.peaks, self.primary, weighting)
+        notes = _notes(self.frequency, fit, self.peaks, self.primary, self.nm_per_pixel)
+        return SpectrumResult(self.shape, self.nm_per_pixel, self.frequency, self.profile,
+                              self.counts, self.peaks, self.primary, fit, self.view,
+                              self.view_step, notes, weighting)
+
+    def with_pixel_size(self, nm_per_pixel):
+        """The same result presented with another pixel size; ``None`` gives
+        all lengths in pixels.  Nothing is recomputed but the notes that
+        mention lengths."""
+        if nm_per_pixel == self.nm_per_pixel:
+            return self
+        notes = _notes(self.frequency, self.fit, self.peaks, self.primary, nm_per_pixel)
+        return SpectrumResult(self.shape, nm_per_pixel, self.frequency, self.profile,
+                              self.counts, self.peaks, self.primary, self.fit, self.view,
+                              self.view_step, notes, self.weighting)
+
     # -- spacing -----------------------------------------------------------
     @property
     def peak(self):
@@ -511,12 +583,12 @@ class SpectrumResult(object):
 
     @property
     def spacing_px(self):
-        """Characteristic spacing ``1 / q0`` in pixels."""
+        """Characteristic spacing ``1 / k0`` in pixels."""
         return 1.0 / self.fit.center
 
     @property
     def spacing_sd_px(self):
-        """Standard deviation of the spacing, ``sigma_q / q0**2``, in pixels."""
+        """Standard deviation of the spacing, ``sigma_k / k0**2``, in pixels."""
         return self.fit.sigma / self.fit.center ** 2
 
     @property
@@ -526,7 +598,7 @@ class SpectrumResult(object):
 
     @property
     def relative_sd(self):
-        """``sigma_d / d`` (equal to ``sigma_q / q0``)."""
+        """``sigma_d / d`` (equal to ``sigma_k / k0``)."""
         return self.fit.sigma / self.fit.center
 
     # -- units -------------------------------------------------------------
@@ -583,30 +655,14 @@ def _central_view(power, half_extent):
     return power[np.ix_(rows, cols)]
 
 
-def analyze(region, nm_per_pixel=None):
-    """Measure the characteristic spacing of an image region.
+def _check_weighting(weighting):
+    if weighting not in WEIGHTINGS:
+        raise ValueError("The weighting must be one of %s." % (WEIGHTINGS,))
+    return int(weighting)
 
-    Parameters
-    ----------
-    region : ndarray, shape (h, w)
-        Upright grey-level image (see :func:`roi.extract`).
-    nm_per_pixel : float, optional
-        Pixel size.  Without it all lengths are reported in pixels.
 
-    Returns
-    -------
-    SpectrumResult
-
-    Raises
-    ------
-    AnalysisError
-        If the region is too small, shows no peak, or the fit fails.
-    """
-    power = power_spectrum(region)
-    frequency, profile, counts = radial_profile(power)
-    peaks, primary = find_peaks(frequency, profile, counts)
-    fit = fit_peak(frequency, profile, peaks, primary)
-
+def _notes(frequency, fit, peaks, primary, nm_per_pixel):
+    """Remarks on the reliability of a fit."""
     step = frequency[1] - frequency[0]
     notes = []
     resolution = WINDOW_SIGMA_BINS * step
@@ -626,10 +682,46 @@ def analyze(region, nm_per_pixel=None):
         notes.append(u"%d further peak%s at spacing %s %s." % (
             len(others), "" if len(others) == 1 else "s", ", ".join(others),
             "nm" if nm_per_pixel else "px"))
+    return notes
+
+
+def analyze(region, nm_per_pixel=None, weighting=0):
+    """Measure the characteristic spacing of an image region.
+
+    Parameters
+    ----------
+    region : ndarray, shape (h, w)
+        Upright grey-level image (see :func:`roi.extract`).
+    nm_per_pixel : float, optional
+        Pixel size.  Without it all lengths are reported in pixels.
+    weighting : int
+        Fit the Gaussian to ``k**weighting * I(k)`` (see :data:`WEIGHTINGS`).
+
+    Returns
+    -------
+    SpectrumResult
+
+    Raises
+    ------
+    AnalysisError
+        If the region is too small, shows no peak, or the fit fails.
+    """
+    weighting = _check_weighting(weighting)
+    power = power_spectrum(region)
+    frequency, profile, counts = radial_profile(power)
+    peaks, primary = find_peaks(frequency, profile, counts)
+    # The extent of the 2-D view is taken from the unweighted fit, so that it
+    # does not depend on the weighting; a failure of that fit is no obstacle.
+    fit = fit_peak(frequency, profile, peaks, primary, weighting)
+    try:
+        plain = fit if weighting == 0 else fit_peak(frequency, profile, peaks, primary)
+    except AnalysisError:
+        plain = fit
+    notes = _notes(frequency, fit, peaks, primary, nm_per_pixel)
 
     # Keep only the part of the 2-D spectrum that is worth looking at.
-    extent = min(0.5, max(3.0 * fit.center, fit.center + 6.0 * fit.sigma))
+    extent = min(0.5, max(3.0 * plain.center, plain.center + 6.0 * plain.sigma))
     view = _central_view(power, extent)
     view_step = (1.0 / power.shape[0], 1.0 / power.shape[1])
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
-                          primary, fit, view, view_step, notes)
+                          primary, fit, view, view_step, notes, weighting)

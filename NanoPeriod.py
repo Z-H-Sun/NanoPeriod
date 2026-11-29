@@ -7,6 +7,10 @@ Usage::
     python NanoPeriod.py [image]                  start the program (optionally with an image)
     python NanoPeriod.py --no-gui image [image..] analyse whole micrographs and print the results
 
+``--integration N``, ``--logscale xy|y|none``, ``--colormap NAME`` and ``--pixel``
+make the choices of the menus of the result window; they apply to ``--no-gui``
+(and its ``--figure``) as well.
+
 Install: ``python -m pip install -r requirements.txt`` plus one Qt binding
 (PyQt6 recommended).
 
@@ -50,6 +54,7 @@ User interface:
 ``gui_base``         the contract between program logic and a GUI toolkit
 ``gui_controller``   what the program does (toolkit-neutral)
 ``gui_image_panel``  image display and region editing (pure Matplotlib)
+``gui_result_panel`` result figure: hiding/showing the fit (pure Matplotlib)
 ``gui_qt``           the Qt backend; ``gui_qt_compat`` hides binding differences
 ===================  ========================================================
 """
@@ -78,6 +83,20 @@ def _pixel_size(text):
     return value
 
 
+#: ``--logscale`` -> name of the scale in ``plotting.SCALES`` (power-frequency).
+LOGSCALES = {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
+
+
+def _colormap(name):
+    """The colour map asked for with ``--colormap``, or ``"default"`` (with a
+    remark) if Matplotlib does not know it."""
+    import plotting
+    if plotting.colormap_exists(name):
+        return name
+    print(u"Unknown colour map %r; using the default." % (name,), file=sys.stderr)
+    return plotting.DEFAULT_COLORMAP
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="NanoPeriod", description=__doc__.strip().splitlines()[0])
@@ -91,6 +110,19 @@ def build_parser():
                         help="analyse the whole micrograph of each image and print the result")
     parser.add_argument("--figure", metavar="FILE",
                         help="with --no-gui and one image: save the result figure")
+    parser.add_argument("--integration", type=int, choices=(0, 1, 2, 3), default=0, metavar="N",
+                        help="fit the Gaussian to k^N I(k), N = 0 (default), 1, 2 or 3 "
+                             "(menu Integration of the result window)")
+    parser.add_argument("--logscale", choices=sorted(LOGSCALES), default="y",
+                        help="logarithmic axes of the profile: xy (frequency and power), "
+                             "y (power only, the default) or none (menu Scale)")
+    parser.add_argument("--colormap", default="default", metavar="NAME",
+                        help="colours of the 2-D spectrum: default, grayscale, or the name of "
+                             "any Matplotlib colour map (viridis, inferno, ...); an unknown "
+                             "name falls back to default (menu Colormap)")
+    parser.add_argument("--pixel", action="store_true",
+                        help="give the result in pixels even if the pixel size is known "
+                             "(switches off Physical unit in the menu Scale)")
     parser.add_argument("--analyze", action="store_true",
                         help="run the analysis as soon as the image is loaded")
     parser.add_argument("--snapshot", metavar="FILE",
@@ -115,11 +147,14 @@ def run_batch(arguments):
             image = SEMImage.load(path)
             layout = databar.analyze_layout(image.codes)
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
-            result = spectrum.analyze(image.gray[layout.content.slices], scale.nm_per_pixel)
+            result = spectrum.analyze(image.gray[layout.content.slices], scale.nm_per_pixel,
+                                      arguments.integration)
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
             print(u"%s: FAILED: %s" % (os.path.basename(path), error))
             failures += 1
             continue
+        if arguments.pixel:
+            result = result.with_pixel_size(None)
         print(u"%s: %s" % (image.name, result.summary()))
         print(u"    image: %d x %d px; %s" % (image.width, image.height, layout.describe()))
         print(u"    pixel size: %s" % scale.describe())
@@ -128,7 +163,9 @@ def run_batch(arguments):
         if arguments.figure:
             import plotting
             from matplotlib.backends.backend_agg import FigureCanvasAgg
-            figure = plotting.result_figure(result, title=image.name)
+            figure = plotting.result_figure(result, title=image.name,
+                                            scale=LOGSCALES[arguments.logscale],
+                                            colormap=_colormap(arguments.colormap))
             FigureCanvasAgg(figure)
             figure.savefig(arguments.figure, dpi=150)
             print(u"    figure: %s" % arguments.figure)
@@ -146,6 +183,11 @@ def run_gui(arguments):
         print(error, file=sys.stderr)
         return 1
     controller = Controller(backend, arguments.pixel_size)
+    # The choices of the menus of the result window, to begin with.
+    controller.set_weighting(arguments.integration)
+    controller.set_profile_scale(LOGSCALES[arguments.logscale])
+    controller.set_colormap(_colormap(arguments.colormap))
+    controller.set_result_physical_unit(not arguments.pixel)
     controller.view.show()
 
     def take_snapshot():

@@ -82,6 +82,30 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert NanoPeriod.main(["--no-gui", frame, "--pixel-size", "4 nm"]) == 0
     assert "spacing 50." in capsys.readouterr().out                 # the user's value wins
 
+    # The choices of the result window's menus, from the command line.
+    import spectrum
+    from sem_image import SEMImage
+    weighted = spectrum.analyze(SEMImage.load(frame).gray[:300], 2.0, weighting=2)
+    for logscale, colormap in (("xy", "grayscale"), ("none", "plasma"), ("y", "default")):
+        assert NanoPeriod.main(["--no-gui", frame, "--integration", "2", "--logscale", logscale,
+                                "--colormap", colormap, "--figure", figure]) == 0
+        captured = capsys.readouterr()
+        assert "frame.tif: %s" % weighted.summary() in captured.out and not captured.err
+        assert os.path.getsize(figure) > 10000
+    # --pixel: the same result in pixels (2 nm per pixel here).
+    assert NanoPeriod.main(["--no-gui", frame, "--pixel", "--figure", figure]) == 0
+    out = capsys.readouterr().out
+    assert "frame.tif: spacing 12." in out and " px" in out.splitlines()[0]
+    # An unknown colour map is not an error: the default is used, with a remark.
+    assert NanoPeriod.main(["--no-gui", frame, "--colormap", "no such map", "--figure", figure]) == 0
+    assert "using the default" in capsys.readouterr().err
+    assert NanoPeriod._colormap("magma_r") == "magma_r" and NanoPeriod._colormap("?") == "default"
+    assert NanoPeriod.LOGSCALES == {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
+    for bad in (["--integration", "4"], ["--logscale", "x"]):
+        with pytest.raises(SystemExit):
+            NanoPeriod.main(["--no-gui", frame] + bad)
+    capsys.readouterr()
+
     missing = str(tmp_path / "missing.tif")
     assert NanoPeriod.main(["--no-gui", missing, frame]) == 1      # reported, the rest still runs
     out = capsys.readouterr().out

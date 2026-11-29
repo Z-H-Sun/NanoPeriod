@@ -272,8 +272,8 @@ def test_quiet_and_bold_appearance(program):
                 handles.get_visible())
 
     quiet = (gui_image_panel.QUIET_COLOR, pytest.approx(pixel), pytest.approx(pixel), False)
-    bold = (gui_image_panel.HOT_COLOR, gui_image_panel.HOT_WIDTH,
-            gui_image_panel.HOT_BORDER_WIDTH, True)
+    bold = (gui_image_panel.HOT_COLOR, pytest.approx(gui_image_panel.HOT_WIDTH * pixel),
+            pytest.approx(gui_image_panel.HOT_BORDER_WIDTH * pixel), True)
     region = (panel._roi_outline, panel._roi_border, panel._roi_handles)
     line = (panel._line_outline, panel._line_border, panel._line_handles)
 

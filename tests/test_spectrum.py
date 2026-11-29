@@ -135,8 +135,8 @@ def test_result_figure(tmp_path):
         assert result.summary() in axes[1].get_title(loc="left")
         # Hovering reports frequency and spacing in physical units.
         text = axes[1].format_coord(result.fit.center / result.length_unit[1], 1.0)
-        assert "1/q = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
-        assert axes[0].format_coord(0.0, 0.0).startswith("qx")
+        assert "1/k = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
+        assert axes[0].format_coord(0.0, 0.0).startswith("kx")
 
 
 def test_real_sample_spacing(sample):
@@ -154,3 +154,87 @@ def test_real_sample_spacing(sample):
     result = spectrum.analyze(image.gray[layout.content.slices], nm_per_pixel)
     assert result.spacing == pytest.approx(expected[0], abs=0.02)
     assert result.spacing_sd == pytest.approx(expected[1], abs=0.02)
+
+
+# ---------------------------------------------------------------------------
+# weighting, scales, colour maps
+# ---------------------------------------------------------------------------
+def test_weighting_refits_the_same_peak():
+    image = synthetic.ring_texture((500, 700), 0.08, 0.012, seed=5)
+    plain = spectrum.analyze(image, 2.0)
+    assert plain.weighting == 0 and plain.weighted_profile is plain.profile
+    assert plain.reweighted(0) is plain
+    centres = [plain.fit.center]
+    for n in (1, 2, 3):
+        again = plain.reweighted(n)
+        direct = spectrum.analyze(image, 2.0, weighting=n)
+        assert again.weighting == direct.weighting == n
+        # Redoing only the fit gives what a complete analysis gives ...
+        assert again.fit.center == pytest.approx(direct.fit.center, rel=1e-9)
+        assert again.fit.sigma == pytest.approx(direct.fit.sigma, rel=1e-9)
+        # ... of the same data, the same peak, in the same window.
+        assert again.profile is plain.profile and again.view is plain.view
+        assert again.primary == plain.primary
+        assert (again.fit.first, again.fit.last) == (plain.fit.first, plain.fit.last)
+        assert direct.view.shape == plain.view.shape
+        assert np.allclose(again.weighted_profile, plain.profile * plain.frequency ** n)
+        # The model describes the weighted curve.
+        k = plain.frequency[plain.peak.index]
+        assert again.fit(k) == pytest.approx(again.weighted_profile[plain.peak.index], rel=0.3)
+        centres.append(again.fit.center)
+    # A higher power of k moves the maximum of a broad peak to higher k, a little.
+    assert centres == sorted(centres) and centres[-1] < 1.1 * centres[0]
+    for bad in (4, -1, 1.5, "1"):
+        with pytest.raises(ValueError):
+            spectrum.analyze(image, 2.0, weighting=bad)
+        with pytest.raises(ValueError):
+            plain.reweighted(bad)
+
+
+def test_profile_scales_and_labels():
+    from matplotlib.figure import Figure
+    image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.5)
+    assert plotting.DEFAULT_SCALE == "log-linear" and plotting.DEFAULT_COLORMAP == "default"
+    for scale, (log_power, log_frequency) in plotting.SCALES.items():
+        for n in spectrum.WEIGHTINGS:
+            figure = Figure()
+            FigureCanvasAgg(figure)
+            ax = figure.add_subplot(111)
+            plotting.draw_profile(ax, result.reweighted(n), scale)
+            figure.canvas.draw()
+            assert ax.get_yscale() == ("log" if log_power else "linear")
+            assert ax.get_xscale() == ("log" if log_frequency else "linear")
+            assert (ax.get_xlim()[0] > 0) == log_frequency
+            assert plotting.weighting_label(n) in ax.get_ylabel()
+            assert plotting.weighting_label(n, mathtext=False) in ax.format_coord(0.03, 1.0)
+            assert "$k$" in ax.get_xlabel()
+    assert [plotting.weighting_label(n, mathtext=False) for n in spectrum.WEIGHTINGS] \
+        == [u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"]
+    with pytest.raises(KeyError):
+        plotting.draw_profile(ax, result, "linear-log")
+
+
+def test_spectrum_colormaps():
+    image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.5)
+    names, limits = {}, set()
+    for key in plotting.COLORMAPS:
+        figure = plotting.result_figure(result, colormap=key)
+        FigureCanvasAgg(figure)
+        figure.canvas.draw()
+        shown = figure.get_axes()[0].images[0]
+        names[key] = shown.get_cmap().name
+        limits.add(tuple(shown.get_clim()))
+    assert names == {"default": "nanoperiod_power", "grayscale": "gray", "viridis": "viridis",
+                     "inferno": "inferno"}
+    assert len(limits) == 1                                  # only the colours differ
+    assert plotting.colormap_exists("plasma") and plotting.colormap_exists("grayscale")
+    assert not plotting.colormap_exists("no such map")
+    # The dashed circle is explained above the spectrum; the profile has a closed frame.
+    axes = figure.get_axes()
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [u"Fitted peak position $k_0$"]
+    assert axes[1].spines["right"].get_visible() and not axes[1].yaxis.get_ticks_position() == "right"
+    # The picture of the spectrum does not depend on the weighting of the fit.
+    figure = plotting.result_figure(result.reweighted(3))
+    assert tuple(figure.get_axes()[0].images[0].get_clim()) in limits

@@ -32,6 +32,7 @@
     <Compile Include="gui_base.py" />
     <Compile Include="gui_controller.py" />
     <Compile Include="gui_image_panel.py" />
+    <Compile Include="gui_result_panel.py" />
     <Compile Include="gui_qt.py" />
     <Compile Include="gui_qt_compat.py" />
     <Compile Include="metadata.py" />

@@ -9,6 +9,8 @@ the way Matplotlib exchanges its backends::
     gui_controller.Controller      what the program does      (toolkit-neutral)
     gui_image_panel.ImagePanel     image display and ROI      (toolkit-neutral,
                                                                pure Matplotlib)
+    gui_result_panel.ResultPanel   result figure, fit on/off  (toolkit-neutral,
+                                                               pure Matplotlib)
     gui_qt.QtBackend / QtView      windows, buttons, dialogs  (toolkit-specific)
 
 Everything that is drawn (the micrograph with its region of interest, and
@@ -27,12 +29,27 @@ to the controller (``controller.open_dialog()``, ``controller.analyze()``,
 
 from importlib import import_module
 
-__all__ = ["CURSORS", "View", "Backend", "BackendUnavailable", "BACKENDS", "load_backend",
-           "shift_from_event"]
+__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "View",
+           "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
 
 #: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
 CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_nesw",
            "rotate", "wait")
+
+
+#: The single-choice menus of the result window, as ``(value, label)`` in the
+#: order shown.  The values are what the controller methods take.
+#: "Integration": the curve the Gaussian is fitted to, ``k**n I(k)``
+#: (``Controller.set_weighting``).
+WEIGHTING_CHOICES = ((0, u"I(k)"), (1, u"kI(k)"), (2, u"k\u00b2I(k)"), (3, u"k\u00b3I(k)"))
+#: "Scale": power axis - frequency axis of the profile
+#: (``Controller.set_profile_scale``).
+SCALE_CHOICES = (("log-log", u"Log-log"), ("log-linear", u"Log-linear"),
+                 ("linear-linear", u"Linear-linear"))
+#: "Colormap": colours of the 2-D spectrum (``Controller.set_colormap``).  The
+#: menu ends with "Other...", which calls ``Controller.choose_colormap()``.
+COLORMAP_CHOICES = (("default", u"Default"), ("grayscale", u"Grayscale"),
+                    ("viridis", u"Viridis"), ("inferno", u"Inferno"))
 
 
 class BackendUnavailable(RuntimeError):
@@ -70,7 +87,16 @@ class View(object):
     "Full viewport" button      ``reset_roi()``
     double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
+    result menu "Integration"   ``set_weighting(int)``
+    result menu "Scale"         ``set_profile_scale(str)``; its last entry,
+                                the option "Physical unit", calls
+                                ``set_result_physical_unit(bool)``
+    result menu "Colormap"      ``set_colormap(str)``; ``choose_colormap()``
+                                for its last entry, "Other..."
     ==========================  ===========================================
+
+    The entries of the three menus are :data:`WEIGHTING_CHOICES`,
+    :data:`SCALE_CHOICES` and :data:`COLORMAP_CHOICES`.
     """
 
     # -- window ------------------------------------------------------------
@@ -156,7 +182,13 @@ class View(object):
     # -- result ------------------------------------------------------------
     def make_result_canvas(self, figure):
         """Create the result window (hidden) with *figure* embedded in it,
-        Matplotlib's navigation toolbar and room for text; return the canvas.
+        Matplotlib's navigation toolbar, room for text, and the three
+        single-choice menus "Integration", "Scale" and "Colormap"; return
+        the canvas.
+
+        The result window is a window of its own, not one that floats above
+        the main window: the user goes back and forth between selecting a
+        region and looking at the result.
 
         Called once, before the first result is shown.  The controller redraws
         the same figure for every later analysis.
@@ -166,6 +198,17 @@ class View(object):
     def show_result(self, title, text):
         """Show (or bring to the front) the result window after its figure
         has been redrawn.  The first line of *text* is the headline."""
+        raise NotImplementedError
+
+    def set_result_options(self, weighting, scale, colormap, physical_unit=True,
+                           physical_available=True):
+        """Mark the current choices in the menus of the result window (without
+        notifying the controller).  A *colormap* that is not among
+        :data:`COLORMAP_CHOICES` marks "Other...".  *physical_unit* is the
+        state of the option "Physical unit" at the end of the "Scale" menu;
+        it is disabled if not *physical_available* (uncalibrated image).
+        May be called before the result window exists, in which case nothing
+        happens."""
         raise NotImplementedError
 
     # -- testing hook ------------------------------------------------------

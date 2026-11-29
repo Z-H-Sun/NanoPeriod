@@ -22,13 +22,14 @@ Main window::
     hint / latest result
 
 The result figure appears in a second window, which is reused for every
-analysis and has Matplotlib's navigation toolbar (zoom, pan, save).
+analysis and has Matplotlib's navigation toolbar (zoom, pan, save) and a menu
+bar with three single-choice menus: Integration, Scale and Colormap.
 """
 
 import os
 
 import gui_qt_compat
-from gui_base import Backend, View
+from gui_base import COLORMAP_CHOICES, SCALE_CHOICES, WEIGHTING_CHOICES, Backend, View
 
 __all__ = ["QtBackend", "QtView"]
 
@@ -183,6 +184,17 @@ class _MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event):
         self._view.close_result()
         super(_MainWindow, self).closeEvent(event)
+
+
+class _ResultToolbar(qt.NavigationToolbar):
+    """Matplotlib's toolbar without "Configure subplots".
+
+    That dialog adjusts margins by hand or with ``tight_layout``, both of
+    which clash with the constrained layout of the result figure (its
+    "Tight layout" button raises an error).
+    """
+
+    toolitems = [item for item in qt.NavigationToolbar.toolitems if item[0] != "Subplots"]
 
 
 class QtView(View):
@@ -409,8 +421,10 @@ class QtView(View):
 
     # -- result --------------------------------------------------------------
     def make_result_canvas(self, figure):
-        self._result_window = QtWidgets.QMainWindow(self.window,
-                                                    qt.qt_enum("WindowType", "Window"))
+        # A window of its own, without a parent: a child window would always
+        # stay in front of the main window and hide the region to be changed.
+        # (The main window closes it when it is closed itself.)
+        self._result_window = QtWidgets.QMainWindow()
         self._result_window.resize(1180, 640)
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
@@ -419,7 +433,7 @@ class QtView(View):
         policy = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
         canvas.setSizePolicy(policy, policy)
         layout.addWidget(canvas, 1)
-        self._result_toolbar = qt.NavigationToolbar(canvas, content)
+        self._result_toolbar = _ResultToolbar(canvas, content)
         layout.addWidget(self._result_toolbar)
         self._result_headline = self._label(selectable=True)
         font = self._result_headline.font()
@@ -431,7 +445,71 @@ class QtView(View):
         layout.addWidget(self._result_details)
         self._result_window.setCentralWidget(content)
         self._result_canvas = canvas
+
+        # Single-choice menus; the controller holds the state and tells which
+        # entry to mark (set_result_options).
+        controller = self.controller
+        bar = self._result_window.menuBar()
+        self._weighting_actions = self._choice_menu(
+            bar.addMenu(u"&Integration"), WEIGHTING_CHOICES, controller.set_weighting)
+        scale_menu = bar.addMenu(u"&Scale")
+        self._scale_actions = self._choice_menu(
+            scale_menu, SCALE_CHOICES, controller.set_profile_scale)
+        # An independent option below the choices: lengths in nm or in pixels.
+        scale_menu.addSeparator()
+        self._result_physical = scale_menu.addAction(u"Physical unit")
+        self._result_physical.setCheckable(True)
+        self._result_physical.triggered.connect(
+            lambda checked=False: controller.set_result_physical_unit(checked))
+        self._colormap_actions = self._choice_menu(
+            bar.addMenu(u"&Colormap"), COLORMAP_CHOICES, controller.set_colormap,
+            other=(u"Other\u2026", controller.choose_colormap))
         return canvas
+
+    def _choice_menu(self, menu, choices, callback, other=None):
+        """Fill a menu with mutually exclusive entries.
+
+        Returns a dict ``value -> QAction``; the entry for *other*
+        (``(label, callback)``, separated by a line) has the key ``None``.
+        The entries are checkable and form an exclusive group; the current
+        one is checked by :meth:`set_result_options`.  (How the mark looks is
+        up to the Qt style: a bullet in some, a check mark in the native
+        Windows style.)
+        """
+        group = qt.QActionGroup(menu)
+        group.setExclusive(True)
+        actions = {}
+
+        def add(value, label, function):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            group.addAction(action)
+            # ``triggered`` passes a "checked" flag, which the callbacks do not take.
+            action.triggered.connect(lambda checked=False: function())
+            actions[value] = action
+
+        for value, label in choices:
+            add(value, label, lambda value=value: callback(value))
+        if other is not None:
+            menu.addSeparator()
+            add(None, other[0], other[1])
+        return actions
+
+    def set_result_options(self, weighting, scale, colormap, physical_unit=True,
+                           physical_available=True):
+        if self._result_window is None:
+            return
+        self._result_physical.setChecked(bool(physical_unit))
+        self._result_physical.setEnabled(bool(physical_available))
+        for actions, value in ((self._weighting_actions, weighting),
+                               (self._scale_actions, scale),
+                               (self._colormap_actions, colormap)):
+            # A value without an entry of its own belongs to "Other...".
+            # (Clicking an entry checks it at once; this puts the mark back
+            # where the controller says it belongs.)
+            action = actions.get(value, actions.get(None))
+            if action is not None:
+                action.setChecked(True)
 
     def show_result(self, title, text):
         headline, _, details = text.partition("\n")

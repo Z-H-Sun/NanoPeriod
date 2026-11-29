@@ -306,19 +306,21 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert result.length_unit[0] == "nm"
     window = view._result_window
     assert window is not None and window.isVisible()
-    assert result.summary() in window.windowTitle()
+    assert window.windowTitle() == u"texture.tif \u2013 NanoPeriod Results"
+    assert window.parent() is None            # not kept in front of the main window
+    assert "Subplots" not in [a.text() for a in view._result_toolbar.actions()]
+    assert "Save" in [a.text() for a in view._result_toolbar.actions()]
     assert view._status.text() == u"Result: " + result.summary()
     figure = view._result_canvas.figure
     assert len(figure.get_axes()) == 3        # spectrum, colour bar, profile
     assert view._result_headline.text() == "S" + result.summary()[1:]      # capitalised
-    assert "Peak position" in view._result_details.text()
+    assert "peak position k" in view._result_details.text()
 
     # A second analysis (of a rotated region) redraws the same window and figure.
     panel.set_roi(RotatedRect(210, 150, 240, 180, 30.0))
     second = controller.analyze()
     assert view._result_window is window and view._result_canvas.figure is figure
     assert len(figure.get_axes()) == 3
-    assert second.summary() in window.windowTitle()
     assert "rotated 30.0" in view._result_details.text()
     assert second.shape == (180, 240)
     assert second.spacing == pytest.approx(result.spacing, rel=0.03)
@@ -417,7 +419,9 @@ def test_white_handles_mark_the_direction(loaded):
     drag(panel, (100, 80), (300, 200))
     mouse(panel, "motion_notify_event", *panel.roi.handle_point("e"))
     assert panel._roi_mark.get_visible() and panel._roi_mark.get_markerfacecolor() == "#ffffff"
-    assert tuple(np.ravel(panel._roi_mark.get_data())) == pytest.approx(panel.roi.handle_point("n"))
+    # (On the frame as drawn, which lies on the outermost pixels of the region.)
+    assert tuple(np.ravel(panel._roi_mark.get_data())) == pytest.approx(
+        panel.roi.handle_point("n"), abs=1.0)
     mouse(panel, "motion_notify_event", 200, 140)
     assert not panel._roi_mark.get_visible()
     drag(panel, (120, 100), (220, 150), button=3)
@@ -571,3 +575,380 @@ def test_small_image_is_not_simplified(loaded, qtbot):
     view.window.resize(1000, 700)
     qtbot.wait(30)
     assert panel._preview is None and not panel._previewing
+
+
+# -- menus of the result window -------------------------------------------------
+def test_result_menus(loaded):
+    import plotting
+    controller, view, panel = loaded
+    assert (controller.weighting, controller.profile_scale, controller.colormap) \
+        == (0, "log-linear", "default")
+    controller.set_colormap("viridis")                        # before any result: remembered
+    view._analyze.click()
+    window, figure = view._result_window, view._result_canvas.figure
+    # (Axes of the figure: spectrum, profile, colour bar.)
+    titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
+    assert titles == ["Integration", "Scale", "Colormap"]
+    assert [a.text() for a in window.menuBar().actions()[0].menu().actions()] \
+        == [u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"]
+    assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
+        == ["Log-log", "Log-linear", "Linear-linear", "", "Physical unit"]
+    assert [a.text() for a in window.menuBar().actions()[2].menu().actions() if a.text()] \
+        == ["Default", "Grayscale", "Viridis", "Inferno", u"Other\u2026"]
+
+    def checked(actions):
+        return [key for key, action in actions.items() if action.isChecked()]
+
+    assert checked(view._weighting_actions) == [0]
+    assert checked(view._scale_actions) == ["log-linear"]
+    assert checked(view._colormap_actions) == ["viridis"]
+    spectrum_axes, profile_axes = figure.get_axes()[0], figure.get_axes()[1]
+    assert spectrum_axes.images[0].get_cmap().name == "viridis"
+    assert (profile_axes.get_yscale(), profile_axes.get_xscale()) == ("log", "linear")
+
+    # Integration: the fit is redone for the weighted curve; everything follows.
+    plain = controller.result
+    view._weighting_actions[2].trigger()
+    weighted = controller.result
+    assert controller.weighting == weighted.weighting == 2 and checked(view._weighting_actions) == [2]
+    assert weighted.profile is plain.profile and weighted.fit.center != plain.fit.center
+    assert weighted.spacing == pytest.approx(plain.spacing, rel=0.05)
+    assert view._result_canvas.figure is figure and len(figure.get_axes()) == 3
+    assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
+    assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
+    assert view._result_headline.text() == "S" + weighted.summary()[1:]
+    assert view._status.text() == u"Result: " + weighted.summary()
+
+    # Scale: only the profile changes.
+    view._scale_actions["log-log"].trigger()
+    axes = figure.get_axes()
+    assert (axes[1].get_yscale(), axes[1].get_xscale()) == ("log", "log")
+    assert controller.result is weighted and axes[0].images[0].get_cmap().name == "viridis"
+    view._scale_actions["linear-linear"].trigger()
+    assert (figure.get_axes()[1].get_yscale(), figure.get_axes()[1].get_xscale()) \
+        == ("linear", "linear")
+
+    # Colormap: only the spectrum changes.
+    view._colormap_actions["grayscale"].trigger()
+    assert figure.get_axes()[0].images[0].get_cmap().name == "gray"
+    assert controller.result is weighted and checked(view._colormap_actions) == ["grayscale"]
+    # "Other..." is not implemented yet: the choice stays as it was.
+    view._colormap_actions[None].trigger()
+    assert controller.colormap == "grayscale" and checked(view._colormap_actions) == ["grayscale"]
+
+    # The choices hold for the next analysis, of another region.
+    panel.set_roi(RotatedRect.from_bounds(40, 30, 380, 270))
+    again = controller.analyze()
+    assert again.weighting == 2 and again.shape == (240, 340)
+    assert figure.get_axes()[0].images[0].get_cmap().name == "gray"
+    assert figure.get_axes()[1].get_yscale() == "linear"
+    view._weighting_actions[0].trigger()
+    assert controller.result.weighting == 0 and "Gaussian fitted to I(k)" in view._result_details.text()
+
+    # Any colour map of Matplotlib can be set by name; the menu marks "Other...".
+    controller.set_colormap("plasma")
+    assert figure.get_axes()[0].images[0].get_cmap().name == "plasma"
+    assert checked(view._colormap_actions) == [None]
+    view._colormap_actions["default"].trigger()
+    assert controller.colormap == "default" and checked(view._colormap_actions) == ["default"]
+
+    for call, bad in ((controller.set_weighting, 5), (controller.set_profile_scale, "linear-log"),
+                      (controller.set_colormap, "no such map")):
+        with pytest.raises(ValueError):
+            call(bad)
+
+
+def test_result_options_without_a_result(program):
+    controller, view, panel = program
+    controller.set_weighting(1)                               # no window, no image: no crash
+    controller.set_profile_scale("log-log")
+    controller.choose_colormap()
+    assert (controller.weighting, controller.profile_scale) == (1, "log-log")
+    assert view._result_window is None
+
+
+# -- hiding and showing the fit ---------------------------------------------------
+def result_mouse(canvas, name, x, y, button=None):
+    options = {} if button is None else {"button": button}
+    canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, **options))
+
+
+def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch):
+    import plotting
+    from matplotlib.backend_tools import cursors
+    controller, view, panel = loaded
+    view._analyze.click()
+    results, canvas = controller.result_panel, view._result_canvas
+    canvas.draw()
+    shown = []
+    monkeypatch.setattr(canvas, "set_cursor", shown.append)
+
+    def parts():
+        return dict((name, (ax, artists)) for name, ax, artists
+                    in plotting.fit_artists(results.figure))
+
+    assert tuple(sorted(parts())) == tuple(sorted(plotting.FIT_PARTS))
+    assert len(parts()["center"][1]) == 2                     # the line and its band
+    assert parts()["center"][1][0].get_linestyle() == ":"
+
+    def on_line(name):
+        """A display point on the line of a part, away from the other parts."""
+        ax, artists = parts()[name]
+        points = artists[0].get_transform().transform(artists[0].get_xydata())
+        return tuple(points[{"circle": 45, "fit": 110, "center": 0, "baseline": 110}[name]]
+                     + {"center": (0, 12)}.get(name, (0, 0)))
+
+    def on_legend(name):
+        ax, artists = parts()[name]
+        text = [t for t in ax.get_legend().get_texts() if t.get_text() == artists[0].get_label()]
+        box = text[0].get_window_extent()
+        return 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
+
+    for index, name in enumerate(plotting.FIT_PARTS):
+        ax, artists = parts()[name]
+        assert all(artist.get_visible() for artist in artists)
+        # Away from everything: no hand, and a click does nothing.
+        result_mouse(canvas, "motion_notify_event", 3, 3)
+        result_mouse(canvas, "button_press_event", 3, 3, 1)
+        # The legend entry is a switch whether the part is visible or not.
+        result_mouse(canvas, "motion_notify_event", *on_legend(name))
+        assert shown[-1] == cursors.HAND and results.target_at(*on_legend(name)) == name
+        result_mouse(canvas, "button_press_event", *(on_legend(name) + (1,)))
+        assert not any(artist.get_visible() for artist in artists) and shown[-1] == cursors.HAND
+        result_mouse(canvas, "button_press_event", *(on_legend(name) + (3,)))
+        assert all(artist.get_visible() for artist in artists)
+        canvas.draw()
+        result_mouse(canvas, "motion_notify_event", 3, 3)
+        # Near the line: a hand, and a click (either button) hides the part.
+        x, y = on_line(name)
+        result_mouse(canvas, "motion_notify_event", x + 2, y)
+        assert shown[-1] == cursors.HAND and results.target_at(x + 2, y) == name
+        result_mouse(canvas, "button_press_event", x + 2, y, 1 if index % 2 else 3)
+        assert not any(artist.get_visible() for artist in artists) and name in results.hidden
+        assert shown[-1] == cursors.POINTER                   # nothing left to click here
+        assert results.target_at(x + 2, y) is None
+        # The legend stays, and now shows the part again.
+        canvas.draw()
+        assert ax.get_legend().get_visible()
+        result_mouse(canvas, "motion_notify_event", *on_legend(name))
+        assert shown[-1] == cursors.HAND
+        result_mouse(canvas, "button_press_event", *(on_legend(name) + (3 if index % 2 else 1,)))
+        assert all(artist.get_visible() for artist in artists) and name not in results.hidden
+        canvas.draw()
+
+    # What is hidden stays hidden when the figure is redrawn.
+    results.set_visible("baseline", False)
+    results.set_visible("circle", False)
+    view._scale_actions["linear-linear"].trigger()
+    view._weighting_actions[1].trigger()
+    assert not parts()["baseline"][1][0].get_visible() and not parts()["circle"][1][0].get_visible()
+    assert parts()["fit"][1][0].get_visible()
+    controller.analyze()
+    assert results.hidden == {"baseline", "circle"}
+    assert not parts()["baseline"][1][0].get_visible()
+    with pytest.raises(ValueError):
+        results.set_visible("data", False)
+
+    # While a toolbar tool (zoom) is active the mouse belongs to it.
+    results.set_visible("baseline", True)
+    canvas.draw()
+    view._result_toolbar.zoom()
+    x, y = on_line("baseline")
+    result_mouse(canvas, "button_press_event", x, y, 1)
+    result_mouse(canvas, "button_release_event", x, y, 1)
+    assert "baseline" not in results.hidden
+    view._result_toolbar.zoom()
+
+
+def test_circle_is_a_customizable_line_with_a_stroke(loaded):
+    import plotting
+    from matplotlib.colors import to_hex
+    controller, view, panel = loaded
+    view._analyze.click()
+    figure = view._result_canvas.figure
+    for name in ("default", "grayscale", "viridis", "inferno", "gray_r"):
+        controller.set_colormap(name)
+        ax = figure.get_axes()[0]
+        # Matplotlib's "Customize" dialog offers the labelled lines of the axes.
+        lines = [line for line in ax.get_lines() if not line.get_label().startswith("_")]
+        assert [line.get_label() for line in lines] == [u"Fitted peak position $k_0$"]
+        # Always the colour of the fit, with a translucent white outline.
+        assert to_hex(lines[0].get_color()) == plotting.SERIES_FIT
+        (stroke,) = lines[0].get_path_effects()
+        assert stroke._gc["foreground"] == plotting.RING_STROKE
+        assert plotting.RING_STROKE[:3] == (1.0, 1.0, 1.0) and 0 < plotting.RING_STROKE[3] < 1
+        assert stroke._gc["linewidth"] == pytest.approx(
+            lines[0].get_linewidth() + 2.0 * plotting.RING_STROKE_WIDTH)
+        assert ax.get_xlim()[0] == pytest.approx(-ax.get_xlim()[1], rel=0.05)   # view unchanged
+    figure.canvas.draw()                                      # the stroke can be rendered
+    labels = [line.get_label() for line in figure.get_axes()[1].get_lines()
+              if not line.get_label().startswith("_")]
+    assert len(labels) == 4 and labels[2].startswith("Peak position")
+
+
+def test_data_legend_entry_is_not_a_switch(loaded):
+    controller, view, panel = loaded
+    view._analyze.click()
+    results, canvas = controller.result_panel, view._result_canvas
+    canvas.draw()
+    legend = results.figure.get_axes()[1].get_legend()
+    box = legend.get_texts()[0].get_window_extent()           # "Azimuthal average"
+    assert results.target_at(0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)) is None
+
+
+# -- results in pixels ------------------------------------------------------------
+def test_result_physical_unit_option(loaded):
+    controller, view, panel = loaded
+    assert controller.result_physical_unit
+    view._analyze.click()
+    option, figure = view._result_physical, view._result_canvas.figure
+    assert option.isCheckable() and option.isChecked() and option.isEnabled()
+    calibrated = controller.result
+    assert " nm" in view._result_headline.text() and "nm$^{-1}$" in figure.get_axes()[1].get_xlabel()
+
+    option.trigger()                                          # as the user would
+    assert not controller.result_physical_unit and not option.isChecked()
+    assert controller.result is calibrated                    # the result itself keeps its pixel size
+    in_pixels = calibrated.with_pixel_size(None)
+    assert in_pixels.spacing == pytest.approx(calibrated.spacing / NM_PER_PIXEL)
+    assert view._result_headline.text() == "S" + in_pixels.summary()[1:]
+    assert " px" in view._result_headline.text() and " nm" not in view._result_headline.text()
+    assert "px$^{-1}$" in figure.get_axes()[1].get_xlabel()
+    assert "px$^{-1}$" in figure.get_axes()[0].get_xlabel()
+    assert view._status.text() == u"Result: " + in_pixels.summary()
+    # The choice holds for other options and for the next analysis ...
+    view._weighting_actions[1].trigger()
+    assert " px" in view._result_headline.text() and controller.result.is_calibrated
+    controller.analyze()
+    assert " px" in view._result_headline.text() and not option.isChecked()
+    # ... and is independent of the checkbox of the main window.
+    assert view._physical.isChecked() and " nm" in view._roi.text()
+    option.trigger()
+    assert controller.result_physical_unit and " nm" in view._result_headline.text()
+    assert calibrated.with_pixel_size(calibrated.nm_per_pixel) is calibrated
+
+
+def test_result_physical_unit_needs_a_calibration(program, tmp_path):
+    controller, view, panel = program
+    micro = synthetic.to_uint8(synthetic.ring_texture((300, 420), 0.08, 0.008, seed=4))
+    path = str(tmp_path / "bare.tif")
+    synthetic.save_tiff(path, micro)
+    assert controller.open_image(path) and not controller.calibration.is_calibrated
+    assert controller.analyze() is not None
+    assert not view._result_physical.isEnabled() and not view._result_physical.isChecked()
+    assert " px" in view._result_headline.text()
+    assert controller.result_physical_unit                    # the wish is kept for calibrated images
+
+
+# -- the frame of the region --------------------------------------------------------
+def frame_on_screen(panel):
+    """Corners of the frame as drawn, in display pixels: (x0, y0, x1, y1)."""
+    points = panel.ax.transData.transform(panel._roi_outline.get_xy()[:4])
+    return (points[:, 0].min(), points[:, 1].min(), points[:, 0].max(), points[:, 1].max())
+
+
+def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
+    import gui_image_panel
+    controller, view, panel = loaded
+    assert (gui_image_panel.HOT_WIDTH, gui_image_panel.HOT_BORDER_WIDTH) == (2, 4)
+    for size in ((900, 760), (1200, 600), (640, 820), (1041, 861)):
+        view.window.resize(*size)
+        qtbot.wait(30)
+        panel.canvas.draw()
+        box = panel.figure.bbox
+        # The picture has as many pixels as the widget (no column is lost to rounding).
+        ratio = float(getattr(panel.canvas, "device_pixel_ratio", 1) or 1)
+        assert (int(box.width), int(box.height)) == (round(panel.canvas.width() * ratio),
+                                                     round(panel.canvas.height() * ratio))
+        # Where the image is painted: from the rounded lower corner, its size
+        # rounded up to whole pixels.
+        image = panel.ax.transData.transform([(0, 0), (MICRO_SHAPE[1], MICRO_SHAPE[0])])
+        low = np.floor(image.min(axis=0) + 0.5)
+        high = low + np.ceil(image.max(axis=0) - image.min(axis=0) - 1e-6)
+        # Quiet: the line runs through the first and the last screen pixel of the
+        # region (here the whole image), wherever that is: no margin on any side.
+        buffer = np.asarray(panel.canvas.buffer_rgba())[:, :, :3].astype(int)
+        shown = np.argwhere((buffer != (46, 46, 46)).any(axis=2))       # not the surround
+        assert tuple(shown.min(axis=0)[::-1]) == (low[0], buffer.shape[0] - high[1])
+        assert tuple(shown.max(axis=0)[::-1] + 1) == (high[0], buffer.shape[0] - low[1])
+        assert frame_on_screen(panel) == pytest.approx(
+            (low[0] + 0.5, low[1] + 0.5, high[0] - 0.5, high[1] - 0.5))
+        assert min(low) == 0 and (high[0] == int(box.width) or high[1] == int(box.height))
+        # Bold: 2 px of orange inside 4 px of dark, centred half a pixel farther
+        # out, so that the inner orange pixel is the pixel of the quiet frame.
+        mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, 0.2)
+        pixel = 72.0 / panel.figure.dpi
+        assert panel._roi_outline.get_linewidth() == pytest.approx(2 * pixel)
+        assert panel._roi_border.get_linewidth() == pytest.approx(4 * pixel)
+        assert frame_on_screen(panel) == pytest.approx((low[0], low[1], high[0], high[1]))
+        mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, MICRO_SHAPE[0] / 2.0)
+
+    # What is actually painted, pixel by pixel (the surround is #2e2e2e).
+    def painted(hot):
+        if hot:
+            mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, 0.2)
+        else:
+            mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, MICRO_SHAPE[0] / 2.0)
+        panel.canvas.draw()
+        return np.asarray(panel.canvas.buffer_rgba())[:, :, :3].astype(int)
+
+    def kind(value):
+        value = tuple(value)
+        return {(255, 176, 0): "orange", (16, 16, 16): "dark", (46, 46, 46): "surround",
+                (255, 255, 255): "frame", (0, 0, 0): "frame"}.get(value, "image")
+
+    view.window.resize(1200, 600)                              # the image touches top and bottom
+    qtbot.wait(30)
+    quiet = painted(False)
+    rows, columns = quiet.shape[:2]
+    image = panel.ax.transData.transform([(0, 0), (MICRO_SHAPE[1], MICRO_SHAPE[0])])
+    left, right = int(np.floor(image[:, 0].min() + 0.5)), int(np.floor(image[:, 0].max() + 0.5))
+    row, column = rows // 3, columns // 2 + 20
+    # Top and bottom: the very first and last row of the picture, nothing beyond.
+    assert kind(quiet[0, column]) == "frame" and kind(quiet[1, column]) == "image"
+    assert kind(quiet[-1, column]) == "frame" and kind(quiet[-2, column]) == "image"
+    # Left and right: the first and last column of the image, the surround next to it.
+    assert [kind(v) for v in quiet[row, left - 1:left + 2]] == ["surround", "frame", "image"]
+    assert [kind(v) for v in quiet[row, right - 2:right + 1]] == ["image", "frame", "surround"]
+    hot = painted(True)
+    assert [kind(v) for v in hot[row, left - 2:left + 3]] == ["dark", "orange", "orange", "dark", "image"]
+    assert [kind(v) for v in hot[row, right - 3:right + 2]] == ["image", "dark", "orange", "orange", "dark"]
+    # At the border of the canvas one orange and one dark pixel remain in view.
+    assert [kind(v) for v in hot[:3, column]] == ["orange", "dark", "image"]
+    assert [kind(v) for v in hot[-3:, column]] == ["image", "dark", "orange"]
+
+    # A rotated region: half a screen pixel inside all round, and still a rectangle.
+    mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, MICRO_SHAPE[0] / 2.0)
+    tilted = panel.set_roi(RotatedRect(200, 150, 160, 100, 30.0))
+    corners = panel.ax.transData.transform(panel._roi_outline.get_xy()[:4])
+    scale = abs(np.diff(panel.ax.transData.transform([(0, 0), (1, 0)])[:, 0])[0])
+    sides = np.hypot(*(np.roll(corners, -1, axis=0) - corners).T)
+    assert sides == pytest.approx([160 * scale - 1, 100 * scale - 1] * 2, abs=1e-6)
+
+
+def test_hand_cursor_survives_the_redraw_after_a_click(loaded):
+    """Matplotlib resets the cursor when it redraws; the hand must come back."""
+    from gui_qt import qt
+    controller, view, panel = loaded
+    view._analyze.click()
+    results, canvas = controller.result_panel, view._result_canvas
+    canvas.draw()
+    hand = qt.qt_enum("CursorShape", "PointingHandCursor")
+    legend = results.figure.get_axes()[1].get_legend()
+    box = legend.get_texts()[3].get_window_extent()           # "Baseline"
+    x, y = 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
+    result_mouse(canvas, "motion_notify_event", x, y)
+    assert canvas.cursor().shape() == hand
+    for visible in (False, True, False):
+        result_mouse(canvas, "button_press_event", x, y, 1)
+        controller.backend.process_events()                   # pending redraws, if any
+        assert ("baseline" in results.hidden) == (not visible)
+        assert canvas.cursor().shape() == hand                # still a hand, without moving
+    # Also after a redraw from elsewhere, as soon as the mouse moves again.
+    view._scale_actions["log-log"].trigger()
+    controller.backend.process_events()
+    canvas.draw()
+    box = results.figure.get_axes()[1].get_legend().get_texts()[3].get_window_extent()
+    x, y = 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
+    result_mouse(canvas, "motion_notify_event", x, y)
+    assert canvas.cursor().shape() == hand
