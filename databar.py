@@ -103,6 +103,27 @@ class Layout(object):
     def has_panel(self):
         return bool(self.panels)
 
+    def panel_summary(self):
+        """Where the panels are, in two or three words: ``"with bottom panel"``,
+        ``"with top and bottom panels"``, ``"without panel"``."""
+        if not self.panels:
+            return "without panel"
+        height, width = self.shape
+        places = []
+        for panel in self.panels:
+            r = panel.rect
+            if r.width >= r.height:
+                centre = 0.5 * (r.y0 + r.y1) / height
+                place = "bottom" if centre > 0.6 else ("top" if centre < 0.4 else "middle")
+            else:
+                centre = 0.5 * (r.x0 + r.x1) / width
+                place = "right" if centre > 0.6 else ("left" if centre < 0.4 else "middle")
+            if place not in places:
+                places.append(place)
+        if len(places) == 1:
+            return "with %s panel" % places[0]
+        return "with %s and %s panels" % (", ".join(places[:-1]), places[-1])
+
     def describe(self):
         """One-line description of what was cropped, for the user interface."""
         if not self.panels:

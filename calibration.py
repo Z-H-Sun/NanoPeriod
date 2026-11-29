@@ -59,6 +59,25 @@ class Calibration(object):
     def is_calibrated(self):
         return self.nm_per_pixel is not None
 
+    @property
+    def scalebar_error(self):
+        """Relative deviation of the scale bar from the pixel size in use
+        (``bar / used - 1``), or ``None`` if there is nothing to compare: no
+        readable bar, an uncalibrated image, or the bar itself is the source.
+        """
+        bar = self.scalebar
+        if (not self.is_calibrated or self.source == SOURCE_SCALEBAR or bar is None
+                or bar.nm_per_pixel is None or bar.length_px <= 0):
+            return None
+        return bar.nm_per_pixel / self.nm_per_pixel - 1.0
+
+    @property
+    def scalebar_consistent(self):
+        """Whether :attr:`scalebar_error` is within what a drawn bar can do
+        (``None`` if there is nothing to compare)."""
+        error = self.scalebar_error
+        return None if error is None else abs(error) <= _bar_tolerance(self.scalebar)
+
     def describe(self):
         """One line for the user interface, e.g.
         ``"1.860833 nm/px (Zeiss metadata, ...)"``."""
@@ -75,14 +94,18 @@ def _bar_text(bar):
     return u"%s over %s px" % (bar.label.text, units.format_number(bar.length_px, 5))
 
 
+def _bar_tolerance(bar):
+    """Relative deviation up to which a scale bar counts as consistent: one
+    pixel of bar length is the best a drawn bar can do; 2 % are allowed on top."""
+    return 0.02 + 1.0 / bar.length_px
+
+
 def _compare_with_bar(value, bar, what):
     """Return a note comparing *value* with the scale bar, or ``None``."""
     if bar is None or bar.nm_per_pixel is None or bar.length_px <= 0:
         return None
     difference = bar.nm_per_pixel / value - 1.0
-    # One pixel of bar length is the best a drawn bar can do; allow 2 % on top.
-    tolerance = 0.02 + 1.0 / bar.length_px
-    if abs(difference) <= tolerance:
+    if abs(difference) <= _bar_tolerance(bar):
         return u"Scale bar check: %s gives %s/px, %+.1f %% from the %s (consistent)." % (
             _bar_text(bar), units.format_length(bar.nm_per_pixel, 5), 100 * difference, what)
     return (u"WARNING: the scale bar (%s = %s/px) differs from the %s by %+.1f %%. The image "

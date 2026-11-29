@@ -31,19 +31,42 @@ def test_corners_and_axes():
 
 
 @pytest.mark.parametrize("angle, expected", [
-    (0, (100, 50, 0)), (30, (100, 50, 30)), (45, (100, 50, 45)), (60, (50, 100, -30)),
-    (90, (50, 100, 0)), (135, (50, 100, 45)), (180, (100, 50, 0)), (-30, (100, 50, -30)),
-    (-45, (50, 100, 45)), (-90, (50, 100, 0)), (200, (100, 50, 20)), (370, (100, 50, 10)),
+    (0, 0), (30, 30), (90, 90), (135, 135), (180, 180), (-30, -30), (-90, -90), (-180, 180),
+    (200, -160), (370, 10), (-200, 160), (540, 180),
 ])
-def test_normalized_describes_the_same_region(angle, expected):
+def test_normalized_wraps_the_angle_and_keeps_the_orientation(angle, expected):
     rect = RotatedRect(200, 150, 100, 50, angle)
     normal = rect.normalized()
-    assert (normal.width, normal.height) == expected[:2]
-    assert normal.angle == pytest.approx(expected[2])
-    assert -45 < normal.angle <= 45
-    def key(points):
-        return sorted((round(x, 6), round(y, 6)) for x, y in points)
-    assert key(normal.corners()) == key(rect.corners())      # the same four corners
+    assert (normal.width, normal.height) == (100, 50)        # never exchanged
+    assert normal.angle == pytest.approx(expected)
+    assert -180 < normal.angle <= 180
+    # The same corners in the same order: the top side stays the top side.
+    assert np.allclose(normal.corners(), rect.corners())
+
+
+def test_quarter_turns():
+    assert [RotatedRect(0, 0, 4, 2, a).quarter_turns for a in (0, 90, 180, -90, 30)] \
+        == [0, 1, 2, -1, None]
+
+
+def test_within_converts_a_region_of_a_zoomed_view():
+    """A region drawn in the array extracted for *outer* is the same pixels
+    when expressed in the coordinates of the image and extracted from there."""
+    rng = np.random.RandomState(1)
+    image = rng.normal(size=(300, 400))
+    inner = RotatedRect.from_bounds(10, 20, 70, 50)
+    for angle in (0, 90, 180, -90):
+        outer = RotatedRect(200, 150, 120, 80, angle)
+        view = roi.extract(image, outer)
+        combined = inner.within(outer, view.shape)
+        assert combined.angle == pytest.approx(angle)
+        assert np.array_equal(roi.extract(view, inner), roi.extract(image, combined))
+    # Rotations add up, and the centre follows the outer rectangle's axes.
+    outer = RotatedRect(200, 150, 120, 80, 30)
+    combined = RotatedRect(60, 40, 20, 10, 15).within(outer)
+    assert combined.angle == pytest.approx(45)
+    assert (combined.cx, combined.cy) == pytest.approx((200, 150))
+    assert (combined.width, combined.height) == (20, 10)
 
 
 def test_hit_test_and_resize_direction():
@@ -244,13 +267,14 @@ def test_rotation_snaps_to_the_axes_and_shrinks_to_fit():
     assert not changed and rect == RotatedRect.full(SHAPE)
 
 
-def test_rotation_by_a_quarter_turn_is_upright_again():
+def test_rotation_by_a_quarter_turn_keeps_width_and_height():
     interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(150, 100, 250, 160))
     x, y = interaction.roi.handle_point("e")
     interaction.press(x, y, True, TOL)
     rect, changed = interaction.release(interaction.roi.cx, interaction.roi.cy + 50, True)
-    assert changed and rect.is_upright
-    assert rect.pixel_bounds() == (170, 80, 230, 180)        # width and height exchanged
+    assert changed and rect.angle == 90 and (rect.width, rect.height) == (100, 60)
+    assert rect.pixel_bounds() == (170, 80, 230, 180)        # lying on its side
+    assert rect.handle_point("n") == pytest.approx((230, 130))   # the top side is on the right
 
 
 def test_set_and_reset():
@@ -290,8 +314,14 @@ def test_extract_quarter_turn_matches_numpy():
     rng = np.random.RandomState(0)
     image = rng.normal(size=(120, 160))
     turned = roi.extract(image, RotatedRect(80, 60, 100, 60, 90))
-    assert turned.shape == (100, 60)                         # normalised: an upright slice
-    assert np.array_equal(turned, image[10:110, 50:110])
+    assert turned.shape == (60, 100)                         # its own width and height
+    # The top side of the region (on the right of the image) is the first row.
+    assert np.array_equal(turned, np.rot90(image[10:110, 50:110]))
+    assert np.array_equal(turned[0], image[10:110, 109])
+    for angle, turns in ((180, 2), (-90, 3)):
+        again = roi.extract(image, RotatedRect(80, 60, 100, 60, angle))
+        slices = image[30:90, 30:130] if turns == 2 else image[10:110, 50:110]
+        assert np.array_equal(again, np.rot90(slices, turns))
 
 
 def test_extract_rejects_regions_outside():

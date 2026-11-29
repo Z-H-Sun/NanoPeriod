@@ -37,6 +37,7 @@
     <Compile Include="metadata.py" />
     <Compile Include="plotting.py" />
     <Compile Include="roi.py" />
+    <Compile Include="ruler.py" />
     <Compile Include="scalebar.py" />
     <Compile Include="sem_image.py" />
     <Compile Include="spectrum.py" />
@@ -50,6 +51,7 @@
     <Compile Include="tests\test_gui.py" />
     <Compile Include="tests\test_program.py" />
     <Compile Include="tests\test_roi.py" />
+    <Compile Include="tests\test_ruler.py" />
     <Compile Include="tests\test_spectrum.py" />
   </ItemGroup>
   <ItemGroup>

@@ -12,7 +12,8 @@ import math
 import re
 
 __all__ = ["UNIT_TO_NM", "normalize_unit", "parse_length", "find_length",
-           "pick_unit", "format_length", "format_number"]
+           "pick_unit", "format_length", "format_number", "format_significant",
+           "format_compact"]
 
 #: Multiplication factor that converts one unit into nanometres.
 UNIT_TO_NM = {
@@ -27,7 +28,8 @@ UNIT_TO_NM = {
 }
 
 #: Units offered when a value is formatted for display, smallest first.
-_DISPLAY_UNITS = (("pm", 1e-3), ("nm", 1.0), (u"µm", 1e3), ("mm", 1e6), ("m", 1e9))
+#: Anything below 1 nm stays in nm, anything above 1000 mm in mm.
+_DISPLAY_UNITS = (("nm", 1.0), (u"µm", 1e3), ("mm", 1e6))
 
 _MICRO = u"µμ"
 
@@ -96,7 +98,8 @@ def parse_length(text):
 
 
 def pick_unit(value_nm):
-    """Choose a display unit so that the number lies in ``[1, 1000)``.
+    """Choose a display unit (nm, µm or mm) so that the number lies in
+    ``[1, 1000)`` if possible.
 
     Returns
     -------
@@ -126,6 +129,46 @@ def format_number(value, digits=4):
             text = text.rstrip("0").rstrip(".")
         return text
     return "%.*e" % (digits - 1, value)
+
+
+def format_significant(value, digits=3):
+    """Format a number for a compact read-out: *digits* significant digits
+    (``1.86``, ``30.1``, ``953``, ``0.818``), and a plain integer from 1000
+    on (``1235``), where more digits would only add noise."""
+    value = float(value)
+    if value == 0 or not math.isfinite(value):
+        return "%g" % value
+    if abs(value) >= 1000:
+        return "%d" % int(round(value))
+    exponent = int(math.floor(math.log10(abs(value))))
+    return "%.*f" % (min(max(0, digits - 1 - exponent), 9), value)
+
+
+def format_compact(values_nm, digits=3):
+    """Format lengths that share one unit, for compact read-outs.
+
+    The unit is chosen for the largest value (see :func:`pick_unit`): a number
+    of 1000 or more moves to the next larger unit, one below 1 to the next
+    smaller, between nm and mm.  The numbers are written by
+    :func:`format_significant`.
+
+    Parameters
+    ----------
+    values_nm : sequence of float
+    digits : int
+        Significant digits.
+
+    Returns
+    -------
+    (list of str, str)
+        The numbers as text, and the unit label.
+
+    >>> format_compact([952.74, 714.56])
+    (['953', '715'], 'nm')
+    """
+    values = [float(value) for value in values_nm]
+    label, factor = pick_unit(max(abs(value) for value in values) if values else 0.0)
+    return [format_significant(value / factor, digits) for value in values], label
 
 
 def format_length(value_nm, digits=4, unit=None):

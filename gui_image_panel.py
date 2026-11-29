@@ -1,54 +1,121 @@
 # -*- coding: utf-8 -*-
-"""The image area: the micrograph with its region of interest on top.
+"""The image area: the micrograph with the region of interest and the
+measuring line on top.
 
 This class is pure Matplotlib and therefore shared by all GUI toolkits.  It
 owns a figure whose single axes fills the canvas, shows the cropped
 micrograph in it, and translates Matplotlib mouse and key events into calls
-of :class:`roi.RoiInteraction`, which holds the actual behaviour.
+of :class:`roi.RoiInteraction` and :class:`ruler.RulerInteraction`, which
+hold the actual behaviour.
 
 Only two things are asked of the toolkit, through the view: the cursor shape
 (:meth:`gui_base.View.set_cursor`) and the state of the Shift key
 (:meth:`gui_base.View.shift_pressed`).
 
+Which mouse button does what
+----------------------------
+==============================  =============================================
+left drag                       region of interest (see :mod:`roi`)
+right drag                      draw a measuring line (see :mod:`ruler`),
+                                replacing the existing one
+left or right drag on an end    move that end of the line
+of the line
+double click on the line        remove it (either button)
+double click on the outline     ask the program to zoom into the region
+of the region                   (``on_zoom(rect)``; either button)
+double click elsewhere          ask it to show the whole micrograph again
+                                (``on_zoom(None)``; either button)
+Shift                          square region / rotation (see :mod:`roi`);
+                                horizontal or vertical line
+Esc                             cancel the gesture in progress
+==============================  =============================================
+
+Appearance
+----------
+Both the region and the line are normally drawn quietly, as a one-pixel
+line of alternating black and white dashes, which is visible on any image
+without hiding much of it.  When the pointer comes near, it switches to a
+bold orange line with a dark border and shows its handles, which tells the
+user that it can be grabbed here.  Both have a direction, which their angles
+refer to: the handle in the middle of the region's top side and the one at
+the start of the line are white instead of orange.  While something is being dragged it is
+drawn quietly again, so that the bold line does not hide the image where the
+user is aiming; the highlight returns when the button is released.
+
+The panel also reports what is under the pointer (``on_context_changed``),
+so that the program can show a hint that fits.
+
 Drawing
 -------
-The micrograph is expensive to render, the outline of the region is not.
-The outline artists are therefore *animated*: Matplotlib leaves them out of
-normal redraws, a copy of the finished image is kept, and while the mouse
-moves only that copy is restored and the outline drawn on top (blitting).
+The micrograph is expensive to render, the outlines are not.  The outline
+artists are therefore *animated*: Matplotlib leaves them out of normal
+redraws, a copy of the finished image is kept, and while the mouse moves only
+that copy is restored and the outlines drawn on top (blitting).
 
 Coordinates
 -----------
 The image is shown with ``extent=(0, width, height, 0)``, so that data
 coordinates are exactly the continuous image coordinates of
-:mod:`geometry`.  The view limits include a small margin around the image,
-which keeps the handles of a full-frame region visible and easy to grab.
+:mod:`geometry`.  The image is as large as the canvas allows: it touches the
+canvas on two opposite sides at least, and the surround shows only where the
+shapes of image and canvas differ.  (Handles on the border of the image are
+therefore cut in half; they can be grabbed all the same.)  The view limits
+are computed from the size of the canvas whenever it changes
+(:meth:`ImagePanel._fit_view`) rather than left to Matplotlib's aspect
+handling, which only ever widens limits and so would let margins accumulate.
+
+Resizing the window
+-------------------
+Rendering a micrograph of many megapixels takes a few tenths of a second,
+mostly for the smoothing that makes a reduced image look right.  While the
+window is being resized, a large image is therefore shown as a thinned-out
+copy without smoothing (:data:`LARGE_PIXELS`, :data:`PREVIEW_PIXELS`); the
+real picture returns :data:`SETTLE_MS` after the last change of size.
 """
+
+import math
 
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
 
+import ruler
 from roi import CORNERS, SIDES, RoiInteraction, resize_direction
 
 __all__ = ["ImagePanel"]
 
-#: Pick radius around corners and sides of the region, in screen pixels.
+#: Pick radius around corners, sides and line ends, in screen pixels.
 HANDLE_PIXELS = 9
-#: Colours of the canvas surround and of the region outline.
+#: Colours of the canvas surround and of the outlines.
 BACKGROUND = "#2e2e2e"
-ROI_COLOR = "#ffb000"
-ROI_SHADOW = "#101010"
+HOT_COLOR = "#ffb000"               # under the pointer or being dragged
+HOT_BORDER = "#101010"
+QUIET_COLOR = "#000000"             # otherwise: black dashes ...
+QUIET_BORDER = "#ffffff"            # ... on a white line
+#: Length in screen pixels of each black and each white stretch.
+QUIET_DASH = 4
 HINT_COLOR = "#b8b8b8"
-#: Free space around the image, as a fraction of its larger side.
-MARGIN = 0.02
+#: Line widths in points when hot: the line itself and line plus border.
+HOT_WIDTH = 1.5
+HOT_BORDER_WIDTH = 3.5
+#: Images with more pixels than this are shown in a simplified way while
+#: the window is being resized ...
+LARGE_PIXELS = 1000000
+#: ... namely thinned out to about this many pixels, without interpolation ...
+PREVIEW_PIXELS = 500000
+#: ... until the size has not changed for this many milliseconds.
+SETTLE_MS = 250
+#: The handle that tells the direction: middle of the region's top side,
+#: start of the line.
+MARK_COLOR = "#ffffff"
 
 EMPTY_HINT = u"Open a micrograph to begin"
 
 
 class ImagePanel(object):
-    """Shows the micrograph and lets the user edit the region of interest.
+    """Shows the micrograph and lets the user edit the region of interest
+    and the measuring line.
 
     Parameters
     ----------
@@ -59,6 +126,18 @@ class ImagePanel(object):
         :class:`roi.RotatedRect` while a gesture is in progress
         (``final=False``) and when the region has been committed
         (``final=True``).
+    on_line_changed : callable, optional
+        ``on_line_changed(line, final)`` likewise, with the current
+        :class:`ruler.Ruler` or ``None`` when there is no line.
+    on_context_changed : callable, optional
+        ``on_context_changed(context)`` is called when the pointer moves onto
+        something else.  *context* is ``"side"`` or ``"corner"`` (of the
+        region), ``"line_end"``, ``"line"``, ``"image"`` (anywhere else over
+        the canvas) or ``None`` (pointer outside, or no image).
+    on_zoom : callable, optional
+        ``on_zoom(rect)`` is called when the outline of the region is
+        double-clicked, with the region; ``on_zoom(None)`` when another place
+        is double-clicked.  The panel itself does not change what it shows.
 
     Attributes
     ----------
@@ -66,23 +145,45 @@ class ImagePanel(object):
     canvas : the toolkit's Matplotlib canvas
     interaction : roi.RoiInteraction or None
         ``None`` until an image is shown.
+    ruler : ruler.RulerInteraction or None
+        ``None`` until an image is shown.
     """
 
-    def __init__(self, view, on_roi_changed=None):
+    def __init__(self, view, on_roi_changed=None, on_line_changed=None,
+                 on_context_changed=None, on_zoom=None):
         self.view = view
         self.on_roi_changed = on_roi_changed
+        self.on_line_changed = on_line_changed
+        self.on_context_changed = on_context_changed
+        self.on_zoom = on_zoom
+        self._context = None
         self.figure = Figure(facecolor=BACKGROUND)
         self.ax = self.figure.add_axes([0.0, 0.0, 1.0, 1.0])
         self.canvas = view.make_image_canvas(self.figure)
         self.interaction = None
+        self.ruler = None
         self._image = None
         self._overlay = []
         self._background = None
         self._pointer = None                # last mouse position in display pixels
         self._shift = False
         self._cursor = None
+        self._gesture = None                # "roi" or "ruler" while a button is down
+        self._button = None                 # the button that started the gesture
+        self._hot_roi = False               # drawn bold: pointer near, or being dragged
+        self._hot_line = False
+        self._shape = None                  # (height, width) of the displayed image
+        self._data = None                   # its grey levels ...
+        self._interpolation = None          # ... and how Matplotlib smooths them
+        self._preview = None                # thinned-out copy shown while resizing
+        self._previewing = False
+        # Matplotlib's own timer works with every toolkit.
+        self._settle_timer = self.canvas.new_timer(interval=SETTLE_MS)
+        self._settle_timer.single_shot = True
+        self._settle_timer.add_callback(self._end_preview)
         self._show_hint()
         for name, handler in (("draw_event", self._on_draw),
+                              ("resize_event", self._on_resize),
                               ("button_press_event", self._on_press),
                               ("motion_notify_event", self._on_motion),
                               ("button_release_event", self._on_release),
@@ -99,8 +200,13 @@ class ImagePanel(object):
         """The committed region, or ``None`` if no image is shown."""
         return self.interaction.roi if self.interaction is not None else None
 
+    @property
+    def line(self):
+        """The committed measuring line, or ``None``."""
+        return self.ruler.line if self.ruler is not None else None
+
     def show_image(self, gray, limits):
-        """Display a micrograph and select the whole of it.
+        """Display a micrograph, select the whole of it and drop any line.
 
         Parameters
         ----------
@@ -114,26 +220,46 @@ class ImagePanel(object):
         self.ax.set_axis_off()
         self._image = self.ax.imshow(gray, cmap="gray", vmin=limits[0], vmax=limits[1],
                                      extent=(0, width, height, 0), zorder=0)
-        margin = MARGIN * max(width, height)
-        self.ax.set_xlim(-margin, width + margin)
-        self.ax.set_ylim(height + margin, -margin)
-        # Equal scale in x and y; the limits (not the axes) adapt to the
-        # canvas shape, so the axes keep filling the whole canvas.
-        self.ax.set_aspect("equal", adjustable="datalim")
+        self._interpolation = self._image.get_interpolation()
+        self._shape, self._data, self._previewing = (height, width), gray, False
+        self._settle_timer.stop()
+        step = int(math.ceil(math.sqrt(gray.size / float(PREVIEW_PIXELS))))
+        self._preview = gray[::step, ::step] if gray.size > LARGE_PIXELS else None
+        # The axes fill the canvas; the limits are fitted to its shape so
+        # that the scale is the same in x and y (see _fit_view).
+        self.ax.set_aspect("auto")
+        self._fit_view()
 
-        shadow = Polygon(np.zeros((4, 2)), closed=True, fill=False, edgecolor=ROI_SHADOW,
-                         linewidth=3.5, animated=True, zorder=5)
-        outline = Polygon(np.zeros((4, 2)), closed=True, fill=False, edgecolor=ROI_COLOR,
-                          linewidth=1.5, animated=True, zorder=6)
-        handles = Line2D([], [], linestyle="none", marker="s", markersize=7,
-                         markerfacecolor=ROI_COLOR, markeredgecolor=ROI_SHADOW,
-                         markeredgewidth=1.0, animated=True, zorder=7)
-        self.ax.add_patch(shadow)
-        self.ax.add_patch(outline)
-        self.ax.add_line(handles)
-        self._overlay = [shadow, outline, handles]
+        def handles(color=HOT_COLOR, zorder=7):
+            return Line2D([], [], linestyle="none", marker="s", markersize=7,
+                          markerfacecolor=color, markeredgecolor=HOT_BORDER,
+                          markeredgewidth=1.0, animated=True, zorder=zorder)
+
+        self._roi_border = Polygon(np.zeros((4, 2)), closed=True, fill=False, animated=True,
+                                   zorder=5)
+        self._roi_outline = Polygon(np.zeros((4, 2)), closed=True, fill=False, animated=True,
+                                    zorder=6)
+        self._roi_handles = handles()
+        self._roi_mark = handles(MARK_COLOR, 7.5)           # middle of the top side
+        self._line_border = Line2D([], [], animated=True, zorder=8, solid_capstyle="butt")
+        self._line_outline = Line2D([], [], animated=True, zorder=9, solid_capstyle="butt")
+        self._line_handles = handles(zorder=10)
+        self._line_mark = handles(MARK_COLOR, 10.5)         # start of the line
+        self.ax.add_patch(self._roi_border)
+        self.ax.add_patch(self._roi_outline)
+        for artist in (self._roi_handles, self._roi_mark, self._line_border,
+                       self._line_outline, self._line_handles, self._line_mark):
+            self.ax.add_line(artist)
+        self._overlay = [self._roi_border, self._roi_outline, self._roi_handles,
+                         self._roi_mark, self._line_border, self._line_outline,
+                         self._line_handles, self._line_mark]
         self.interaction = RoiInteraction(gray.shape)
-        self._place_overlay(self.interaction.roi)
+        self.ruler = ruler.RulerInteraction(gray.shape)
+        self._gesture = self._button = None
+        self._hot_roi = self._hot_line = False
+        self._context = None
+        self._background = None                 # the remembered picture is of the old image
+        self._place_overlay()
         self.canvas.draw_idle()
 
     def set_limits(self, low, high):
@@ -158,6 +284,13 @@ class ImagePanel(object):
         self._refresh()
         return rect
 
+    def remove_line(self):
+        """Delete the measuring line."""
+        if self.ruler is not None and self.ruler.remove():
+            self._hot_line = False
+            self._refresh()
+            self._notify_line(final=True)
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -167,17 +300,88 @@ class ImagePanel(object):
         self.ax.text(0.5, 0.5, EMPTY_HINT, transform=self.ax.transAxes, ha="center",
                      va="center", color=HINT_COLOR, fontsize=13)
 
-    def _place_overlay(self, rect):
-        """Move the outline artists onto *rect*."""
-        shadow, outline, handles = self._overlay
+    def _fit_view(self):
+        """Set the view limits so that the image is as large as possible:
+        centred, equal scale in x and y, touching the canvas on two opposite
+        sides (on all four if the shapes agree)."""
+        if self._shape is None:
+            return
+        height, width = self._shape
+        box = self.figure.bbox
+        if box.width <= 0 or box.height <= 0:
+            return
+        scale = max(width / box.width, height / box.height)     # image pixels per screen pixel
+        half_x, half_y = 0.5 * scale * box.width, 0.5 * scale * box.height
+        self.ax.set_xlim(0.5 * width - half_x, 0.5 * width + half_x)
+        self.ax.set_ylim(0.5 * height + half_y, 0.5 * height - half_y)
+
+    def _on_resize(self, event):
+        """The canvas changed its size: fit the image again, and show a large
+        image in a cheap way until the size has settled."""
+        if self._image is None:
+            return
+        self._fit_view()
+        if self._preview is not None:
+            if not self._previewing:
+                self._previewing = True
+                self._image.set_data(self._preview)
+                self._image.set_interpolation("nearest")
+            self._settle_timer.start()          # (re)start the countdown
+
+    def _end_preview(self):
+        """The size has settled: show the real picture again."""
+        if self._previewing and self._image is not None:
+            self._previewing = False
+            self._image.set_data(self._data)
+            self._image.set_interpolation(self._interpolation)
+            self.canvas.draw_idle()
+
+    def _place_overlay(self):
+        """Put the outline artists where the region and the line are, in the
+        style that fits their state."""
+        pixel = 72.0 / self.figure.dpi          # one screen pixel in points
+
+        def style(border, outline, handles, mark, hot):
+            mark.set_visible(hot)
+            if hot:
+                border.set_linewidth(HOT_BORDER_WIDTH)
+                outline.set_linewidth(HOT_WIDTH)
+                outline.set_linestyle("solid")
+            else:
+                # One pixel wide, alternately black and white: black dashes
+                # drawn over a white line.  (Dash lengths are in units of the
+                # line width, i.e. in pixels here.)
+                border.set_linewidth(1.0 * pixel)
+                outline.set_linewidth(1.0 * pixel)
+                outline.set_linestyle((0, (QUIET_DASH, QUIET_DASH)))
+            handles.set_visible(hot)
+            return (HOT_BORDER, HOT_COLOR) if hot else (QUIET_BORDER, QUIET_COLOR)
+
+        border, color = style(self._roi_border, self._roi_outline, self._roi_handles,
+                              self._roi_mark, self._hot_roi)
+        self._roi_border.set_edgecolor(border)
+        self._roi_outline.set_edgecolor(color)
+        rect = self.interaction.current
         corners = rect.corners()
-        shadow.set_xy(corners)
-        outline.set_xy(corners)
+        self._roi_border.set_xy(corners)
+        self._roi_outline.set_xy(corners)
         points = np.array([rect.handle_point(name) for name in CORNERS + SIDES])
-        handles.set_data(points[:, 0], points[:, 1])
+        self._roi_handles.set_data(points[:, 0], points[:, 1])
+        top = rect.handle_point("n")
+        self._roi_mark.set_data([top[0]], [top[1]])
+
+        border, color = style(self._line_border, self._line_outline, self._line_handles,
+                              self._line_mark, self._hot_line)
+        self._line_border.set_color(border)
+        self._line_outline.set_color(color)
+        line = self.ruler.current
+        xs, ys = ([line.x0, line.x1], [line.y0, line.y1]) if line is not None else ([], [])
+        for artist in (self._line_border, self._line_outline, self._line_handles):
+            artist.set_data(xs, ys)
+        self._line_mark.set_data(xs[:1], ys[:1])
 
     def _on_draw(self, event):
-        """After every full redraw: remember the picture, then add the outline."""
+        """After every full redraw: remember the picture, then add the outlines."""
         if not self._overlay:
             return
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
@@ -185,10 +389,10 @@ class ImagePanel(object):
             self.ax.draw_artist(artist)
 
     def _refresh(self):
-        """Redraw only the outline, on top of the remembered picture."""
+        """Redraw only the outlines, on top of the remembered picture."""
         if self.interaction is None:
             return
-        self._place_overlay(self.interaction.current)
+        self._place_overlay()
         if self._background is None:
             self.canvas.draw_idle()
             return
@@ -198,11 +402,15 @@ class ImagePanel(object):
         self.canvas.blit(self.figure.bbox)
 
     # ------------------------------------------------------------------
-    # Events
+    # Helpers for the events
     # ------------------------------------------------------------------
     def _image_point(self, event):
         """Image coordinates of a mouse event (also outside the axes)."""
         x, y = self.ax.transData.inverted().transform((event.x, event.y))
+        return float(x), float(y)
+
+    def _pointer_point(self):
+        x, y = self.ax.transData.inverted().transform(self._pointer)
         return float(x), float(y)
 
     def _tolerance(self):
@@ -225,88 +433,175 @@ class ImagePanel(object):
         """Show the cursor that fits the pointer position again, after
         somebody else (e.g. a "busy" cursor) changed it."""
         self._cursor = None
-        self._update_cursor()
+        self._update_hover()
 
-    def _update_cursor(self):
-        """Choose the cursor for the current pointer position and Shift state."""
-        if self.interaction is None or self._pointer is None:
-            self._set_cursor("arrow")
+    def _update_hover(self):
+        """Adapt cursor and highlighting to what is under the pointer.
+
+        Does nothing during a gesture: its cursor and highlighting stay.
+        """
+        if self.interaction is None or self._gesture is not None:
+            if self.interaction is None:
+                self._set_cursor("arrow")
             return
-        if self.interaction.active:
-            return                          # keep the cursor of the running gesture
-        x, y = self.ax.transData.inverted().transform(self._pointer)
-        action, handle = self.interaction.action_at(x, y, self._shift, self._tolerance())
-        if action == "create":
-            self._set_cursor("cross")
-        elif action == "rotate":
-            self._set_cursor("rotate")
+        context = None
+        if self._pointer is None:
+            hot_roi = hot_line = False
+            self._set_cursor("arrow")
         else:
-            self._set_cursor("resize_" + resize_direction(self.interaction.roi, handle))
+            x, y = self._pointer_point()
+            tolerance = self._tolerance()
+            part = self.ruler.part_at(x, y, tolerance)
+            action, handle = self.interaction.action_at(x, y, self._shift, tolerance)
+            hot_line = part is not None
+            # An end of the line takes the click, so the region stays quiet there.
+            hot_roi = handle is not None and part not in ruler.ENDS
+            if part in ruler.ENDS:
+                line = self.ruler.line
+                octant = int(round(math.degrees(math.atan2(line.y1 - line.y0,
+                                                           line.x1 - line.x0)) / 45.0)) % 4
+                self._set_cursor("resize_" + ("ew", "nwse", "ns", "nesw")[octant])
+            elif action == "create":
+                self._set_cursor("cross")
+            elif action == "rotate":
+                self._set_cursor("rotate")
+            else:
+                self._set_cursor("resize_" + resize_direction(self.interaction.roi, handle))
+            if part in ruler.ENDS:
+                context = "line_end"
+            elif handle is not None:
+                context = "corner" if handle in CORNERS else "side"
+            else:
+                context = "line" if part is not None else "image"
+        if (hot_roi, hot_line) != (self._hot_roi, self._hot_line):
+            self._hot_roi, self._hot_line = hot_roi, hot_line
+            self._refresh()
+        if context != self._context:
+            self._context = context
+            if self.on_context_changed is not None:
+                self.on_context_changed(context)
 
-    def _notify(self, final):
-        if self.on_roi_changed is not None and self.interaction is not None:
+    def _notify_roi(self, final):
+        if self.on_roi_changed is not None:
             self.on_roi_changed(self.interaction.current, final)
 
+    def _notify_line(self, final):
+        if self.on_line_changed is not None:
+            self.on_line_changed(self.ruler.current, final)
+
+    def _drag(self, x, y):
+        """Pass a pointer position to the gesture in progress."""
+        if self._gesture == "roi":
+            self.interaction.drag(x, y, self._shift)
+            self._refresh()
+            self._notify_roi(final=False)
+        else:
+            self.ruler.drag(x, y, self._shift)
+            self._refresh()
+            self._notify_line(final=False)
+
+    # ------------------------------------------------------------------
+    # Events
+    # ------------------------------------------------------------------
     def _on_press(self, event):
-        if self.interaction is None or event.button != 1 or self.interaction.active:
+        if self.interaction is None or self._gesture is not None or event.button not in (1, 3):
             return
         self._pointer = (event.x, event.y)
         self._shift = self.view.shift_pressed(event)
-        self._update_cursor()               # the cursor shows what this press starts
         x, y = self._image_point(event)
-        self.interaction.press(x, y, self._shift, self._tolerance())
+        tolerance = self._tolerance()
+        part = self.ruler.part_at(x, y, tolerance)
+        if getattr(event, "dblclick", False):
+            if part is not None:
+                self.remove_line()
+                self._update_hover()
+                return
+            # On the outline of the region: zoom into it; elsewhere: back to
+            # the whole micrograph.  The program decides what to show.
+            self.interaction.cancel()
+            self.ruler.cancel()
+            on_outline = self.interaction.action_at(x, y, False, tolerance)[1] is not None
+            if self.on_zoom is not None:
+                self.on_zoom(self.interaction.roi if on_outline else None)
+            self._update_hover()
+            return
+        self._update_hover()                # cursor and highlight show what this press starts
+        if event.button == 3 or part in ruler.ENDS:
+            # Right button: a new line (or an end of the old one).  Left
+            # button on an end of the line: move that end.
+            if self.ruler.press(x, y, tolerance, new=event.button == 3) is None:
+                return
+            self._gesture = "ruler"
+        else:
+            self.interaction.press(x, y, self._shift, tolerance)
+            self._gesture = "roi"
+        self._button = event.button
+        # No highlight while dragging: the bold line would hide the image
+        # just where the user is aiming.
+        self._hot_roi = self._hot_line = False
+        self._refresh()
 
     def _on_motion(self, event):
         if self.interaction is None:
             return
         self._pointer = (event.x, event.y)
         self._shift = self.view.shift_pressed(event)
-        if self.interaction.active:
-            x, y = self._image_point(event)
-            self.interaction.drag(x, y, self._shift)
-            self._refresh()
-            self._notify(final=False)
-        else:
-            self._update_cursor()
+        if self._gesture is None:
+            self._update_hover()
+            return
+        self._drag(*self._image_point(event))
 
     def _on_release(self, event):
-        if self.interaction is None or event.button != 1 or not self.interaction.active:
+        if self.interaction is None or self._gesture is None or event.button != self._button:
             return
         self._pointer = (event.x, event.y)
         self._shift = self.view.shift_pressed(event)
         x, y = self._image_point(event)
-        self.interaction.release(x, y, self._shift)
+        gesture, self._gesture, self._button = self._gesture, None, None
+        if gesture == "roi":
+            self.interaction.release(x, y, self._shift)
+        else:
+            self.ruler.release(x, y, self._shift)
+        self._hot_roi = self._hot_line = False
         self._refresh()
-        self._update_cursor()
-        self._notify(final=True)
+        self._update_hover()
+        if gesture == "roi":
+            self._notify_roi(final=True)
+        else:
+            self._notify_line(final=True)
 
     def _on_key(self, event):
-        """Shift changes what a click on a side would do, and squares a
-        region that is being drawn or resized by a corner; Esc cancels."""
+        """Shift changes what a click on a side would do and constrains what
+        is being dragged (square region, horizontal or vertical line); Esc
+        cancels the gesture in progress."""
         if self.interaction is None:
             return
         key = event.key or ""
-        if key == "escape" and self.interaction.active:
+        if key == "escape" and self._gesture is not None:
+            gesture, self._gesture, self._button = self._gesture, None, None
             self.interaction.cancel()
+            self.ruler.cancel()
+            self._hot_roi = self._hot_line = False
             self._refresh()
-            self._update_cursor()
-            self._notify(final=True)
+            self._update_hover()
+            if gesture == "roi":
+                self._notify_roi(final=True)
+            else:
+                self._notify_line(final=True)
             return
         if "shift" not in key.split("+"):
             return
         self._shift = event.name == "key_press_event"
-        if self.interaction.active and self.interaction.mode in ("create", "resize") \
-                and self._pointer is not None:
-            # Shift constrains a region to a square while it is held: show the
-            # effect at once, without waiting for the mouse to move.
-            x, y = self.ax.transData.inverted().transform(self._pointer)
-            self.interaction.drag(float(x), float(y), self._shift)
-            self._refresh()
-            self._notify(final=False)
+        constrained = self._gesture == "ruler" or (
+            self._gesture == "roi" and self.interaction.mode in ("create", "resize"))
+        if constrained and self._pointer is not None:
+            # Show the effect of Shift at once, without waiting for the mouse
+            # to move.
+            self._drag(*self._pointer_point())
         else:
-            self._update_cursor()
+            self._update_hover()
 
     def _on_leave(self, event):
-        if self.interaction is not None and not self.interaction.active:
+        if self.interaction is not None and self._gesture is None:
             self._pointer = None
-            self._set_cursor("arrow")
+            self._update_hover()

@@ -16,6 +16,17 @@ Flow of ``open_image``::
     calibration.calibrate  pixel size: metadata, else scale bar, else none
     ImagePanel.show_image  display the cropped micrograph, select all of it
 
+Viewport
+--------
+What the image area shows is the *viewport*: the whole micrograph at first,
+or, after a double click on the outline of the region, that region alone,
+upright and as large as the window allows.  Everything works the same in a
+zoomed view, including zooming in further; a double click elsewhere returns
+to the whole micrograph, with the former viewport selected.  The viewport is
+remembered as a rectangle in micrograph coordinates, and regions drawn in a
+zoomed view are converted to those coordinates before pixels are cut out, so
+the data are never resampled more than once.
+
 Flow of ``analyze``::
 
     roi.extract            the region as an upright array (rotation undone)
@@ -35,11 +46,31 @@ import units
 from gui_image_panel import ImagePanel
 from sem_image import ImageLoadError, SEMImage
 
-__all__ = ["Controller", "HINT"]
+__all__ = ["Controller", "HINT", "HINTS"]
 
-HINT = (u"Drag on the image to select a region; drag a corner or a side to resize it.  "
-        u"Hold Shift while drawing or dragging a corner for a square; Shift+drag a side "
-        u"to rotate.  Then click Analyze.")
+#: Hints for the status line, by what is under the pointer (see
+#: ``ImagePanel.on_context_changed``).  ``None`` is the pointer outside the image
+#: area; it shows the same general hint as ``"image"``.
+HINTS = {
+    None: u"Left drag: select a region; right drag: measure a line.",
+    "image": u"Left drag: select a region; right drag: measure a line.",
+    "side": u"Drag to resize; Shift+drag to rotate; double-click to zoom in.",
+    "corner": u"Drag to resize; Shift+drag for a square; double-click to zoom in.",
+    "line_end": u"Drag to move this end; Shift+drag for horizontal or vertical.",
+    "line": u"Double-click to remove the line; drag an end to change it.",
+}
+HINT = HINTS["image"]
+NO_IMAGE_HINT = u"Open a micrograph to begin."
+#: Shown in the read-out when there is no measuring line.
+NO_LINE = u"\u2013"
+#: Added to the general hint while a zoomed view is shown.
+ZOOMED_HINT = u" Double-click: back to the whole image."
+#: How the source of the pixel size is named above the image.
+SOURCE_NAMES = {
+    calibration.SOURCE_METADATA: u"Zeiss metadata",
+    calibration.SOURCE_SCALEBAR: u"scalebar conversion",
+    calibration.SOURCE_USER: u"user input",
+}
 
 _TIMES = u" × "
 
@@ -63,8 +94,13 @@ class Controller(object):
         The full frame as loaded.
     layout : databar.Layout or None
         Annotation panels and the micrograph area.
+    micrograph : ndarray or None
+        Grey levels of the micrograph area (the frame without its panels).
+    viewport : roi.RotatedRect or None
+        The part of the micrograph that is displayed, in micrograph
+        coordinates; ``None`` for all of it.
     gray : ndarray or None
-        Grey levels of the micrograph area (what is shown and analysed).
+        Grey levels of the viewport: what is displayed, upright.
     calibration : calibration.Calibration or None
     auto_contrast : bool
     result : spectrum.SpectrumResult or None
@@ -76,19 +112,25 @@ class Controller(object):
         self.user_nm_per_pixel = user_nm_per_pixel
         self.image = None
         self.layout = None
+        self.micrograph = None
+        self.viewport = None
         self.gray = None
         self.calibration = None
         self.auto_contrast = False
         self.result = None
         self._result_figure = None
+        self.physical_unit = False          # show sizes in nm (True) or in pixels
+        self._message = u""                 # latest result or failure, for the status line
+        self._context = None                # what is under the pointer
         self.view = backend.create_view(self)
-        self.panel = ImagePanel(self.view, self._roi_changed)
+        self.panel = ImagePanel(self.view, self._roi_changed, self._line_changed,
+                                self._context_changed, self.zoom)
         self.view.set_title(u"NanoPeriod")
         self.view.set_image_loaded(False)
         self.view.set_auto_contrast(self.auto_contrast)
-        self.view.set_info(u"No image loaded.")
-        self.view.set_roi_text(u"")
-        self.view.set_status(u"Open a micrograph to begin.")
+        self.view.set_physical_unit(False, False)
+        self._show_readout()
+        self._set_status(u"")
 
     # ------------------------------------------------------------------
     # Actions
@@ -117,14 +159,59 @@ class Controller(object):
             self.view.show_error(u"Open image", u"%s" % error)
             return False
         self.image, self.layout, self.calibration = image, layout, scale
-        self.gray = image.gray[layout.content.slices]
+        self.micrograph = image.gray[layout.content.slices]
+        self.viewport = None
         self.result = None
-        self.panel.show_image(self.gray, self._display_limits())
+        # Physical units by default whenever the image is calibrated.
+        self.physical_unit = scale.is_calibrated
         self.view.set_title(u"%s – NanoPeriod" % image.name)
         self.view.set_image_loaded(True)
-        self.view.set_info(self._info_text())
-        self.view.set_roi_text(self._roi_text(self.panel.roi))
-        self.view.set_status(HINT)
+        self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
+        self._show_viewport()
+        return True
+
+    def set_physical_unit(self, enabled):
+        """Show sizes around the image in physical units (if the image is
+        calibrated) or in pixels."""
+        calibrated = self.calibration is not None and self.calibration.is_calibrated
+        self.physical_unit = bool(enabled) and calibrated
+        self.view.set_physical_unit(self.physical_unit, calibrated)
+        self._show_readout()
+
+    def zoom(self, rect):
+        """Change the viewport.
+
+        Parameters
+        ----------
+        rect : roi.RotatedRect or None
+            A region of the current view to display instead of it (turned
+            upright), or ``None`` to display the whole micrograph again.  In
+            the latter case the former viewport becomes the selected region.
+
+        Returns
+        -------
+        bool
+            True if the viewport changed.
+        """
+        if self.gray is None:
+            return False
+        if rect is None:
+            if self.viewport is None:
+                return False
+            previous, self.viewport = self.viewport, None
+            self._show_viewport()
+            self.panel.set_roi(previous)
+            self._show_readout()
+            return True
+        if rect.normalized() == roi.RotatedRect.full(self.gray.shape):
+            return False                    # this is what is shown already
+        previous, self.viewport = self.viewport, self._absolute(rect)
+        try:
+            self._show_viewport()
+        except ValueError as error:
+            self.viewport = previous
+            self._set_status(u"Cannot zoom in: %s" % error)
+            return False
         return True
 
     def set_auto_contrast(self, enabled):
@@ -135,9 +222,10 @@ class Controller(object):
             self.panel.set_limits(*self._display_limits())
 
     def reset_roi(self):
-        """Select the whole micrograph again."""
+        """Select everything that is displayed (the whole viewport) again."""
         if self.gray is not None:
-            self.view.set_roi_text(self._roi_text(self.panel.reset_roi()))
+            self.panel.reset_roi()
+            self._show_readout()
 
     def analyze(self):
         """Analyse the selected region and show the result.
@@ -151,14 +239,14 @@ class Controller(object):
         if self.gray is None:
             return None
         rect = self.panel.roi
-        self.view.set_status(u"Analyzing…")
+        self._set_status(u"Analyzing…")
         self.view.set_cursor("wait")
         self.backend.process_events()
         try:
-            region = roi.extract(self.gray, rect)
+            region = roi.extract(self.micrograph, self._absolute(rect))
             result = spectrum.analyze(region, self.calibration.nm_per_pixel)
         except (spectrum.AnalysisError, ValueError) as error:
-            self.view.set_status(u"Analysis failed: %s" % error)
+            self._set_status(u"Analysis failed: %s" % error)
             return None
         finally:
             self.panel.restore_cursor()
@@ -170,7 +258,7 @@ class Controller(object):
         plotting.draw_result(self._result_figure, result, title=self.image.name)
         self.view.show_result(u"%s – %s" % (self.image.name, result.summary()),
                               self._result_text(result, rect))
-        self.view.set_status(u"Result: %s" % result.summary())
+        self._set_status(u"Result: %s" % result.summary())
         return result
 
     # ------------------------------------------------------------------
@@ -181,12 +269,145 @@ class Controller(object):
             return display.auto_contrast_limits(self.gray)
         return display.native_limits(self.image.max_level)
 
+    def _absolute(self, rect):
+        """A region of the current view in micrograph coordinates."""
+        if self.viewport is None:
+            return rect
+        return rect.within(self.viewport, self.gray.shape).fitted(self.micrograph.shape)
+
+    def _show_viewport(self):
+        """Display the viewport, select all of it, and refresh every text.
+
+        Raises :class:`ValueError` (leaving the display as it is) if the
+        viewport cannot be cut out of the micrograph.
+        """
+        if self.viewport is None:
+            gray = self.micrograph
+        else:
+            gray = roi.extract(self.micrograph, self.viewport)
+        self.gray = gray
+        self.panel.show_image(gray, self._display_limits())
+        self._show_readout()
+        self._set_status(u"")
+
+    def _set_status(self, message):
+        """Set the message of the status line: a result or a failure, or
+        nothing.
+
+        The status line shows, in this order of preference: the hint for what
+        is under the pointer if that is something special (an edge, a corner,
+        the measuring line); else the message; else the general hint.
+        """
+        self._message = message
+        if self.gray is None:
+            text = message or NO_IMAGE_HINT
+        elif self._context in (None, "image"):
+            text = message or HINTS[self._context] + (ZOOMED_HINT if self.viewport else u"")
+        else:
+            text = HINTS[self._context]
+        self.view.set_status(text)
+
+    def _context_changed(self, context):
+        """Called by the image panel when the pointer moves onto something else."""
+        self._context = context
+        self._set_status(self._message)
+
     def _roi_changed(self, rect, final):
         """Called by the image panel while and after the region is edited."""
-        self.view.set_roi_text(self._roi_text(rect))
+        self.view.set_roi_text(self._region_readout(rect))
+        if final and self._message:
+            self._set_status(u"")           # the result shown belongs to another region
+
+    def _line_changed(self, line, final):
+        """Called by the image panel while and after the measuring line is edited."""
+        self.view.set_line_text(self._line_readout(line))
+
+    def _show_readout(self):
+        """Refresh every text that depends on the unit, the viewport, the
+        region or the line: the two lines above the image and the read-outs
+        below it."""
+        self.view.set_info(*self._info_texts())
+        self.view.set_roi_text(self._region_readout(self.panel.roi))
+        self.view.set_line_text(self._line_readout(self.panel.line))
+
+    def _size_readout(self, width, height):
+        """``"(953,715) nm"`` or ``"(512,384) px"`` for a size in pixels.
+
+        Physical sizes get the unit (nm, \u00b5m or mm) in which the larger
+        number lies between 1 and 1000, and three significant digits
+        (``"(1.91,1.31) \u00b5m"``).
+        """
+        if self.physical_unit:
+            scale = self.calibration.nm_per_pixel
+            (across, down), unit = units.format_compact([width * scale, height * scale])
+            return u"(%s,%s) %s" % (across, down, unit)
+        return u"(%d,%d) px" % (int(round(width)), int(round(height)))
+
+    def _region_readout(self, rect):
+        """``"(953,715) nm | +12.0\u00b0"`` or ``"(512,384) px | +12.0\u00b0"``:
+        width and height of the region and its rotation.
+
+        The angle of the region is counted **clockwise** as seen on screen, in
+        ``(-180, 180]``; it says where the top side of the region (the one
+        with the white handle) has gone.  Note that the angle of the line is
+        counted the other way round, as usual for directions.
+        """
+        if rect is None:
+            return NO_LINE
+        rect = rect.normalized()
+        return u"%s | %+.1f\u00b0" % (self._size_readout(rect.width, rect.height),
+                                      rect.angle + 0.0)         # no "-0.0"
+
+    def _line_readout(self, line):
+        """``"230 nm | +12.3\u00b0"`` or ``"123 px | +12.3\u00b0"``: length of
+        the measuring line and its direction from the start (the white
+        handle) to the end, counter-clockwise from "to the right", in
+        ``(-180, 180]``; a dash without a line."""
+        if line is None:
+            return NO_LINE
+        angle = line.angle + 0.0
+        if self.physical_unit:
+            (length,), unit = units.format_compact(
+                [line.length * self.calibration.nm_per_pixel])
+            return u"%s %s | %+.1f\u00b0" % (length, unit, angle)
+        return u"%s px | %+.1f\u00b0" % (units.format_significant(line.length), angle)
+
+    def _info_texts(self):
+        """The four texts above the image: scale, scale bar, viewport, original.
+
+        They are deliberately short.  Where exactly the pixel size comes from
+        and where the panels are is told by ``calibration.describe()``,
+        ``calibration.notes`` and ``layout.describe()``.
+        """
+        if self.gray is None:
+            return NO_LINE, NO_LINE, NO_LINE, NO_LINE
+        scale = self.calibration
+        if scale.is_calibrated:
+            (value,), unit = units.format_compact([scale.nm_per_pixel])
+            scale_text = u"%s %s/px (from %s)" % (value, unit, SOURCE_NAMES[scale.source])
+        else:
+            scale_text = u"uncalibrated"
+        bar = scale.scalebar
+        if bar is None:
+            bar_text = u"not found"
+        else:
+            if bar.label_nm:
+                label, factor = units.pick_unit(bar.label_nm)
+                stated = u"%s %s" % (units.format_number(bar.label_nm / factor, 4), label)
+            else:
+                stated = u"unread label"
+            bar_text = u"%s over %d px" % (stated, int(round(bar.length_px)))
+            error = scale.scalebar_error
+            if error is not None:
+                bar_text += (u" (%+.1f%% error)" % (100.0 * error) if scale.scalebar_consistent
+                             else u" (inconsistent)")
+        viewport = self._size_readout(self.gray.shape[1], self.gray.shape[0])
+        original = u"%s %s" % (self._size_readout(self.image.width, self.image.height),
+                               self.layout.panel_summary())
+        return scale_text, bar_text, viewport, original
 
     def _size_text(self, width, height):
-        """``"1024 x 702 px (1.905 x 1.306 µm)"`` (pixels only when uncalibrated)."""
+        """``"1024 x 702 px (1.905 x 1.306 \u00b5m)"`` (pixels only when uncalibrated)."""
         text = u"%d%s%d px" % (int(round(width)), _TIMES, int(round(height)))
         scale = self.calibration.nm_per_pixel if self.calibration else None
         if scale:
@@ -196,24 +417,17 @@ class Controller(object):
         return text
 
     def _roi_text(self, rect):
+        """The analysed region in words; *rect* is in micrograph coordinates."""
         if rect is None:
             return u""
         rect = rect.normalized()
         text = u"Region: " + self._size_text(rect.width, rect.height)
         if not rect.is_upright:
-            text += u", rotated %.1f° %s" % (
+            text += u", rotated %.1f\u00b0 %s" % (
                 abs(rect.angle), u"clockwise" if rect.angle > 0 else u"counter-clockwise")
-        elif rect == roi.RotatedRect.full(self.gray.shape):
+        elif rect == roi.RotatedRect.full(self.micrograph.shape):
             text += u", whole image"
         return text
-
-    def _info_text(self):
-        image, layout = self.image, self.layout
-        lines = [u"%s:  %d%s%d px;  %s" % (image.name, image.width, _TIMES, image.height,
-                                             layout.describe()),
-                 u"Pixel size:  %s" % self.calibration.describe()]
-        lines.extend(self.calibration.notes)
-        return u"\n".join(lines)
 
     def _result_text(self, result, rect):
         label, per_pixel = result.length_unit
@@ -226,7 +440,7 @@ class Controller(object):
                 units.format_number(fit.center / per_pixel, 5), frequency,
                 units.format_number(fit.sigma / per_pixel, 3), frequency,
                 units.format_number(result.spacing_error_px * per_pixel, 2), label),
-            u"%s;  pixel size %s" % (self._roi_text(rect), self.calibration.describe()),
+            u"%s;  pixel size %s" % (self._roi_text(self._absolute(rect)), self.calibration.describe()),
         ]
         lines.extend(u"Note: %s" % note for note in result.notes)
         return u"\n".join(lines)

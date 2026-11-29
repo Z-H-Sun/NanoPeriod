@@ -13,7 +13,7 @@ fails with :class:`gui_qt_compat.QtUnavailable` (an ``ImportError``), which
 
 Main window::
 
-    [Open...] [Full image] [x] Auto contrast                    [Analyze]
+    [Open...] [Full viewport] [x] Auto contrast                    [Analyze]
     file name, size, what was cropped, pixel size and where it comes from
     +-----------------------------------------------------------------+
     |                 micrograph with region of interest              |
@@ -214,13 +214,17 @@ class QtView(View):
         self._layout.addLayout(controls)
         self._open = self._button(controls, u"Open…", controller.open_dialog, "Ctrl+O",
                                   u"Open a micrograph (Ctrl+O); files can also be dropped here")
-        self._full = self._button(controls, u"Full image", controller.reset_roi, None,
-                                  u"Select the whole micrograph as the region to analyse")
+        self._full = self._button(controls, u"Full viewport", controller.reset_roi, None,
+                                  u"Select everything that is displayed as the region to analyse")
         self._contrast = QtWidgets.QCheckBox(u"Auto contrast")
         self._contrast.setToolTip(u"Show the image with automatic brightness and contrast "
                                   u"(display only; the analysis always uses the original data)")
         self._contrast.toggled.connect(lambda checked: controller.set_auto_contrast(checked))
         controls.addWidget(self._contrast)
+        self._physical = QtWidgets.QCheckBox(u"Physical unit")
+        self._physical.setToolTip(u"Show sizes below the image in nm instead of pixels")
+        self._physical.toggled.connect(lambda checked: controller.set_physical_unit(checked))
+        controls.addWidget(self._physical)
         controls.addStretch(1)
         self._analyze = self._button(controls, u"Analyze", controller.analyze, "Ctrl+Return",
                                      u"Fourier-analyse the selected region (Ctrl+Enter)")
@@ -231,11 +235,12 @@ class QtView(View):
         self._analyze.setMinimumWidth(110)
 
         # -- text above and below the image --------------------------------
-        self._info = self._label(selectable=True)
-        self._layout.addWidget(self._info)
+        # Above: pixel size | scale bar, then viewport | original file.
+        # Below: region on the left half, measuring line on the right half.
+        self._scale, self._scalebar = self._label_row()
+        self._viewport, self._original = self._label_row()
         self._image_row = self._layout.count()           # the canvas is inserted here
-        self._roi = self._label(selectable=True)
-        self._layout.addWidget(self._roi)
+        self._roi, self._line = self._label_row()
         self._status = self._label(selectable=True)
         self._layout.addWidget(self._status)
 
@@ -267,6 +272,16 @@ class QtView(View):
             label.setTextInteractionFlags(
                 qt.qt_enum("TextInteractionFlag", "TextSelectableByMouse"))
         return label
+
+    def _label_row(self):
+        """Add a line of two rich-text labels, each taking half of the width."""
+        row = QtWidgets.QHBoxLayout()
+        labels = (self._label(selectable=True), self._label(selectable=True))
+        for label in labels:
+            label.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+            row.addWidget(label, 1)
+        self._layout.addLayout(row)
+        return labels
 
     # -- window --------------------------------------------------------------
     def show(self):
@@ -338,11 +353,23 @@ class QtView(View):
         return View.shift_pressed(self, event)
 
     # -- text ----------------------------------------------------------------
-    def set_info(self, text):
-        self._info.setText(text)
+    def set_info(self, scale, scalebar, viewport, original):
+        self._scale.setText(self._readout(u"Scale", scale))
+        self._scalebar.setText(self._readout(u"Scalebar", scalebar))
+        self._viewport.setText(self._readout(u"Viewport", viewport))
+        self._original.setText(self._readout(u"Original", original))
+
+    @staticmethod
+    def _readout(name, text):
+        """``<b>name</b> text`` with the text made safe for rich-text display."""
+        safe = text.replace(u"&", u"&amp;").replace(u"<", u"&lt;").replace(u">", u"&gt;")
+        return u"<b>%s</b>&nbsp; %s" % (name, safe)
 
     def set_roi_text(self, text):
-        self._roi.setText(text)
+        self._roi.setText(self._readout(u"Region", text))
+
+    def set_line_text(self, text):
+        self._line.setText(self._readout(u"Line", text))
 
     def set_status(self, text):
         self._status.setText(text)
@@ -356,6 +383,12 @@ class QtView(View):
         self._contrast.blockSignals(True)
         self._contrast.setChecked(bool(enabled))
         self._contrast.blockSignals(False)
+
+    def set_physical_unit(self, checked, available):
+        self._physical.blockSignals(True)
+        self._physical.setChecked(bool(checked))
+        self._physical.blockSignals(False)
+        self._physical.setEnabled(bool(available))
 
     # -- dialogs -------------------------------------------------------------
     def ask_open_path(self, directory):

@@ -36,6 +36,7 @@ Numerical core (no GUI imports):
 ``calibration``    deciding which pixel size to use, and why
 ``display``        automatic brightness/contrast for viewing
 ``roi``            the rotatable region of interest and its mouse logic
+``ruler``          the measuring line (distance and angle) and its mouse logic
 ``spectrum``       FFT, azimuthal average, peak search and Gaussian fit
 ``plotting``       the result figure (Matplotlib, backend independent)
 ``geometry``       rectangles and the coordinate convention

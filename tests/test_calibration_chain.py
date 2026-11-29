@@ -39,7 +39,8 @@ def test_parse_length_rejects(text):
 def test_format_length_picks_a_handy_unit():
     assert units.format_length(28.39) == "28.39 nm"
     assert units.format_length(1905.0) == u"1.905 " + MICRO + "m"
-    assert units.format_length(0.8175283, 7) == "817.5283 pm"
+    assert units.format_length(0.8175283, 7) == "0.8175283 nm"       # nm is the smallest unit
+    assert units.format_length(2.5e9, 3) == "2500 mm"                # and mm the largest
     assert units.format_number(5.0, 3) == "5"
     assert units.format_number(0.017275, 4) == "0.01728" or units.format_number(0.017275, 4) == "0.01727"
 

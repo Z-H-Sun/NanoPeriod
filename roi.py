@@ -47,7 +47,10 @@ turned back).
 
 See :mod:`geometry` for the coordinate convention.  Angles are in
 degrees and measured from the image x axis towards the y axis; since y points
-down, a positive angle looks **clockwise** on screen.
+down, a positive angle looks **clockwise** on screen.  They are kept in
+``(-180, 180]``: a region remembers which side is its top (the ``"n"`` side),
+which a view should mark, so that a quarter turn is not confused with
+exchanging width and height.
 """
 
 import math
@@ -115,7 +118,7 @@ class RotatedRect(object):
     # -- geometry ----------------------------------------------------------
     @property
     def is_upright(self):
-        """True if the sides are parallel to the image axes."""
+        """True if the rectangle is not rotated at all (angle zero)."""
         return abs(self.angle) < 1e-9
 
     def axes(self):
@@ -162,36 +165,69 @@ class RotatedRect(object):
 
     # -- canonical forms ---------------------------------------------------
     def normalized(self):
-        """The same region with the angle folded into ``(-45, 45]`` degrees.
+        """The same rectangle with the angle wrapped into ``(-180, 180]``.
 
-        A rectangle turned by 90 degrees is the same region with width and
-        height exchanged, so every region has exactly one such description.
+        Width, height and orientation are kept: the rectangle remembers which
+        of its sides is the top (the ``"n"`` side), so a region turned by 90
+        degrees is *not* the same as one with width and height exchanged.
         """
-        angle = self.angle % 180.0              # same region every 180 degrees
-        if angle > 90.0:
-            angle -= 180.0
-        width, height = self.width, self.height
-        if angle > 45.0:
-            angle, width, height = angle - 90.0, height, width
-        elif angle <= -45.0:
-            angle, width, height = angle + 90.0, height, width
-        return RotatedRect(self.cx, self.cy, width, height, angle)
+        angle = (self.angle + 180.0) % 360.0 - 180.0
+        if angle == -180.0:
+            angle = 180.0
+        return RotatedRect(self.cx, self.cy, self.width, self.height, angle)
+
+    @property
+    def quarter_turns(self):
+        """Number of quarter turns (clockwise on screen) if the sides are
+        parallel to the image axes, else ``None``."""
+        turns = self.angle / 90.0
+        return int(round(turns)) if abs(turns - round(turns)) < 1e-9 else None
 
     def pixel_bounds(self):
-        """Integer bounds ``(x0, y0, x1, y1)`` of an upright rectangle."""
+        """Integer bounds ``(x0, y0, x1, y1)`` of the bounding box."""
         x0, y0, x1, y1 = self.bounds()
         return int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1))
 
     def snapped(self, shape):
-        """Upright rectangles are aligned to whole pixels (inside *shape*), so
-        that they correspond exactly to an array slice; rotated ones are
-        returned unchanged."""
-        if not self.is_upright:
+        """Rectangles with sides parallel to the image axes are aligned to
+        whole pixels (inside *shape*), so that they correspond exactly to an
+        array slice; others are returned unchanged."""
+        turns = self.quarter_turns
+        if turns is None:
             return self.copy()
         x0, y0, x1, y1 = self.pixel_bounds()
         x0, x1 = max(0, x0), min(int(shape[1]), x1)
         y0, y1 = max(0, y0), min(int(shape[0]), y1)
-        return RotatedRect.from_bounds(x0, y0, max(x1, x0), max(y1, y0))
+        across, down = float(max(x1, x0) - x0), float(max(y1, y0) - y0)
+        if turns % 2:                           # lying on its side: width runs down the image
+            across, down = down, across
+        return RotatedRect(0.5 * (x0 + max(x1, x0)), 0.5 * (y0 + max(y1, y0)), across, down,
+                           self.angle)
+
+    def within(self, outer, shape=None):
+        """This rectangle expressed in the coordinates of *outer*'s image.
+
+        ``self`` is given in the coordinates of the upright array that
+        :func:`extract` cuts out for *outer* (a zoomed view); the result is
+        the same region in the coordinates *outer* itself is given in.  Zoomed
+        views can thus be nested without resampling the image more than once.
+
+        Parameters
+        ----------
+        outer : RotatedRect
+        shape : (int, int), optional
+            ``(height, width)`` of the array extracted for *outer*; by default
+            its size rounded to whole pixels.
+        """
+        rows, columns = shape if shape is not None else (round(outer.height), round(outer.width))
+        cx, cy = outer.from_local(self.cx - 0.5 * columns, self.cy - 0.5 * rows)
+        return RotatedRect(cx, cy, self.width, self.height, outer.angle + self.angle).normalized()
+
+    def fitted(self, shape):
+        """The rectangle made to fit an image of ``(height, width)``: shrunk
+        about its centre if it reaches outside, and aligned to whole pixels
+        if its sides are parallel to the image axes."""
+        return _shrink_to_fit(self, shape).normalized().snapped(shape)
 
     def __eq__(self, other):
         return (isinstance(other, RotatedRect) and
@@ -379,7 +415,7 @@ class RoiInteraction(object):
     def set_roi(self, rect):
         """Replace the region (shrunk to fit the image if necessary)."""
         self.cancel()
-        self.roi = _shrink_to_fit(rect, self.shape).normalized().snapped(self.shape)
+        self.roi = rect.fitted(self.shape)
         return self.roi
 
     # -- gesture -----------------------------------------------------------
@@ -528,7 +564,9 @@ def extract(image, rect, order=3):
     -------
     ndarray, shape (round(height), round(width))
         For an upright region this is exactly ``image[y0:y1, x0:x1]`` (no
-        interpolation).  A rotated region is resampled on a grid with one
+        interpolation); for one turned by a multiple of 90 degrees it is that
+        slice turned accordingly, so that the region's top side is the first
+        row.  Any other rotated region is resampled on a grid with one
         sample per pixel, aligned with the rectangle: row ``i`` and column
         ``j`` of the result sample the point at ``(j + 0.5, i + 0.5)`` pixels
         from the rectangle's nw corner along its own axes.  The cubic spline
@@ -544,11 +582,13 @@ def extract(image, rect, order=3):
     if not rect.inside(image.shape, tolerance=1e-3):
         raise ValueError("The region of interest reaches outside the image.")
     rect = rect.normalized()
-    if rect.is_upright:
+    turns = rect.quarter_turns
+    if turns is not None:
         x0, y0, x1, y1 = rect.snapped(image.shape).pixel_bounds()
         if x1 <= x0 or y1 <= y0:
             raise ValueError("The region of interest is empty.")
-        return image[y0:y1, x0:x1]
+        # A slice, turned so that the top side of the region is the top row.
+        return np.rot90(image[y0:y1, x0:x1], turns % 4)
 
     columns, rows = int(round(rect.width)), int(round(rect.height))
     if columns < 1 or rows < 1:

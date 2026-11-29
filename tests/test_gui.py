@@ -84,11 +84,12 @@ def mouse(panel, name, x, y, shift=False, button=1):
     panel.canvas.callbacks.process(name, event)
 
 
-def drag(panel, start, end, shift=False):
-    mouse(panel, "button_press_event", start[0], start[1], shift)
-    mouse(panel, "motion_notify_event", 0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1]), shift)
-    mouse(panel, "motion_notify_event", end[0], end[1], shift)
-    mouse(panel, "button_release_event", end[0], end[1], shift)
+def drag(panel, start, end, shift=False, button=1):
+    mouse(panel, "button_press_event", start[0], start[1], shift, button)
+    mouse(panel, "motion_notify_event", 0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1]), shift,
+          button)
+    mouse(panel, "motion_notify_event", end[0], end[1], shift, button)
+    mouse(panel, "button_release_event", end[0], end[1], shift, button)
 
 
 def keys():
@@ -120,9 +121,18 @@ def test_open_crops_calibrates_and_selects_everything(loaded):
     assert panel.roi == RotatedRect.full(MICRO_SHAPE)
     assert view._analyze.isEnabled()
     assert "texture.tif" in view.window.windowTitle()
-    info = view._info.text()
-    assert "removed bottom panel" in info and "2 nm/px" in info and "Scale bar check" in info
-    assert "whole image" in view._roi.text() and "420" in view._roi.text()
+    assert view._scale.text() == u"<b>Scale</b>&nbsp; 2.00 nm/px (from Zeiss metadata)"
+    assert view._scalebar.text() == u"<b>Scalebar</b>&nbsp; 100 nm over 50 px (+0.0% error)"
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm"
+    assert view._original.text() == u"<b>Original</b>&nbsp; (840,740) nm with bottom panel"
+    view._physical.click()
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (420,300) px"
+    assert view._original.text() == u"<b>Original</b>&nbsp; (420,370) px with bottom panel"
+    view._physical.click()
+    assert view._roi.text() == u"<b>Region</b>&nbsp; (840,600) nm | +0.0\u00b0"
+    assert view._line.text() == u"<b>Line</b>&nbsp; \u2013"
+    assert view._physical.isChecked() and view._physical.isEnabled()
+    assert view._status.text() == "Left drag: select a region; right drag: measure a line."
     # The displayed picture is the cropped micrograph, in grey, as saved.
     assert panel._image.get_array().shape == MICRO_SHAPE
     assert panel._image.get_cmap().name == "gray"
@@ -152,8 +162,7 @@ def test_real_mouse_events_create_a_region(loaded, qtbot):
     rect = panel.roi
     assert not panel.interaction.active and rect.is_upright
     assert rect.pixel_bounds() == pytest.approx((60, 50, 300, 200), abs=2)
-    assert "whole image" not in view._roi.text()
-    assert "%d" % rect.width in view._roi.text()
+    assert "(%.0f,%.0f) nm | +0.0" % (2 * rect.width, 2 * rect.height) in view._roi.text()
 
     # With Shift held at release the region is a square.
     qtbot.mousePress(panel.canvas, left, shift, widget_point(panel, 100, 60))
@@ -180,7 +189,7 @@ def test_real_mouse_events_create_a_region(loaded, qtbot):
                                     centre[1] + 90 * np.sin(np.radians(30))))
     assert panel.roi.angle == pytest.approx(30, abs=1.5)     # east side dragged 30 deg clockwise
     assert panel.roi.width == pytest.approx(panel.roi.height)
-    assert u"rotated" in view._roi.text()
+    assert u"| %+.1f\u00b0" % panel.roi.angle in view._roi.text()         # clockwise is positive
 
 
 def test_resize_rotate_and_live_feedback(loaded):
@@ -195,7 +204,9 @@ def test_resize_rotate_and_live_feedback(loaded):
     # The size shown follows the mouse while it is still down.
     mouse(panel, "button_press_event", *panel.roi.handle_point("se"))
     mouse(panel, "motion_notify_event", 380, 260)
-    assert panel.interaction.active and u"280 × 180 px" in view._roi.text()
+    assert panel.interaction.active
+    assert panel.interaction.current.pixel_bounds() == pytest.approx((100, 80, 380, 260), abs=1)
+    assert view._roi.text().endswith(controller._region_readout(panel.interaction.current))
     assert panel.roi.pixel_bounds() == (100, 80, 350, 200)   # not committed yet
     mouse(panel, "button_release_event", 380, 260)
     assert panel.roi.pixel_bounds() == (100, 80, 380, 260)
@@ -211,7 +222,7 @@ def test_resize_rotate_and_live_feedback(loaded):
     # (Mouse positions are whole screen pixels, hence the tolerance.)
     assert panel.roi.angle == pytest.approx(20, abs=0.5)
     assert (panel.roi.width, panel.roi.height) == pytest.approx((180, 120), abs=0.5)
-    assert u"rotated %.1f° clockwise" % panel.roi.angle in view._roi.text()
+    assert u"| %+.1f\u00b0" % panel.roi.angle in view._roi.text()
 
     # A region too large to turn inside the image shrinks instead of leaving it.
     panel.set_roi(RotatedRect.from_bounds(20, 20, 400, 280))
@@ -225,7 +236,8 @@ def test_resize_rotate_and_live_feedback(loaded):
     assert panel.roi.width / panel.roi.height == pytest.approx(380 / 260.0, rel=1e-6)
 
     controller.reset_roi()
-    assert panel.roi == RotatedRect.full(MICRO_SHAPE) and "whole image" in view._roi.text()
+    assert panel.roi == RotatedRect.full(MICRO_SHAPE)
+    assert "(840,600) nm | +0.0" in view._roi.text()
 
 
 def test_cursor_tells_what_a_click_would_do(loaded):
@@ -267,7 +279,7 @@ def test_shift_key_squares_a_corner_drag_live(loaded):
                                    KeyEvent("key_press_event", panel.canvas, "shift"))
     square = panel.interaction.current
     assert square.width == pytest.approx(square.height) and square.width == pytest.approx(220, abs=1)
-    assert u"220 × 220 px" in view._roi.text()
+    assert view._roi.text().endswith(controller._region_readout(square))
     panel.canvas.callbacks.process("key_release_event",
                                    KeyEvent("key_release_event", panel.canvas, "shift"))
     assert panel.interaction.current.pixel_bounds() == pytest.approx((100, 60, 320, 180), abs=1)
@@ -317,7 +329,7 @@ def test_failed_analysis_is_reported_not_raised(program, tmp_path):
     path = str(tmp_path / "noise.tif")
     synthetic.save_tiff(path, synthetic.noise((200, 260), seed=12))
     assert controller.open_image(path)
-    assert controller.calibration.source == "none" and "uncalibrated" in view._info.text()
+    assert controller.calibration.source == "none" and "uncalibrated" in view._scale.text()
     assert controller.analyze() is None
     assert view._status.text().startswith("Analysis failed")
     assert view._result_window is None
@@ -379,3 +391,183 @@ def test_backend_contract():
     assert not view.shift_pressed(Event(modifiers=frozenset()))
     assert view.shift_pressed(Event(key="shift")) and view.shift_pressed(Event(key="ctrl+shift"))
     assert not view.shift_pressed(Event(key=None))
+
+
+# -- viewport ------------------------------------------------------------------
+def double_click(panel, x, y, button=1):
+    dx, dy = panel.ax.transData.transform((x, y))
+    for name, options in (("button_press_event", {}), ("button_release_event", {}),
+                          ("button_press_event", {"dblclick": True}),
+                          ("button_release_event", {})):
+        event = MouseEvent(name, panel.canvas, dx, dy, button=button, **options)
+        panel.canvas.callbacks.process(name, event)
+
+
+def test_image_fills_the_canvas_in_one_direction(loaded):
+    """No margin: the image touches the canvas on two opposite sides."""
+    controller, view, panel = loaded
+    (x0, y0), (x1, y1) = panel.ax.transData.transform([(0, 0), (MICRO_SHAPE[1], MICRO_SHAPE[0])])
+    box = panel.figure.bbox
+    spans = (abs(x1 - x0) / box.width, abs(y1 - y0) / box.height)
+    assert max(spans) == pytest.approx(1.0, abs=1e-6) and min(spans) <= 1.0 + 1e-6
+
+
+def test_white_handles_mark_the_direction(loaded):
+    controller, view, panel = loaded
+    drag(panel, (100, 80), (300, 200))
+    mouse(panel, "motion_notify_event", *panel.roi.handle_point("e"))
+    assert panel._roi_mark.get_visible() and panel._roi_mark.get_markerfacecolor() == "#ffffff"
+    assert tuple(np.ravel(panel._roi_mark.get_data())) == pytest.approx(panel.roi.handle_point("n"))
+    mouse(panel, "motion_notify_event", 200, 140)
+    assert not panel._roi_mark.get_visible()
+    drag(panel, (120, 100), (220, 150), button=3)
+    mouse(panel, "motion_notify_event", panel.line.x1, panel.line.y1)
+    assert panel._line_mark.get_visible()
+    assert tuple(np.ravel(panel._line_mark.get_data())) == pytest.approx((panel.line.x0,
+                                                                         panel.line.y0))
+
+
+def test_double_click_zooms_in_and_out(loaded):
+    controller, view, panel = loaded
+    whole = controller.gray
+    double_click(panel, 200, 150)                             # nothing to reset yet
+    assert controller.viewport is None and controller.gray is whole
+    drag(panel, (100, 80), (300, 200))
+    drag(panel, (120, 100), (220, 150), button=3)             # a line, to see it dropped
+    double_click(panel, *panel.roi.handle_point("e"))         # on the outline: zoom in
+    assert controller.viewport == RotatedRect.from_bounds(100, 80, 300, 200)
+    assert np.array_equal(controller.gray, whole[80:200, 100:300])
+    assert panel._image.get_array().shape == (120, 200)
+    assert panel.roi == RotatedRect.full((120, 200)) and panel.line is None
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (400,240) nm"
+    assert view._original.text() == u"<b>Original</b>&nbsp; (840,740) nm with bottom panel"
+    assert view._roi.text() == u"<b>Region</b>&nbsp; (400,240) nm | +0.0\u00b0"
+    assert view._status.text().endswith("Double-click: back to the whole image.")
+    panel.canvas.draw()
+
+    # Double-clicking the outline of the full view changes nothing.
+    double_click(panel, *panel.roi.handle_point("s"))
+    assert controller.viewport == RotatedRect.from_bounds(100, 80, 300, 200)
+
+    # Everything works in the zoomed view, including zooming in further.
+    drag(panel, (20, 10), (120, 70))
+    assert panel.roi.pixel_bounds() == pytest.approx((20, 10, 120, 70), abs=1)
+    inner = panel.roi.pixel_bounds()
+    result = controller.analyze()
+    assert result is not None and result.shape == (inner[3] - inner[1], inner[2] - inner[0])
+    double_click(panel, *panel.roi.handle_point("nw"))
+    x0, y0, x1, y1 = inner
+    assert controller.viewport == RotatedRect.from_bounds(100 + x0, 80 + y0, 100 + x1, 80 + y1)
+    assert np.array_equal(controller.gray, whole[80 + y0:80 + y1, 100 + x0:100 + x1])
+    panel.canvas.draw()
+
+    # A double click elsewhere shows the whole micrograph, the former viewport selected.
+    double_click(panel, 0.5 * (x1 - x0), 0.5 * (y1 - y0))
+    assert controller.viewport is None and controller.gray is whole
+    assert panel.roi == RotatedRect.from_bounds(100 + x0, 80 + y0, 100 + x1, 80 + y1)
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm"
+
+
+def test_zoom_into_a_rotated_region(loaded):
+    controller, view, panel = loaded
+    whole = controller.gray
+    tilted = panel.set_roi(RotatedRect(210, 150, 200, 120, 30.0))
+    assert controller.zoom(tilted)
+    assert controller.gray.shape == (120, 200)
+    assert np.allclose(controller.gray, __import__("roi").extract(whole, tilted))
+    assert u"+0.0\u00b0" in view._roi.text()                  # upright in the new view
+    # A region of the rotated view is cut out of the micrograph in one step.
+    inner = panel.set_roi(RotatedRect(100, 60, 100, 64, -30.0))
+    absolute = controller._absolute(inner)
+    assert absolute.angle == pytest.approx(0) and (absolute.cx, absolute.cy) == pytest.approx(
+        (210, 150), abs=0.51)
+    result = controller.analyze()
+    assert result is not None, view._status.text()
+    assert result.shape == (64, 100)
+    assert controller.zoom(inner) and controller.viewport.quarter_turns == 0
+    assert controller.zoom(None) and controller.viewport is None
+    # A quarter turn shows the region with its top side up.
+    side = panel.set_roi(RotatedRect(200, 150, 100, 60, 90.0))
+    assert controller._region_readout(side) == u"(200,120) nm | +90.0\u00b0"
+    assert controller.zoom(side)
+    assert np.array_equal(controller.gray, np.rot90(whole[100:200, 170:230]))
+
+
+def test_physical_units_adapt(loaded):
+    import units
+    # Three significant digits; nm, \u00b5m or mm; whole numbers from 1000 on.
+    assert units.format_compact([952.74, 714.56]) == (["953", "715"], "nm")
+    assert units.format_compact([1905.4, 1306.2]) == (["1.91", "1.31"], u"\u00b5m")
+    assert units.format_compact([0.8175283]) == (["0.818"], "nm")
+    assert units.format_compact([11.53677]) == (["11.5"], "nm")
+    assert units.format_compact([30.07, 6.17]) == (["30.1", "6.17"], "nm")
+    assert units.format_compact([2.5e9, 4.0e5]) == (["2500", "0.400"], "mm")
+    assert [units.format_significant(v) for v in (1234.56, 999.4, 56.34, 0)] \
+        == ["1235", "999", "56.3", "0"]
+    controller, view, panel = loaded
+    controller.calibration.nm_per_pixel = 20.0                # a low magnification
+    controller.set_physical_unit(True)
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (8.40,6.00) \u00b5m"
+    assert view._roi.text() == u"<b>Region</b>&nbsp; (8.40,6.00) \u00b5m | +0.0\u00b0"
+    drag(panel, (100, 100), (200, 100), button=3)
+    assert u" \u00b5m | " in view._line.text() and view._line.text().startswith(u"<b>Line</b>&nbsp; 2.0")
+
+
+def test_double_right_click_zooms_too(loaded):
+    controller, view, panel = loaded
+    drag(panel, (100, 80), (300, 200))
+    double_click(panel, *panel.roi.handle_point("e"), button=3)
+    assert controller.viewport == RotatedRect.from_bounds(100, 80, 300, 200)
+    assert panel.line is None and not panel.ruler.active
+    panel.canvas.draw()
+    double_click(panel, 100, 60, button=3)
+    assert controller.viewport is None and panel.line is None
+
+
+def view_spans(panel, shape):
+    (x0, y0), (x1, y1) = panel.ax.transData.transform([(0, 0), (shape[1], shape[0])])
+    box = panel.figure.bbox
+    return abs(x1 - x0) / box.width, abs(y1 - y0) / box.height
+
+
+def test_resizing_never_leaves_margins_on_all_sides(loaded, qtbot):
+    controller, view, panel = loaded
+    for size in ((1200, 600), (600, 900), (1000, 500), (700, 760), (1300, 640)):
+        view.window.resize(*size)
+        qtbot.wait(30)
+        panel.canvas.draw()
+        spans = view_spans(panel, MICRO_SHAPE)
+        assert max(spans) == pytest.approx(1.0, abs=1e-6), size
+        assert min(spans) <= 1.0 + 1e-6
+        # Equal scale in both directions.
+        box = panel.figure.bbox
+        assert spans[0] * box.width / MICRO_SHAPE[1] == pytest.approx(
+            spans[1] * box.height / MICRO_SHAPE[0])
+
+
+def test_large_image_is_simplified_while_resizing(program, tmp_path, qtbot):
+    import gui_image_panel
+    controller, view, panel = program
+    path = str(tmp_path / "large.tif")
+    synthetic.save_tiff(path, synthetic.noise((1100, 1300), seed=3))
+    assert controller.open_image(path)
+    panel.canvas.draw()
+    full = panel._image.get_array()
+    assert full.shape == (1100, 1300) and panel._preview is not None
+    smoothing = panel._image.get_interpolation()
+    view.window.resize(1000, 700)
+    qtbot.wait(30)
+    assert panel._previewing and panel._image.get_interpolation() == "nearest"
+    assert panel._image.get_array().size <= gui_image_panel.PREVIEW_PIXELS
+    assert view_spans(panel, (1100, 1300))[0] <= 1.0 + 1e-6     # same extent as the full image
+    qtbot.wait(gui_image_panel.SETTLE_MS + 200)
+    assert not panel._previewing and panel._image.get_array().shape == (1100, 1300)
+    assert panel._image.get_interpolation() == smoothing
+    assert controller.gray.shape == (1100, 1300)                # the data were never touched
+
+
+def test_small_image_is_not_simplified(loaded, qtbot):
+    controller, view, panel = loaded
+    view.window.resize(1000, 700)
+    qtbot.wait(30)
+    assert panel._preview is None and not panel._previewing

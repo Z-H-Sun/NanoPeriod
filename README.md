@@ -42,10 +42,36 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | ... holding Shift | constrain it to a square |
 | drag a side | move that side (the opposite side stays put) |
 | Shift + drag a side | rotate about the centre |
+| drag with the right button | draw a measuring line (replaces the old one); its length and angle appear below the image |
+| ... holding Shift | keep the line horizontal or vertical |
+| drag an end of the line (either button) | move that end |
+| double-click the line (either button) | remove it |
+| double-click the outline of the region (either button) | zoom in: show the region alone, upright, as large as the window allows |
+| double-click anywhere else (either button) | show the whole micrograph again (the former view stays selected) |
 | Esc while dragging | cancel |
-| **Full image** | select the whole micrograph again |
+| **Full viewport** | select everything that is displayed again |
 | **Auto contrast** | automatic brightness/contrast (display only) |
+| **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
 | **Analyze** (Ctrl+Enter) | analyse the region; the result window opens |
+
+The region and the line are drawn as thin dashed lines, alternately black and
+white; they turn bold orange and show their handles when the pointer is close
+enough to grab them (not while dragging). Below the image, the size and angle
+of the region and the length and angle of the line are shown side by side,
+and the line under them says what the mouse can do at its current position.
+
+Both angles lie between -180° and 180° and refer to the white handle: the
+angle of the region tells how far its top side (white handle in the middle)
+has been turned, **clockwise** positive; the angle of the line is its
+direction from the start (white handle) to the end, **counter-clockwise**
+positive from "to the right", as usual for directions.
+
+Above the image: the pixel size in use and where it comes from (**Scale**),
+the scale bar that was found and how far it is from that pixel size
+(**Scalebar**), the size of what is displayed (**Viewport**) and of the file
+(**Original**). The viewport is the whole micrograph, or the region that was
+zoomed into; everything works the same in a zoomed view, including zooming
+in further.
 
 Shift means "square" whenever a corner is dragged, and it is followed live:
 pressing it during the drag snaps the region to a square under the pointer,
@@ -70,6 +96,7 @@ Each step is documented in detail at the top of its module.
 | Calibration | `calibration.py` | user value > metadata > scale bar > none (pixels); metadata and scale bar are cross-checked. |
 | Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
+| Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
 | Analysis | `spectrum.py` | Hann window, FFT power, azimuthal average, peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/q0`, SD `sigma/q0^2`. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
@@ -80,7 +107,7 @@ All modules live in the repository root.
 | File or folder | Purpose |
 |---|---|
 | `NanoPeriod.py` | entry point: command line, starts the GUI |
-| `sem_image.py`, `metadata.py`, `databar.py`, `scalebar.py`, `glyphs.py`, `_glyph_data.py`, `calibration.py`, `display.py`, `roi.py`, `spectrum.py`, `plotting.py`, `geometry.py`, `units.py`, `compat.py` | numerical core, no GUI imports |
+| `sem_image.py`, `metadata.py`, `databar.py`, `scalebar.py`, `glyphs.py`, `_glyph_data.py`, `calibration.py`, `display.py`, `roi.py`, `ruler.py`, `spectrum.py`, `plotting.py`, `geometry.py`, `units.py`, `compat.py` | numerical core, no GUI imports |
 | `gui_base.py` | the contract between program logic and a GUI toolkit |
 | `gui_controller.py` | what the program does (toolkit-neutral) |
 | `gui_image_panel.py` | image display and region editing (pure Matplotlib) |

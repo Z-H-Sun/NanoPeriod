@@ -66,7 +66,9 @@ class View(object):
     "Open" button, Ctrl+O       ``open_dialog()``
     file dropped on the window  ``open_image(path)``
     "Auto contrast" toggled     ``set_auto_contrast(bool)``
-    "Full image" button         ``reset_roi()``
+    "Physical unit" toggled     ``set_physical_unit(bool)``
+    "Full viewport" button      ``reset_roi()``
+    double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
     ==========================  ===========================================
     """
@@ -103,16 +105,27 @@ class View(object):
         return shift_from_event(event)
 
     # -- text --------------------------------------------------------------
-    def set_info(self, text):
-        """Show a few lines about the file: size, crop, pixel size, warnings."""
+    def set_info(self, scale, scalebar, viewport, original):
+        """Show four short texts above the image, each after its name in bold,
+        in two lines of two halves::
+
+            Scale     pixel size in use and its source | Scalebar  the bar found, and how it compares
+            Viewport  size of what is displayed        | Original  size of the file, and its panels
+        """
         raise NotImplementedError
 
     def set_roi_text(self, text):
-        """Show the size of the region of interest."""
+        """Show size and angle of the region of interest, after a bold
+        "Region", in the left half of the read-out line below the image."""
+        raise NotImplementedError
+
+    def set_line_text(self, text):
+        """Show length and angle of the measuring line, after a bold "Line",
+        in the right half of the read-out line."""
         raise NotImplementedError
 
     def set_status(self, text):
-        """Show a hint or the latest result."""
+        """Show a hint for what the mouse can do here, or the latest result."""
         raise NotImplementedError
 
     # -- state of the controls ---------------------------------------------
@@ -123,6 +136,12 @@ class View(object):
     def set_auto_contrast(self, enabled):
         """Reflect the state of the automatic contrast option (without
         notifying the controller)."""
+        raise NotImplementedError
+
+    def set_physical_unit(self, checked, available):
+        """Reflect the state of the "Physical unit" option (without notifying
+        the controller); *available* is False for an uncalibrated image, for
+        which only pixels can be shown."""
         raise NotImplementedError
 
     # -- dialogs -----------------------------------------------------------
