@@ -119,7 +119,7 @@ def build_parser():
     parser.add_argument("--colormap", default="default", metavar="NAME",
                         help="colours of the 2-D spectrum: default, grayscale, or the name of "
                              "any Matplotlib colour map (viridis, inferno, ...); an unknown "
-                             "name falls back to default (menu Colormap)")
+                             "name falls back to default (menu Theme)")
     parser.add_argument("--pixel", action="store_true",
                         help="give the result in pixels even if the pixel size is known "
                              "(switches off Physical unit in the menu Scale)")

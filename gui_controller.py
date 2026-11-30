@@ -41,12 +41,15 @@ fitted to (menu "Integration"), the axis *scales* of the profile, and the
 *colour map* of the spectrum.  Changing the weighting redoes the fit of the
 result on display (``SpectrumResult.reweighted``; the Fourier transform is
 not repeated) and therefore changes the numbers; the other two only redraw
-the figure.  A fourth, independent option at the end of the "Scale" menu,
+the figure, as does the colour of what the fit drew ("Fitted Line..." in the
+menu "Theme", where the colour maps are).  A fourth, independent option at the end of the "Scale" menu,
 "Physical unit", presents the result in nm (or whatever fits) or in pixels,
 like the checkbox of the main window does for the sizes there.
 """
 
 import os
+
+from matplotlib.colors import to_hex
 
 import calibration
 import databar
@@ -74,6 +77,12 @@ HINTS = {
 }
 HINT = HINTS["image"]
 NO_IMAGE_HINT = u"Open a micrograph to begin."
+#: Shown in the dialog that asks for the colour of the fit.
+FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and baseline, etc.\n"
+                 u"To change other styles or other objects with more flexibility, you "
+                 u"can use the \u201cEdit axis, curve and image parameters\u201d button "
+                 u"in the toolbar below the plots, but changes made there will only "
+                 "last until the figure\u2019s next redrawn.")
 #: Shown in the read-out when there is no measuring line.
 NO_LINE = u"\u2013"
 #: Added to the general hint while a zoomed view is shown.
@@ -128,6 +137,8 @@ class Controller(object):
     colormap : str
         Colours of the spectrum, a key of ``plotting.COLORMAPS`` (or the name
         of a Matplotlib colour map).
+    fit_color : str
+        Colour of what the fit drew, ``"#rrggbb"``.
     result_physical_unit : bool
         Present results in physical units (True, the default) or in pixels.
         ``result`` itself always carries the pixel size of the image.
@@ -149,6 +160,7 @@ class Controller(object):
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
+        self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
         self.result_physical_unit = True    # present results in nm (if calibrated) or in pixels
         self.physical_unit = False          # show sizes in nm (True) or in pixels
         self._message = u""                 # latest result or failure, for the status line
@@ -270,7 +282,7 @@ class Controller(object):
         if self.gray is None:
             return None
         rect = self.panel.roi
-        self._set_status(u"Analyzing…")
+        self._set_status(u"Analyzing...")
         self.view.set_cursor("wait")
         self.backend.process_events()
         try:
@@ -338,12 +350,42 @@ class Controller(object):
         self._show_result()
 
     def choose_colormap(self):
-        """Let the user pick any other colour map ("Other..." in the menu).
+        """Let the user pick any colour map of Matplotlib ("Other..." in the
+        menu "Theme").
 
-        Not implemented yet: the dialog is still to be designed.  For now the
-        current choice simply stays marked in the menu.
+        Returns
+        -------
+        bool
+            True if a colour map was chosen, False if the dialog was cancelled
+            (the current one stays, and stays marked in the menu).
         """
-        self._show_result_options()
+        name = self.view.ask_colormap(plotting.colormap_names(), self.colormap,
+                                      plotting.colormap_colors)
+        if not name:
+            self._show_result_options()
+            return False
+        self.set_colormap(name)
+        return True
+
+    def set_fit_color(self, color):
+        """Choose the colour of everything the fit drew: the circle in the
+        spectrum; the Gaussian, its baseline, the line at the peak position
+        and its band in the profile.  *color* is anything Matplotlib accepts
+        as an opaque colour (``"#3366cc"``, ``"tab:green"``, ...)."""
+        try:
+            self.fit_color = to_hex(color)              # "#rrggbb": transparency is dropped
+        except (ValueError, TypeError):
+            raise ValueError("Not a colour: %r" % (color,))
+        self._show_result()
+
+    def choose_fit_color(self):
+        """Let the user pick the colour of the fit ("Fitted Line..." in the
+        menu "Theme").  Returns True if a colour was chosen."""
+        color = self.view.ask_color(u"Fitted Line", self.fit_color, FIT_COLOR_TIP)
+        if not color:
+            return False
+        self.set_fit_color(color)
+        return True
 
     def _show_result_options(self):
         calibrated = self.result is None or self.result.is_calibrated
@@ -363,7 +405,8 @@ class Controller(object):
                 # The result window keeps one figure, which is redrawn every time.
                 self.result_panel = ResultPanel(plotting.new_figure())
                 self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
-            self.result_panel.draw(result, name, self.profile_scale, self.colormap)
+            self.result_panel.draw(result, name, self.profile_scale, self.colormap,
+                                   self.fit_color)
             self.view.show_result(u"%s – NanoPeriod Results" % name,
                                   self._result_text(result))
             self._set_status(u"Result: %s" % result.summary())

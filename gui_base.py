@@ -29,7 +29,7 @@ to the controller (``controller.open_dialog()``, ``controller.analyze()``,
 
 from importlib import import_module
 
-__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "View",
+__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "LABELS", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
 
 #: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
@@ -37,19 +37,42 @@ CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_ne
            "rotate", "wait")
 
 
+#: Texts of buttons, options and menus, by name.  ``&`` marks the letter that
+#: is underlined and works together with Alt (a view for a toolkit without
+#: such mnemonics removes the ``&``).  An entry that opens a dialog ends with
+#: three full stops: plain ASCII, as Windows and Qt themselves write it.
+LABELS = {
+    "open": u"&Open...",
+    "full": u"&Full viewport",
+    "contrast": u"Auto &contrast",
+    "physical": u"&Physical unit",
+    "analyze": u"&Analyze",
+    "menu_integration": u"&Integration",
+    "menu_scale": u"&Scale",
+    "menu_theme": u"&Theme",
+    "other_colormap": u"&Other...",
+    "fit_color": u"&Fitted Line...",
+    "ok": u"&OK",
+    "cancel": u"&Cancel",
+}
+
 #: The single-choice menus of the result window, as ``(value, label)`` in the
 #: order shown.  The values are what the controller methods take.
 #: "Integration": the curve the Gaussian is fitted to, ``k**n I(k)``
 #: (``Controller.set_weighting``).
-WEIGHTING_CHOICES = ((0, u"I(k)"), (1, u"kI(k)"), (2, u"k\u00b2I(k)"), (3, u"k\u00b3I(k)"))
+WEIGHTING_CHOICES = ((0, u"I(k)\t[&0]"), (1, u"kI(k)\t[&1]"), (2, u"k\u00b2I(k)\t[&2]"),
+                     (3, u"k\u00b3I(k)\t[&3]"))
 #: "Scale": power axis - frequency axis of the profile
 #: (``Controller.set_profile_scale``).
-SCALE_CHOICES = (("log-log", u"Log-log"), ("log-linear", u"Log-linear"),
-                 ("linear-linear", u"Linear-linear"))
-#: "Colormap": colours of the 2-D spectrum (``Controller.set_colormap``).  The
-#: menu ends with "Other...", which calls ``Controller.choose_colormap()``.
-COLORMAP_CHOICES = (("default", u"Default"), ("grayscale", u"Grayscale"),
-                    ("viridis", u"Viridis"), ("inferno", u"Inferno"))
+SCALE_CHOICES = (("log-log", u"Log-lo&g"), ("log-linear", u"&Log-linear"),
+                 ("linear-linear", u"L&inear-linear"))
+#: "Theme": colours of the 2-D spectrum (``Controller.set_colormap``).  These
+#: are followed by "Other...", which calls ``Controller.choose_colormap()``
+#: and is the marked entry whenever another colour map is in use, and, below
+#: a separator, by "Fitted Line...", which calls
+#: ``Controller.choose_fit_color()``.
+COLORMAP_CHOICES = (("default", u"&Default"), ("grayscale", u"&Grayscale"),
+                    ("viridis", u"&Viridis"), ("inferno", u"&Inferno"))
 
 
 class BackendUnavailable(RuntimeError):
@@ -91,12 +114,14 @@ class View(object):
     result menu "Scale"         ``set_profile_scale(str)``; its last entry,
                                 the option "Physical unit", calls
                                 ``set_result_physical_unit(bool)``
-    result menu "Colormap"      ``set_colormap(str)``; ``choose_colormap()``
-                                for its last entry, "Other..."
+    result menu "Theme"         ``set_colormap(str)``; ``choose_colormap()``
+                                for "Other..."; ``choose_fit_color()`` for
+                                "Fitted Line..."
     ==========================  ===========================================
 
     The entries of the three menus are :data:`WEIGHTING_CHOICES`,
-    :data:`SCALE_CHOICES` and :data:`COLORMAP_CHOICES`.
+    :data:`SCALE_CHOICES` and :data:`COLORMAP_CHOICES`; all other texts are
+    in :data:`LABELS`.
     """
 
     # -- window ------------------------------------------------------------
@@ -179,16 +204,62 @@ class View(object):
         """Report a problem in a modal box."""
         raise NotImplementedError
 
+    def ask_colormap(self, names, current, colors):
+        """Let the user choose a colour map in a modal dialog.
+
+        The dialog has a list of *names* on the left (``None`` in the list is
+        a separator, shown as ``---``; choosing it means the first name, the
+        default) with *current* selected, a colour bar of the selected colour
+        map on the right, and the buttons OK (the default button) and Cancel
+        (also Esc).
+
+        Parameters
+        ----------
+        names : list of (str or None)
+        current : str
+        colors : callable
+            ``colors(name)`` returns the colours of a colour map from its low
+            to its high end as an array of shape (n, 3), uint8.
+
+        Returns
+        -------
+        str or None
+            The chosen name; ``None`` if the dialog was cancelled.
+        """
+        raise NotImplementedError
+
+    def ask_color(self, title, current, tip):
+        """Let the user choose a colour (without transparency) in a modal
+        dialog that also shows the text *tip*.
+
+        Parameters
+        ----------
+        title : str
+        current : str
+            ``"#rrggbb"``.
+        tip : str
+
+        Returns
+        -------
+        str or None
+            ``"#rrggbb"``; ``None`` if the dialog was cancelled.
+        """
+        raise NotImplementedError
+
     # -- result ------------------------------------------------------------
     def make_result_canvas(self, figure):
         """Create the result window (hidden) with *figure* embedded in it,
         Matplotlib's navigation toolbar, room for text, and the three
-        single-choice menus "Integration", "Scale" and "Colormap"; return
-        the canvas.
+        menus "Integration", "Scale" and "Theme"; return the canvas.
 
         The result window is a window of its own, not one that floats above
         the main window: the user goes back and forth between selecting a
         region and looking at the result.
+
+        Drawing the result figure is slow.  The canvas should therefore not
+        redraw it while the window is being resized, but show the last
+        picture (scaled to fit, proportions kept) and redraw once the size has
+        settled.
 
         Called once, before the first result is shown.  The controller redraws
         the same figure for every later analysis.

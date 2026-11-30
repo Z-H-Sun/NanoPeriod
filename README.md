@@ -83,15 +83,17 @@ region that is turned shrinks just enough to fit. A rotated region is
 resampled into an upright image before the Fourier transform.
 
 The result window shows the 2-D power spectrum (left) and its azimuthal
-average over the spatial frequency `k = 1/d` (right). Its menus hold three
-single choices, which are kept for the following analyses:
+average over the spatial frequency `k = 1/d` (right). The choices made in its
+menus are kept for the following analyses. (Buttons, options and menu entries
+have an underlined letter that works together with Alt.)
 
 | Menu | Choices | Effect |
 |---|---|---|
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
-| **Colormap** | **Default**, Grayscale, Viridis, Inferno, Other… | colours of the left plot and its colour bar; display only ("Other…" is not implemented yet) |
+| **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colours of the left plot and its colour bar; display only. "Other..." opens a list of all colour maps of Matplotlib with a colour bar of the selected one (the `---` line stands for Default) |
+| | Fitted Line... | the colour of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
 
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at

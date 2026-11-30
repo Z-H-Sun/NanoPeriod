@@ -23,13 +23,21 @@ Main window::
 
 The result figure appears in a second window, which is reused for every
 analysis and has Matplotlib's navigation toolbar (zoom, pan, save) and a menu
-bar with three single-choice menus: Integration, Scale and Colormap.
+bar with three menus: Integration, Scale and Theme.  Two small dialogs belong
+to the Theme menu: a list of all colour maps with a colour bar
+(:class:`_ColormapDialog`), and Qt's colour chooser for the colour of the fit.
+
+Buttons, options and menu entries have an underlined letter that works with
+Alt (``&`` in :data:`gui_base.LABELS`).
 """
 
 import os
 
+from matplotlib.colors import to_hex
+
 import gui_qt_compat
-from gui_base import COLORMAP_CHOICES, SCALE_CHOICES, WEIGHTING_CHOICES, Backend, View
+from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, WEIGHTING_CHOICES, Backend,
+                      View)
 
 __all__ = ["QtBackend", "QtView"]
 
@@ -197,6 +205,182 @@ class _ResultToolbar(qt.NavigationToolbar):
     toolitems = [item for item in qt.NavigationToolbar.toolitems if item[0] != "Subplots"]
 
 
+class _LazyCanvas(qt.FigureCanvas):
+    """A Matplotlib canvas that is not redrawn while it is being resized.
+
+    Redrawing the result figure takes a few tenths of a second (layout, text,
+    two legends, the spectrum), and a window that is dragged to another size
+    asks for it dozens of times; the window then lags far behind the mouse.
+    This canvas keeps Matplotlib out of it: from the first change of size on
+    it only shows the last picture, scaled to fit the new size without changing
+    its proportions (as large as possible, in the middle), and hands the final
+    size to Matplotlib once it has not changed for :data:`SETTLE_MS`
+    milliseconds, which then draws the figure once.
+    """
+
+    #: Milliseconds without a change of size after which the figure is redrawn.
+    SETTLE_MS = 250
+
+    def __init__(self, figure):
+        super(_LazyCanvas, self).__init__(figure)
+        self._picture = None                    # the last picture, while resizing
+        self._settle = QtCore.QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.timeout.connect(self._settled)
+
+    def _last_picture(self):
+        """What the canvas shows now, as a pixmap; ``None`` before the first
+        drawing (or where the picture cannot be converted)."""
+        try:
+            buffer = self.buffer_rgba()
+            height, width = buffer.shape[:2]
+            image = QtGui.QImage(bytes(buffer), width, height, 4 * width,
+                                 qt.enum(QtGui.QImage, "Format", "Format_RGBA8888"))
+            return QtGui.QPixmap.fromImage(image.copy())    # copy(): own the pixels
+        except Exception:
+            return None
+
+    def resizeEvent(self, event):
+        if self._picture is None:
+            self._picture = self._last_picture()
+        if self._picture is None:
+            super(_LazyCanvas, self).resizeEvent(event)     # nothing to show instead
+            return
+        QtWidgets.QWidget.resizeEvent(self, event)          # Matplotlib does not hear of it yet
+        self._settle.start(self.SETTLE_MS)                  # (re)start the countdown
+        self.update()
+
+    def paintEvent(self, event):
+        if self._picture is None:
+            super(_LazyCanvas, self).paintEvent(event)
+            return
+        painter = QtGui.QPainter(self)
+        # The canvas paints all of itself: fill what the picture leaves free
+        # with the background of the figure.
+        painter.fillRect(self.rect(), QtGui.QColor(to_hex(self.figure.get_facecolor())))
+        painter.setRenderHint(qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform"))
+        painter.drawPixmap(self._picture_rect(), self._picture)
+        painter.end()
+
+    def _picture_rect(self):
+        """Where the last picture is painted: as large as fits into the
+        widget without changing its proportions, in the middle."""
+        width, height = self._picture.width(), self._picture.height()
+        scale = min(self.width() / float(width), self.height() / float(height))
+        shown_width, shown_height = int(round(width * scale)), int(round(height * scale))
+        return QtCore.QRect((self.width() - shown_width) // 2, (self.height() - shown_height) // 2,
+                            shown_width, shown_height)
+
+    def _settled(self):
+        """The size has settled: let Matplotlib resize and redraw the figure."""
+        if self._picture is None:
+            return
+        self._picture = None
+        super(_LazyCanvas, self).resizeEvent(QtGui.QResizeEvent(self.size(), self.size()))
+        self.update()
+
+    def draw(self, *args, **kwargs):
+        # New contents (another result, another option) while a resize is
+        # pending: show them at once, at the size the window has by now.
+        if self._picture is not None:
+            self._settle.stop()
+            self._settled()
+        return super(_LazyCanvas, self).draw(*args, **kwargs)
+
+
+class _ColorBar(QtWidgets.QWidget):
+    """A vertical colour bar: the high end of a colour map at the top."""
+
+    def __init__(self, parent=None):
+        super(_ColorBar, self).__init__(parent)
+        self._image = None
+        self._data = None                       # the pixels; QImage does not copy them
+        self.setFixedWidth(40)
+        self.setMinimumHeight(200)
+
+    def set_colors(self, colors):
+        """Show colours given from the low to the high end, shape (n, 3), uint8."""
+        count = len(colors)
+        pixels = bytearray(4 * count)           # one column of 32-bit pixels: B, G, R, unused
+        for row, (red, green, blue) in enumerate(reversed([tuple(c) for c in colors])):
+            pixels[4 * row:4 * row + 4] = bytes(bytearray((int(blue), int(green), int(red), 255)))
+        self._data = bytes(pixels)
+        self._image = QtGui.QImage(self._data, 1, count, 4,
+                                   qt.enum(QtGui.QImage, "Format", "Format_RGB32"))
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        area = self.rect().adjusted(0, 0, -1, -1)
+        if self._image is not None:
+            painter.setRenderHint(qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform"))
+            painter.drawImage(area, self._image)
+        painter.setPen(self.palette().color(qt.enum(QtGui.QPalette, "ColorRole", "Mid")))
+        painter.drawRect(area)
+        painter.end()
+
+
+class _ColormapDialog(QtWidgets.QDialog):
+    """Choose a colour map: a list on the left, its colour bar on the right.
+
+    Parameters
+    ----------
+    parent : QWidget
+    names : list of (str or None)
+        ``None`` is a separator, listed as ``---``; choosing it means the
+        first name (the default colour map).
+    current : str
+        The name selected to begin with.
+    colors : callable
+        ``colors(name)`` -> array (n, 3) of uint8, low end first.
+    """
+
+    SEPARATOR = u"---"
+
+    def __init__(self, parent, names, current, colors):
+        super(_ColormapDialog, self).__init__(parent)
+        self.setWindowTitle(u"Colormap")
+        self._names = list(names)
+        self._colors = colors
+        layout = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        layout.addLayout(row, 1)
+        self.list = QtWidgets.QListWidget()
+        # The color maps of the menu are written as they are there.
+        titles = dict((value, label.replace(u"&", u"")) for value, label in COLORMAP_CHOICES)
+        for name in self._names:
+            self.list.addItem(self.SEPARATOR if name is None else titles.get(name, name))
+        row.addWidget(self.list, 1)
+        self.bar = _ColorBar()
+        row.addWidget(self.bar)
+
+        buttons = QtWidgets.QDialogButtonBox()
+        role = QtWidgets.QDialogButtonBox
+        self.ok = buttons.addButton(LABELS["ok"], qt.enum(role, "ButtonRole", "AcceptRole"))
+        self.cancel = buttons.addButton(LABELS["cancel"], qt.enum(role, "ButtonRole",
+                                                                  "RejectRole"))
+        self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.list.currentRowChanged.connect(self._show)
+        self.list.itemDoubleClicked.connect(lambda item: self.accept())
+        self.list.setCurrentRow(self._names.index(current) if current in self._names else 0)
+        self.list.scrollToItem(self.list.currentItem())
+        self.list.setFocus()
+        self.resize(360, 460)
+
+    def chosen(self):
+        """The name of the selected entry; the first name for the separator."""
+        row = self.list.currentRow()
+        name = self._names[row] if 0 <= row < len(self._names) else None
+        return name if name is not None else self._names[0]
+
+    def _show(self, row):
+        self.bar.set_colors(self._colors(self.chosen()))
+
+
 class QtView(View):
     """Qt implementation of :class:`gui_base.View`."""
 
@@ -224,21 +408,21 @@ class QtView(View):
         controls = QtWidgets.QHBoxLayout()
         controls.setSpacing(8)
         self._layout.addLayout(controls)
-        self._open = self._button(controls, u"Open…", controller.open_dialog, "Ctrl+O",
+        self._open = self._button(controls, LABELS["open"], controller.open_dialog, "Ctrl+O",
                                   u"Open a micrograph (Ctrl+O); files can also be dropped here")
-        self._full = self._button(controls, u"Full viewport", controller.reset_roi, None,
+        self._full = self._button(controls, LABELS["full"], controller.reset_roi, None,
                                   u"Select everything that is displayed as the region to analyse")
-        self._contrast = QtWidgets.QCheckBox(u"Auto contrast")
+        self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
         self._contrast.setToolTip(u"Show the image with automatic brightness and contrast "
                                   u"(display only; the analysis always uses the original data)")
         self._contrast.toggled.connect(lambda checked: controller.set_auto_contrast(checked))
         controls.addWidget(self._contrast)
-        self._physical = QtWidgets.QCheckBox(u"Physical unit")
+        self._physical = QtWidgets.QCheckBox(LABELS["physical"])
         self._physical.setToolTip(u"Show sizes below the image in nm instead of pixels")
         self._physical.toggled.connect(lambda checked: controller.set_physical_unit(checked))
         controls.addWidget(self._physical)
         controls.addStretch(1)
-        self._analyze = self._button(controls, u"Analyze", controller.analyze, "Ctrl+Return",
+        self._analyze = self._button(controls, LABELS["analyze"], controller.analyze, "Ctrl+Return",
                                      u"Fourier-analyse the selected region (Ctrl+Enter)")
         self._analyze.setDefault(True)
         font = self._analyze.font()
@@ -265,13 +449,16 @@ class QtView(View):
         self.window.resize(width, height)
 
     # -- construction helpers ----------------------------------------------
-    @staticmethod
-    def _button(layout, text, callback, shortcut, tip):
+    def _button(self, layout, text, callback, shortcut, tip):
         button = QtWidgets.QPushButton(text)
         # ``clicked`` passes a "checked" flag, which the callbacks do not take.
         button.clicked.connect(lambda checked=False: callback())
         if shortcut:
-            button.setShortcut(QtGui.QKeySequence(shortcut))
+            # A shortcut of the window, not of the button: a button has one
+            # shortcut only, and that is the underlined letter of its text.
+            # (animateClick does nothing while the button is disabled.)
+            key = qt.QShortcut(QtGui.QKeySequence(shortcut), self.window)
+            key.activated.connect(button.animateClick)
         button.setToolTip(tip)
         layout.addWidget(button)
         return button
@@ -366,22 +553,17 @@ class QtView(View):
 
     # -- text ----------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):
-        self._scale.setText(self._readout(u"Scale", scale))
-        self._scalebar.setText(self._readout(u"Scalebar", scalebar))
-        self._viewport.setText(self._readout(u"Viewport", viewport))
-        self._original.setText(self._readout(u"Original", original))
-
-    @staticmethod
-    def _readout(name, text):
-        """``<b>name</b> text`` with the text made safe for rich-text display."""
-        safe = text.replace(u"&", u"&amp;").replace(u"<", u"&lt;").replace(u">", u"&gt;")
-        return u"<b>%s</b>&nbsp; %s" % (name, safe)
+        # (Rich text; the texts themselves never contain "<", ">" or "&".)
+        self._scale.setText(u"<b>Scale</b>&nbsp; " + scale)
+        self._scalebar.setText(u"<b>Scalebar</b>&nbsp; " + scalebar)
+        self._viewport.setText(u"<b>Viewport</b>&nbsp; " + viewport)
+        self._original.setText(u"<b>Original</b>&nbsp; " + original)
 
     def set_roi_text(self, text):
-        self._roi.setText(self._readout(u"Region", text))
+        self._roi.setText(u"<b>Region</b>&nbsp; " + text)
 
     def set_line_text(self, text):
-        self._line.setText(self._readout(u"Line", text))
+        self._line.setText(u"<b>Line</b>&nbsp; " + text)
 
     def set_status(self, text):
         self._status.setText(text)
@@ -419,6 +601,38 @@ class QtView(View):
         self._message = box
         box.show()
 
+    def _exec_dialog(self, dialog):
+        """Run a modal dialog; True if it was accepted.  (Tests replace this
+        method to answer the dialog without a user.)"""
+        qt.exec_(dialog)
+        accepted = qt.enum(QtWidgets.QDialog, "DialogCode", "Accepted")
+        return dialog.result() in (accepted, getattr(accepted, "value", accepted))
+
+    def ask_colormap(self, names, current, colors):
+        dialog = _ColormapDialog(self._result_window or self.window, names, current, colors)
+        chosen = dialog.chosen() if self._exec_dialog(dialog) else None
+        dialog.deleteLater()
+        return chosen
+
+    def ask_color(self, title, current, tip):
+        dialog = QtWidgets.QColorDialog(QtGui.QColor(current),
+                                        self._result_window or self.window)
+        dialog.setWindowTitle(title)
+        # Qt's own dialog rather than the one of the system: only that can
+        # take an extra line of text.  (No transparency: the default.)
+        dialog.setOption(qt.enum(QtWidgets.QColorDialog, "ColorDialogOption",
+                                 "DontUseNativeDialog"), True)
+        label = QtWidgets.QLabel(tip)
+        label.setWordWrap(True)
+        layout = dialog.layout()
+        if layout is not None and hasattr(layout, "insertWidget"):
+            layout.insertWidget(max(layout.count() - 1, 0), label)     # above the buttons
+        elif layout is not None:
+            layout.addWidget(label)
+        chosen = str(dialog.selectedColor().name()) if self._exec_dialog(dialog) else None
+        dialog.deleteLater()
+        return chosen
+
     # -- result --------------------------------------------------------------
     def make_result_canvas(self, figure):
         # A window of its own, without a parent: a child window would always
@@ -429,7 +643,7 @@ class QtView(View):
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(8, 8, 8, 8)
-        canvas = qt.FigureCanvas(figure)
+        canvas = _LazyCanvas(figure)            # not redrawn while the window is resized
         policy = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
         canvas.setSizePolicy(policy, policy)
         layout.addWidget(canvas, 1)
@@ -451,26 +665,34 @@ class QtView(View):
         controller = self.controller
         bar = self._result_window.menuBar()
         self._weighting_actions = self._choice_menu(
-            bar.addMenu(u"&Integration"), WEIGHTING_CHOICES, controller.set_weighting)
-        scale_menu = bar.addMenu(u"&Scale")
+            bar.addMenu(LABELS["menu_integration"]), WEIGHTING_CHOICES, controller.set_weighting)
+        scale_menu = bar.addMenu(LABELS["menu_scale"])
         self._scale_actions = self._choice_menu(
             scale_menu, SCALE_CHOICES, controller.set_profile_scale)
         # An independent option below the choices: lengths in nm or in pixels.
         scale_menu.addSeparator()
-        self._result_physical = scale_menu.addAction(u"Physical unit")
+        self._result_physical = scale_menu.addAction(LABELS["physical"])
         self._result_physical.setCheckable(True)
         self._result_physical.triggered.connect(
             lambda checked=False: controller.set_result_physical_unit(checked))
+        # Theme: the colour maps ("Other..." opens the list of all of them and
+        # is the marked entry while one of those is in use), and the colour
+        # of the fit.
+        theme_menu = bar.addMenu(LABELS["menu_theme"])
         self._colormap_actions = self._choice_menu(
-            bar.addMenu(u"&Colormap"), COLORMAP_CHOICES, controller.set_colormap,
-            other=(u"Other\u2026", controller.choose_colormap))
+            theme_menu, COLORMAP_CHOICES, controller.set_colormap,
+            other=(LABELS["other_colormap"], controller.choose_colormap))
+        theme_menu.addSeparator()
+        self._fit_color_action = theme_menu.addAction(LABELS["fit_color"])
+        self._fit_color_action.triggered.connect(
+            lambda checked=False: controller.choose_fit_color())
         return canvas
 
     def _choice_menu(self, menu, choices, callback, other=None):
         """Fill a menu with mutually exclusive entries.
 
         Returns a dict ``value -> QAction``; the entry for *other*
-        (``(label, callback)``, separated by a line) has the key ``None``.
+        (``(label, callback)``, the last one) has the key ``None``.
         The entries are checkable and form an exclusive group; the current
         one is checked by :meth:`set_result_options`.  (How the mark looks is
         up to the Qt style: a bullet in some, a check mark in the native
@@ -491,7 +713,6 @@ class QtView(View):
         for value, label in choices:
             add(value, label, lambda value=value: callback(value))
         if other is not None:
-            menu.addSeparator()
             add(None, other[0], other[1])
         return actions
 

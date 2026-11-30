@@ -45,6 +45,9 @@ def program(qtbot):
     backend = gui_base.load_backend("qt")
     controller = Controller(backend)
     view = controller.view
+    # No test may wait for a person: modal dialogs are cancelled at once unless
+    # a test answers them itself (see ``answer``).
+    view._exec_dialog = lambda dialog: False
     qtbot.addWidget(view.window)
     view.window.resize(900, 760)
     view.show()
@@ -588,13 +591,19 @@ def test_result_menus(loaded):
     window, figure = view._result_window, view._result_canvas.figure
     # (Axes of the figure: spectrum, profile, colour bar.)
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
-    assert titles == ["Integration", "Scale", "Colormap"]
+    assert titles == ["Integration", "Scale", "Theme"]
     assert [a.text() for a in window.menuBar().actions()[0].menu().actions()] \
-        == [u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"]
+        == [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"]
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
-        == ["Log-log", "Log-linear", "Linear-linear", "", "Physical unit"]
-    assert [a.text() for a in window.menuBar().actions()[2].menu().actions() if a.text()] \
-        == ["Default", "Grayscale", "Viridis", "Inferno", u"Other\u2026"]
+        == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
+    # No line before "Other...", one after it; three full stops, not an ellipsis.
+    assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
+        == ["&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...", "", "&Fitted Line..."]
+    # Every menu has its own letter for Alt, and so has every entry within a menu.
+    for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
+        texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
+        letters = [t[t.index("&") + 1].lower() for t in texts if t]
+        assert len(letters) == len(set(letters)) == len([t for t in texts if t])
 
     def checked(actions):
         return [key for key, action in actions.items() if action.isChecked()]
@@ -632,7 +641,7 @@ def test_result_menus(loaded):
     view._colormap_actions["grayscale"].trigger()
     assert figure.get_axes()[0].images[0].get_cmap().name == "gray"
     assert controller.result is weighted and checked(view._colormap_actions) == ["grayscale"]
-    # "Other..." is not implemented yet: the choice stays as it was.
+    # "Other..." opens a dialog; cancelled, the choice stays as it was.
     view._colormap_actions[None].trigger()
     assert controller.colormap == "grayscale" and checked(view._colormap_actions) == ["grayscale"]
 
@@ -662,7 +671,7 @@ def test_result_options_without_a_result(program):
     controller, view, panel = program
     controller.set_weighting(1)                               # no window, no image: no crash
     controller.set_profile_scale("log-log")
-    controller.choose_colormap()
+    assert not controller.choose_colormap() and not controller.choose_fit_color()   # cancelled
     assert (controller.weighting, controller.profile_scale) == (1, "log-log")
     assert view._result_window is None
 
@@ -952,3 +961,222 @@ def test_hand_cursor_survives_the_redraw_after_a_click(loaded):
     x, y = 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
     result_mouse(canvas, "motion_notify_event", x, y)
     assert canvas.cursor().shape() == hand
+
+
+# -- the Theme menu: colour map dialog and colour of the fit ----------------------
+def answer(view, action):
+    """Let *action(dialog)* answer the next modal dialogs instead of a user;
+    it returns True to accept.  The dialogs seen are collected."""
+    seen = []
+
+    def run(dialog):
+        seen.append(dialog)
+        accepted = bool(action(dialog))
+        (dialog.accept if accepted else dialog.reject)()
+        return accepted
+
+    view._exec_dialog = run
+    return seen
+
+
+def test_colormap_names_and_colors():
+    import plotting
+    names = plotting.colormap_names()
+    assert names[:5] == ["default", "grayscale", "viridis", "inferno", None]
+    rest = names[5:]
+    assert None not in rest and len(rest) == len(set(rest)) > 50
+    assert "viridis" not in rest and "plasma" in rest and "gray_r" in rest and "gray" in rest
+    assert rest == sorted(rest, key=lambda name: (name.lower(), name))
+    assert all(plotting.colormap_exists(name) for name in names if name)
+    for name in ("default", "grayscale", "plasma", "magma_r"):
+        colors = plotting.colormap_colors(name)
+        assert colors.shape == (256, 3) and colors.dtype == np.uint8
+    assert tuple(plotting.colormap_colors("grayscale", 3)[0]) == (0, 0, 0)
+    assert tuple(plotting.colormap_colors("grayscale", 3)[-1]) == (255, 255, 255)
+    assert tuple(plotting.colormap_colors("default", 2)[0]) == (255, 255, 255)   # light = little
+
+
+def test_colormap_dialog(loaded):
+    import plotting
+    from gui_qt import _ColormapDialog, qt
+    controller, view, panel = loaded
+    view._analyze.click()
+    figure = view._result_canvas.figure
+    controller.set_colormap("inferno")
+
+    def look(dialog):
+        assert isinstance(dialog, _ColormapDialog) and dialog.parent() is view._result_window
+        rows = [dialog.list.item(i).text() for i in range(dialog.list.count())]
+        assert rows[:6] == ["Default", "Grayscale", "Viridis", "Inferno", "---", rows[5]]
+        assert rows[5:] == plotting.colormap_names()[5:]
+        assert dialog.list.currentItem().text() == "Inferno" and dialog.chosen() == "inferno"
+        assert (dialog.ok.text(), dialog.cancel.text()) == ("&OK", "&Cancel")
+        assert dialog.ok.isDefault() and not dialog.cancel.isDefault()
+        # The bar shows the selected colour map, its high end at the top.
+        dialog.resize(360, 460)
+        dialog.list.setCurrentRow(rows.index("plasma"))
+        picture = dialog.bar.grab().toImage()
+        top, bottom = picture.pixelColor(30, 3), picture.pixelColor(30, picture.height() - 4)
+        high, low = plotting.colormap_colors("plasma")[-1], plotting.colormap_colors("plasma")[0]
+        assert (top.red(), top.green(), top.blue()) == pytest.approx(tuple(high), abs=6)
+        assert (bottom.red(), bottom.green(), bottom.blue()) == pytest.approx(tuple(low), abs=6)
+        return True
+
+    seen = answer(view, look)
+    view._colormap_actions[None].trigger()                    # "Other..."
+    assert len(seen) == 1 and controller.colormap == "plasma"
+    assert figure.get_axes()[0].images[0].get_cmap().name == "plasma"
+    assert view._colormap_actions[None].isChecked()           # not one of the four: "Other..."
+
+    # The separator stands for the default colour map.
+    def separator(dialog):
+        assert dialog.chosen() == "plasma"                    # opens on the current one
+        dialog.list.setCurrentRow(4)
+        assert dialog.list.currentItem().text() == "---" and dialog.chosen() == "default"
+        return True
+
+    answer(view, separator)
+    assert controller.choose_colormap() and controller.colormap == "default"
+    assert view._colormap_actions["default"].isChecked()
+
+    # One of the first four chosen in the dialog marks its own menu entry.
+    answer(view, lambda dialog: dialog.list.setCurrentRow(1) or True)
+    view._colormap_actions[None].trigger()
+    assert controller.colormap == "grayscale" and view._colormap_actions["grayscale"].isChecked()
+
+    # Cancel (or Esc): nothing changes, and the mark returns to where it was.
+    answer(view, lambda dialog: dialog.list.setCurrentRow(9) and False)
+    view._colormap_actions[None].trigger()
+    assert controller.colormap == "grayscale" and view._colormap_actions["grayscale"].isChecked()
+    assert not view._colormap_actions[None].isChecked()
+
+    # A double click on a name is the same as selecting it and pressing OK.
+    dialog = _ColormapDialog(view._result_window, plotting.colormap_names(), "default",
+                             plotting.colormap_colors)
+    dialog.list.setCurrentRow(2)
+    dialog.list.itemDoubleClicked.emit(dialog.list.item(2))
+    accepted = qt.enum(type(dialog).__mro__[1], "DialogCode", "Accepted")
+    assert dialog.result() in (accepted, getattr(accepted, "value", accepted))
+    assert dialog.chosen() == "viridis"
+    dialog.deleteLater()
+
+
+def test_fit_color(loaded):
+    import plotting
+    from matplotlib.colors import to_hex
+    from gui_controller import FIT_COLOR_TIP
+    from gui_qt import QtGui, QtWidgets
+    controller, view, panel = loaded
+    assert controller.fit_color == plotting.SERIES_FIT
+    view._analyze.click()
+    figure = view._result_canvas.figure
+
+    def colors():
+        found = [to_hex(artists[0].get_color()) for name, ax, artists
+                 in plotting.fit_artists(figure)]
+        band = [artists[1] for name, ax, artists in plotting.fit_artists(figure)
+                if name == "center"][0]
+        return set(found + [to_hex(band.get_facecolor())])
+
+    assert colors() == {plotting.SERIES_FIT}
+
+    def pick(dialog):
+        assert isinstance(dialog, QtWidgets.QColorDialog)
+        assert dialog.windowTitle() == "Fitted Line"
+        assert to_hex(dialog.currentColor().name()) == plotting.SERIES_FIT
+        # The hint about the toolbar's dialog is part of the colour chooser.
+        assert FIT_COLOR_TIP in [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
+        alpha = getattr(QtWidgets.QColorDialog, "ColorDialogOption", QtWidgets.QColorDialog)
+        assert not dialog.testOption(alpha.ShowAlphaChannel)
+        dialog.setCurrentColor(QtGui.QColor("#3366cc"))
+        return True
+
+    seen = answer(view, pick)
+    view._fit_color_action.trigger()                          # "Fitted Line..."
+    assert len(seen) == 1 and controller.fit_color == "#3366cc"
+    assert colors() == {"#3366cc"}                            # circle, Gaussian, centre, band, baseline
+    assert to_hex(figure.get_axes()[1].get_lines()[0].get_color()) == plotting.SERIES_DATA
+
+    # The colour holds for other options and for the next analysis.
+    view._scale_actions["log-log"].trigger()
+    controller.analyze()
+    assert colors() == {"#3366cc"}
+    # Cancelled: unchanged.
+    answer(view, lambda dialog: False)
+    assert not controller.choose_fit_color() and controller.fit_color == "#3366cc"
+    # Any Matplotlib colour can be set by program; transparency is dropped.
+    controller.set_fit_color((0.0, 0.5, 0.0, 0.3))
+    assert controller.fit_color == "#008000" and colors() == {"#008000"}
+    with pytest.raises(ValueError):
+        controller.set_fit_color("no such colour")
+
+
+def test_underlined_letters_and_shortcuts(loaded, qtbot):
+    """Alt+letter for every button and option; Ctrl+O / Ctrl+Enter still work."""
+    from gui_qt import qt
+    controller, view, panel = loaded
+    texts = [view._open.text(), view._full.text(), view._contrast.text(), view._physical.text(),
+             view._analyze.text()]
+    assert texts == ["&Open...", "&Full viewport", "Auto &contrast", "&Physical unit", "&Analyze"]
+    letters = [t[t.index("&") + 1].lower() for t in texts]
+    assert len(set(letters)) == len(letters)
+    # The letter is the button's own shortcut (it was not replaced by Ctrl+...).
+    assert view._analyze.shortcut().toString().lower() == "alt+a"
+    assert view._open.shortcut().toString().lower() == "alt+o"
+    opened = []
+    controller.open_dialog = lambda: opened.append(True)
+    view.window.activateWindow()
+    control = qt.qt_enum("KeyboardModifier", "ControlModifier")
+    qtbot.keyClick(view.window, qt.qt_enum("Key", "Key_Return"), control)
+    qtbot.waitUntil(lambda: controller.result is not None, timeout=5000)
+
+
+def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
+    """While the result window changes its size the last picture is scaled to fit;
+    Matplotlib draws once, when the size has settled."""
+    from gui_qt import _LazyCanvas
+    controller, view, panel = loaded
+    view._analyze.click()
+    canvas, window = view._result_canvas, view._result_window
+    figure = canvas.figure
+    assert isinstance(canvas, _LazyCanvas)
+    canvas.draw()
+    qtbot.wait(_LazyCanvas.SETTLE_MS + 150)                   # the window has just been shown
+    assert canvas._picture is None
+    draws = []
+    canvas.mpl_connect("draw_event", draws.append)
+    before = tuple(figure.bbox.size)
+    ratio = float(getattr(canvas, "device_pixel_ratio", 1) or 1)
+
+    for size in ((1300, 700), (1000, 620), (1250, 680)):
+        window.resize(*size)
+        qtbot.wait(40)
+        assert canvas._picture is not None                    # the old picture stands in
+        assert tuple(figure.bbox.size) == before              # Matplotlib knows nothing yet
+        picture = canvas.grab()                               # painting works, without a draw
+        assert picture.width() > 0
+        # The old picture keeps its proportions: as large as fits, in the middle.
+        shown = canvas._picture_rect()
+        old = canvas._picture
+        assert shown.width() / float(shown.height()) == pytest.approx(
+            old.width() / float(old.height()), rel=0.01)
+        assert shown.width() <= canvas.width() and shown.height() <= canvas.height()
+        assert shown.width() >= canvas.width() - 1 or shown.height() >= canvas.height() - 1
+        assert shown.center().x() == pytest.approx(canvas.width() / 2.0, abs=2)
+        assert shown.center().y() == pytest.approx(canvas.height() / 2.0, abs=2)
+    assert draws == []
+    qtbot.wait(_LazyCanvas.SETTLE_MS + 250)
+    assert canvas._picture is None and len(draws) == 1
+    assert tuple(figure.bbox.size) == pytest.approx(
+        (canvas.width() * ratio, canvas.height() * ratio), abs=1)
+
+    # New contents during a resize are shown at once, at the new size.
+    window.resize(1100, 640)
+    qtbot.wait(40)
+    assert canvas._picture is not None
+    view._scale_actions["log-log"].trigger()
+    canvas.draw()
+    assert canvas._picture is None
+    assert tuple(figure.bbox.size) == pytest.approx(
+        (canvas.width() * ratio, canvas.height() * ratio), abs=1)
+    assert figure.get_axes()[1].get_xscale() == "log"

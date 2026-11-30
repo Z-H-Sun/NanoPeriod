@@ -136,7 +136,7 @@ def test_result_figure(tmp_path):
         # Hovering reports frequency and spacing in physical units.
         text = axes[1].format_coord(result.fit.center / result.length_unit[1], 1.0)
         assert "1/k = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
-        assert axes[0].format_coord(0.0, 0.0).startswith("kx")
+        assert axes[0].format_coord(0.0, 0.0).startswith("k = (0, 0) %s" % unit)
 
 
 def test_real_sample_spacing(sample):

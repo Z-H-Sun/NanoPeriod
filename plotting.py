@@ -54,7 +54,8 @@ from spectrum import MIN_PEAK_BIN
 
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
            "SPECTRUM_COLORS", "COLORMAPS", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
-           "weighting_label", "colormap_exists", "fit_artists", "FIT_PARTS"]
+           "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
+           "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -63,7 +64,10 @@ INK_SECONDARY = "#666666"       # tick labels, axis titles, legend
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 SERIES_DATA = "#257de0"         # categorical slot 1: the measured profile
-SERIES_FIT = "#f47230"          # categorical slot 2: the fitted model
+#: Categorical slot 2: what the fit drew (the circle in the spectrum; the
+#: Gaussian, its baseline, the line at the peak position and its band in the
+#: profile).  This is the default of the ``fit_color`` arguments below.
+SERIES_FIT = "#f47230"
 #: Outline around the circle in the spectrum: colour (white, 40% transparent)
 #: and width in points on either side of the line.
 RING_STROKE = (1.0, 1.0, 1.0, 0.6)
@@ -81,6 +85,8 @@ SPECTRUM_COLORS = ("#ffffff", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370
 #: handed to Matplotlib as it is.
 COLORMAPS = {"default": None, "grayscale": "gray", "viridis": "viridis", "inferno": "inferno"}
 DEFAULT_COLORMAP = "default"
+#: The same, in the order in which they are offered first.
+FEATURED_COLORMAPS = ("default", "grayscale", "viridis", "inferno")
 #: Axis scales offered for the profile: name -> (power axis logarithmic?,
 #: frequency axis logarithmic?).
 SCALES = {"log-log": (True, True), "log-linear": (True, False), "linear-linear": (False, False)}
@@ -140,6 +146,45 @@ def colormap_exists(name):
     return True
 
 
+def colormap_names():
+    """Every colour map that can be chosen for the spectrum, for a list.
+
+    Returns
+    -------
+    list of (str or None)
+        :data:`FEATURED_COLORMAPS`, then ``None`` (a separator), then all
+        other colour maps registered with Matplotlib in alphabetical order,
+        reversed variants (``..._r``) included.
+    """
+    registry = getattr(matplotlib, "colormaps", None)       # Matplotlib 3.5 and later
+    known = list(registry) if registry is not None else list(getattr(cm, "cmap_d", {}))
+    others = sorted((name for name in known if name not in FEATURED_COLORMAPS),
+                    key=lambda name: (name.lower(), name))
+    return list(FEATURED_COLORMAPS) + [None] + others
+
+
+def colormap_colors(name, count=256):
+    """The colours of a colour map from its low end to its high end.
+
+    Parameters
+    ----------
+    name : str
+        A key of :data:`COLORMAPS` or the name of a Matplotlib colour map.
+    count : int
+
+    Returns
+    -------
+    ndarray of uint8, shape (count, 3)
+        Red, green, blue; e.g. for drawing a colour bar in a dialog.
+    """
+    target = _spectrum_cmap(name)
+    if not callable(target):                                # a name, not a colour map
+        registry = getattr(matplotlib, "colormaps", None)
+        target = registry[target] if registry is not None else cm.get_cmap(target)
+    colors = np.asarray(target(np.linspace(0.0, 1.0, int(count))))[:, :3]
+    return np.rint(255.0 * np.clip(colors, 0.0, 1.0)).astype(np.uint8)
+
+
 def _spectrum_cmap(name):
     """The colour map for a name of :data:`COLORMAPS` (or of Matplotlib)."""
     target = COLORMAPS.get(name, name)
@@ -194,7 +239,7 @@ def _log_spacing_ticks(q_min, q_max, count=6):
 # ---------------------------------------------------------------------------
 # Left: the 2-D power spectrum
 # ---------------------------------------------------------------------------
-def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP):
+def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     """Draw the central part of the 2-D power spectrum into *ax*.
 
     *colormap* is a key of :data:`COLORMAPS` or the name of any Matplotlib
@@ -233,7 +278,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP):
     # The circle is a line (not a patch), so that Matplotlib's "Customize"
     # dialog lists it and its colour and style can be changed there.
     turn = np.linspace(0.0, 2.0 * math.pi, 361)
-    circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=SERIES_FIT,
+    circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=fit_color,
                     linewidth=LINE_WIDTH, linestyle="--", zorder=3,
                     label=u"Fitted peak position $k_0$")
     circle.set_path_effects([
@@ -262,8 +307,8 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP):
     def read_out(x, y):
         q = math.hypot(x, y)
         spacing = (u"1/k = %s %s" % (units.format_number(1.0 / q, 4), length)) if q > 0 else u""
-        return u"kx = %.4g, ky = %.4g %s   |k| = %.4g   %s" % (
-            x, y, per_length.replace("$^{-1}$", u"⁻¹"), q, spacing)
+        return u"k = (%.4g, %.4g) %s⁻¹   |k| = %.4g   %s" % (
+            x, y, length, q, spacing)
 
     ax.format_coord = read_out
     return image
@@ -272,7 +317,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP):
 # ---------------------------------------------------------------------------
 # Right: the azimuthal profile with the fit
 # ---------------------------------------------------------------------------
-def draw_profile(ax, result, scale=DEFAULT_SCALE):
+def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
     """Draw the (weighted) azimuthal profile and the fitted Gaussian into *ax*.
 
     Parameters
@@ -314,7 +359,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE):
     # A closed frame on the right, without ticks (the top is the spacing axis).
     ax.spines["right"].set_visible(True)
     ax.spines["right"].set_color(AXIS)
-    band = ax.axvspan(q0 - sigma, q0 + sigma, color=SERIES_FIT, alpha=0.10, linewidth=0,
+    band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                       zorder=1)
     ax.plot(q[MIN_PEAK_BIN - 1:], profile[MIN_PEAK_BIN - 1:], color=SERIES_DATA,
             linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3, label=u"Azimuthal average")
@@ -325,11 +370,11 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE):
         # that part cannot be drawn on a logarithmic axis.
         model = np.where(model > 0, model, np.nan)
         baseline = np.where(baseline > 0, baseline, np.nan)
-    fit_line, = ax.plot(window * pixels_per_unit, model, color=SERIES_FIT,
+    fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
                         linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit on linear baseline")
-    center_line = ax.axvline(q0, color=SERIES_FIT, linewidth=LINE_WIDTH, linestyle=":", zorder=2,
+    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=":", zorder=2,
                              label=u"Peak position $k_0$ ($\\pm\\sigma$ shaded)")
-    base_line, = ax.plot(window * pixels_per_unit, baseline, color=SERIES_FIT, linewidth=1.0,
+    base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color, linewidth=1.0,
                          linestyle="--", zorder=4, label=u"Baseline")
     # The band belongs to the line at the peak position: they go together.
     ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
@@ -378,8 +423,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE):
 
     def read_out(x, y):
         spacing = (u"1/k = %s %s" % (units.format_number(1.0 / x, 4), length)) if x > 0 else u""
-        return u"k = %.4g %s   %s   %s = %.4g" % (
-            x, per_length.replace("$^{-1}$", u"⁻¹"), spacing,
+        return u"k = %.4g %s⁻¹   %s   %s = %.4g" % (
+            x, length, spacing,
             weighting_label(result.weighting, mathtext=False), y)
 
     ax.format_coord = read_out
@@ -400,12 +445,13 @@ def new_figure(figsize=(11.5, 4.9)):
 
 
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
-                  colormap=DEFAULT_COLORMAP):
+                  colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     """Build a new figure showing *result* (see :func:`draw_result`)."""
-    return draw_result(new_figure(figsize), result, title, scale, colormap)
+    return draw_result(new_figure(figsize), result, title, scale, colormap, fit_color)
 
 
-def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAULT_COLORMAP):
+def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAULT_COLORMAP,
+                fit_color=SERIES_FIT):
     """Draw the result into *figure*, replacing whatever it showed before.
 
     A window can thus keep one figure (and its canvas and toolbar) and have
@@ -418,6 +464,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     result : spectrum.SpectrumResult
     title : str, optional
         Heading above both plots (typically the file name).
+    fit_color : colour
+        Colour of everything the fit drew (default: :data:`SERIES_FIT`).
     scale : str
         Axis scales of the profile, a key of :data:`SCALES`.
     colormap : str
@@ -431,12 +479,12 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     """
     figure.clear()
     spectrum_axes, profile_axes = figure.subplots(1, 2, gridspec_kw={"width_ratios": [1.0, 1.25]})
-    image = draw_spectrum(spectrum_axes, result, colormap)
+    image = draw_spectrum(spectrum_axes, result, colormap, fit_color)
     bar = figure.colorbar(image, ax=spectrum_axes, shrink=0.82, pad=0.02)
     bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY)
     bar.ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
     bar.outline.set_edgecolor(AXIS)
-    draw_profile(profile_axes, result, scale)
+    draw_profile(profile_axes, result, scale, fit_color)
     if title:
         figure.suptitle(title, color=INK, fontsize=12, x=0.01, ha="left")
     return figure

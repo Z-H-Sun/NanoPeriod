@@ -93,10 +93,10 @@ class ResultPanel(object):
     # Drawing
     # ------------------------------------------------------------------
     def draw(self, result, title=None, scale=plotting.DEFAULT_SCALE,
-             colormap=plotting.DEFAULT_COLORMAP):
+             colormap=plotting.DEFAULT_COLORMAP, fit_color=plotting.SERIES_FIT):
         """Redraw the figure for *result* (see :func:`plotting.draw_result`);
         parts that were hidden stay hidden."""
-        plotting.draw_result(self.figure, result, title, scale, colormap)
+        plotting.draw_result(self.figure, result, title, scale, colormap, fit_color)
         self._apply()
 
     def set_visible(self, name, visible):
