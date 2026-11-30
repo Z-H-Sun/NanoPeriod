@@ -393,6 +393,105 @@ class _ColormapDialog(QtWidgets.QDialog):
         self.bar.set_colors(self._colors(self.chosen()))
 
 
+class _FontDialog(QtWidgets.QDialog):
+    """Choose a font family: a combo box with all names, into which a name
+    can also be typed (the list then narrows to the names that contain what
+    was typed), and a sample of the selected font below it.  Only the family
+    is chosen, neither size nor style.
+
+    OK is refused, with a message, while the text is not one of the names
+    (upper and lower case do not matter).
+
+    Parameters
+    ----------
+    parent : QWidget
+    families : list of str
+    current : str
+        The name selected to begin with.
+    """
+
+    SAMPLE = u"AaBbCc 0123456789  k\u2080 \u00b1 \u03c3  nm\u207b\u00b9"
+
+    def __init__(self, parent, families, current):
+        super(_FontDialog, self).__init__(parent)
+        self.setWindowTitle(u"Graph Font Family")
+        self._families = list(families)
+        self._by_lower = dict((name.lower(), name) for name in self._families)
+        layout = QtWidgets.QVBoxLayout(self)
+        self.combo = QtWidgets.QComboBox()
+        self.combo.setEditable(True)
+        self.combo.setInsertPolicy(qt.enum(QtWidgets.QComboBox, "InsertPolicy", "NoInsert"))
+        self.combo.addItems(self._families)
+        self.combo.setMaxVisibleItems(20)
+        # Typing shows the names that contain the text, whatever the case.
+        completer = self.combo.completer()
+        if completer is not None:
+            completer.setCaseSensitivity(qt.qt_enum("CaseSensitivity", "CaseInsensitive"))
+            completer.setCompletionMode(qt.enum(QtWidgets.QCompleter, "CompletionMode",
+                                                "PopupCompletion"))
+            if hasattr(completer, "setFilterMode"):             # Qt 5.2 and later
+                completer.setFilterMode(qt.qt_enum("MatchFlag", "MatchContains"))
+        layout.addWidget(self.combo)
+        self.sample = QtWidgets.QLabel(self.SAMPLE)
+        self.sample.setMinimumHeight(48)
+        self.sample.setAlignment(qt.qt_enum("AlignmentFlag", "AlignCenter"))
+        layout.addWidget(self.sample, 1)
+
+        buttons = QtWidgets.QDialogButtonBox()
+        role = QtWidgets.QDialogButtonBox
+        self.ok = buttons.addButton(LABELS["ok"], qt.enum(role, "ButtonRole", "AcceptRole"))
+        self.cancel = buttons.addButton(LABELS["cancel"], qt.enum(role, "ButtonRole",
+                                                                  "RejectRole"))
+        self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.combo.editTextChanged.connect(self._show)
+        self.combo.setCurrentIndex(self._families.index(current) if current in self._families
+                                   else 0)
+        self._show(self.combo.currentText())
+        self.combo.setFocus()
+        self.combo.lineEdit().selectAll()       # typing replaces the name at once
+        # There is nothing to gain from another size: fixed, at one and a half
+        # times the smallest width that holds everything, which leaves room
+        # for the sample in a wide font.
+        smallest = self.minimumSizeHint()
+        self.setFixedSize(int(round(1.5 * smallest.width())), smallest.height())
+
+    def chosen(self):
+        """The family named in the box (as it is spelled in the list), or
+        ``None`` if the text is not the name of a family."""
+        return self._by_lower.get(str(self.combo.currentText()).strip().lower())
+
+    def accept(self):
+        if self.chosen() is None:
+            self.warn(u"\u201c%s\u201d is not one of the fonts in the list."
+                      % str(self.combo.currentText()).strip())
+            self.combo.setFocus()
+            self.combo.lineEdit().selectAll()
+            return
+        super(_FontDialog, self).accept()
+
+    def warn(self, message):
+        """Tell the user why OK was refused.  (Tests replace this method.)"""
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(qt.enum(QtWidgets.QMessageBox, "Icon", "Warning"))
+        box.setWindowTitle(self.windowTitle())
+        box.setText(message)
+        qt.exec_(box)
+
+    def _show(self, text=None):
+        """Set the sample in the font that is named, if it is one."""
+        family = self.chosen()
+        if family is None:
+            return
+        font = QtGui.QFont(self.sample.font())
+        font.setFamily(family)
+        font.setPointSizeF(13.0)
+        self.sample.setFont(font)
+
+
 class QtView(View):
     """Qt implementation of :class:`gui_base.View`."""
 
@@ -649,13 +748,37 @@ class QtView(View):
 
     # -- dialogs -------------------------------------------------------------
     def ask_open_path(self, directory):
-        return qt.open_file_name(self.window, u"Open micrograph", directory or "", IMAGE_FILTERS)
+        return qt.open_file_name(self.window, u"Open Micrograph", directory or "", IMAGE_FILTERS)
 
-    def show_error(self, title, message):
+    def ask_save_path(self, title, suggestion, formats):
+        filters = [u"%s (*.%s)" % (description, extension) for description, extension in formats]
+        path, chosen = qt.save_file_name(self._result_window or self.window, title, suggestion,
+                                         u";;".join(filters))
+        if not path:
+            return u"", -1
+        extensions = [extension.lower() for _, extension in formats]
+        index = filters.index(chosen) if chosen in filters else 0
+        typed = os.path.splitext(path)[1].lower().lstrip(".")
+        if typed not in extensions:
+            path += u"." + extensions[index]    # none (or an unknown one): that of the type
+        elif typed != extensions[index]:
+            index = extensions.index(typed)     # the extension of another type: that type
+        return path, index
+
+    def ask_font(self, families, current):
+        dialog = _FontDialog(self._result_window or self.window, families, current)
+        chosen = dialog.chosen() if self._exec_dialog(dialog) else None
+        dialog.deleteLater()
+        return chosen
+
+    def show_error(self, title, message, on_result=False):
         # Shown window-modal instead of with exec(): the box blocks the window
         # but does not start a nested event loop.  (Note for testing: with
         # Qt 5, showing a QMessageBox crashes the *off-screen* platform.)
-        box = QtWidgets.QMessageBox(self.window)
+        # It belongs to the window the problem arose in.
+        parent = self._result_window if on_result and self._result_window is not None \
+            else self.window
+        box = QtWidgets.QMessageBox(parent)
         box.setIcon(qt.enum(QtWidgets.QMessageBox, "Icon", "Warning"))
         box.setWindowTitle(title)
         box.setText(message)
@@ -753,7 +876,36 @@ class QtView(View):
         self._fit_color_action = theme_menu.addAction(LABELS["fit_color"])
         self._fit_color_action.triggered.connect(
             lambda checked=False: controller.choose_fit_color())
+        # Graph: two options, and saving the plots and their numbers.
+        graph_menu = bar.addMenu(LABELS["menu_graph"])
+        self._graph_actions = {}
+        for name, callback in (("show_grid", controller.set_show_grid),
+                               ("show_legend", controller.set_show_legend),
+                               ("full_range", controller.set_full_range)):
+            action = graph_menu.addAction(LABELS[name])
+            action.setCheckable(True)
+            action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
+            self._graph_actions[name] = action
+        graph_menu.addSeparator()
+        for entry in (("font", controller.choose_font), None,
+                      ("save_spectrum", lambda: controller.save_plot("spectrum")),
+                      ("save_profile", lambda: controller.save_plot("profile")),
+                      ("save_data", controller.save_data)):
+            if entry is None:
+                graph_menu.addSeparator()
+                continue
+            name, callback = entry
+            action = graph_menu.addAction(LABELS[name])
+            action.triggered.connect(lambda checked=False, callback=callback: callback())
+            self._graph_actions[name] = action
         return canvas
+
+    def set_graph_options(self, grid, legend, full_range=False):
+        if self._result_window is None:
+            return
+        self._graph_actions["show_grid"].setChecked(bool(grid))
+        self._graph_actions["show_legend"].setChecked(bool(legend))
+        self._graph_actions["full_range"].setChecked(bool(full_range))
 
     def _choice_menu(self, menu, choices, callback, other=None):
         """Fill a menu with mutually exclusive entries.

@@ -40,10 +40,11 @@ Design notes
 """
 
 import math
+import os
 
 import matplotlib
 import numpy as np
-from matplotlib import cm, patheffects
+from matplotlib import cm, font_manager, patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
@@ -57,12 +58,14 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "SPECTRUM_COLORS", "COLORMAPS", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
            "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
-           "adapt_layout"]
+           "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
+           "font_families", "current_font", "use_font"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
 INK = "#191919"                 # titles
 INK_SECONDARY = "#666666"       # tick labels, axis titles, legend
+INK_HIDDEN = "#b5b5b5"          # legend entry of a line that is hidden
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 SERIES_DATA = "#257de0"         # categorical slot 1: the measured profile
@@ -348,7 +351,8 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
 # ---------------------------------------------------------------------------
 # Right: the azimuthal profile with the fit
 # ---------------------------------------------------------------------------
-def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
+def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=True,
+                 full_range=False):
     """Draw the (weighted) azimuthal profile and the fitted Gaussian into *ax*.
 
     Parameters
@@ -374,9 +378,14 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
     # frequency axis starts at zero, and the power axis then ignores the rise
     # towards zero frequency; a logarithmic one starts at the first ring that
     # is drawn and shows that rise.
-    q_max = min(float(q[-1]), max(2.6 * q0, q0 + 6.0 * sigma))
-    q_min = float(q[MIN_PEAK_BIN - 1]) if log_frequency else 0.0
-    first_visible = MIN_PEAK_BIN - 1 if log_frequency else fit.first
+    # With *full_range* everything is shown instead: all frequencies up to the
+    # Nyquist limit and the whole range of the curve, from the first ring on
+    # (ring 0 is the mean, which was removed).
+    start = 1 if full_range else MIN_PEAK_BIN - 1
+    q_max = float(q[-1]) if full_range else \
+        min(float(q[-1]), max(2.6 * q0, q0 + 6.0 * sigma))
+    q_min = float(q[start]) if log_frequency else 0.0
+    first_visible = start if (log_frequency or full_range) else fit.first
     visible = (q <= q_max) & (np.arange(len(q)) >= first_visible)
     if log_scale:
         # From a little below the weakest visible ring to a little above the
@@ -387,12 +396,14 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
         bottom, top = 0.0, 1.2 * float(profile[visible].max())
 
     _style_axes(ax)
+    if not grid:
+        ax.grid(False)
     # A closed frame on the right, without ticks (the top is the spacing axis).
     ax.spines["right"].set_visible(True)
     ax.spines["right"].set_color(AXIS)
     band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                       zorder=1)
-    ax.plot(q[MIN_PEAK_BIN - 1:], profile[MIN_PEAK_BIN - 1:], color=SERIES_DATA,
+    ax.plot(q[start:], profile[start:], color=SERIES_DATA,
             linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
             label=u"%s profile" % curve)
     window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
@@ -551,11 +562,12 @@ def adapt_layout(figure):
     # The picture of the spectrum is about as wide as the figure is high or
     # as its column allows, less the room for labels, titles and color bar.
     picture = min(height - 1.25, share * width - 1.45)
-    higher = picture < TITLE_AND_LEGEND_INCHES
+    higher = picture < TITLE_AND_LEGEND_INCHES and getattr(figure, "nanoperiod_show_legend", True)
     spectrum_axes.set_title(u"Power spectrum", loc="left", color=INK, fontsize=11,
                             pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
     profile_axes.nanoperiod_place_legend(max((1.0 - share) * width - 1.0, 0.1),
                                          max(height - 1.35, 0.1))
+    style_legends(figure)
 
 
 def new_figure(figsize=(11.5, 4.9)):
@@ -570,13 +582,158 @@ def new_figure(figsize=(11.5, 4.9)):
 
 
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
-                  colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
+                  colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT, grid=True, legend=True,
+                  full_range=False):
     """Build a new figure showing *result* (see :func:`draw_result`)."""
-    return draw_result(new_figure(figsize), result, title, scale, colormap, fit_color)
+    return draw_result(new_figure(figsize), result, title, scale, colormap, fit_color, grid,
+                       legend, full_range)
+
+
+def font_families():
+    """Names of the font families Matplotlib can use, in alphabetical order."""
+    names = set(entry.name for entry in font_manager.fontManager.ttflist)
+    return sorted(names, key=lambda name: (name.lower(), name))
+
+
+def current_font():
+    """Name of the font family in which text is drawn at present."""
+    return font_manager.FontProperties().get_name()
+
+
+#: Settings of Matplotlib that :func:`use_font` changes, with their values
+#: when this module was loaded.
+_FONT_SETTINGS = ("font.family", "mathtext.fontset", "mathtext.rm", "mathtext.it",
+                  "mathtext.bf", "mathtext.fallback")
+_FONT_DEFAULTS = dict((key, matplotlib.rcParams[key]) for key in _FONT_SETTINGS
+                      if key in matplotlib.rcParams)
+
+
+def use_font(family=None):
+    """Draw all text of figures made from now on in the font *family* (a
+    name from :func:`font_families`); ``None`` returns to the default.
+
+    Only the family changes; sizes and weights stay as designed.  Symbols
+    inside formulas (``k_0``, the plus-minus sign, sigma) are taken from the
+    same font where it has them, and from Matplotlib's own otherwise.  This
+    changes settings of Matplotlib as a whole, because formulas look them up
+    when they are drawn, not when the text is created.
+    """
+    matplotlib.rcParams.update(_FONT_DEFAULTS)
+    if family:
+        wanted = {"font.family": [family], "mathtext.fontset": "custom", "mathtext.rm": family,
+                  "mathtext.it": family + ":italic", "mathtext.bf": family + ":bold",
+                  "mathtext.fallback": "cm"}
+        matplotlib.rcParams.update(dict((key, value) for key, value in wanted.items()
+                                        if key in _FONT_DEFAULTS))
+
+
+def style_legends(figure):
+    """Bring the legends of a result figure in line with its state: they are
+    shown or not as a whole (``draw_result(..., legend=...)``), and the entry
+    of a part of the fit that is hidden (see :func:`fit_artists`) is written
+    in a fainter color."""
+    show = getattr(figure, "nanoperiod_show_legend", True)
+    for name, ax, artists in fit_artists(figure):
+        legend = ax.get_legend()
+        if legend is None:
+            continue
+        legend.set_visible(show)
+        for text in legend.get_texts():
+            if text.get_text() == artists[0].get_label():
+                text.set_color(INK_SECONDARY if artists[0].get_visible() else INK_HIDDEN)
+
+
+#: The plots of a result figure that can be saved on their own, by name.
+PLOTS = ("spectrum", "profile")
+#: Resolution of a plot saved as a PNG image, dots per inch.
+PNG_DPI = 300
+#: Margin around a saved plot, inches.
+SAVE_MARGIN = 0.05
+
+
+def save_plot(figure, which, path, dpi=None, outlines=False):
+    """Save one of the two plots of a result figure, as it is shown.
+
+    The plot is cut out of the figure with everything that belongs to it:
+    axes, labels, title, legend and (for the spectrum) the color bar, in the
+    state they are in, i.e. with hidden parts of the fit hidden and with
+    whatever was changed in Matplotlib's "Customize" dialog.  The heading of
+    the figure is not part of either plot.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        A figure drawn by :func:`draw_result` that has a canvas.
+    which : str
+        ``"spectrum"`` or ``"profile"``.
+    path : str
+        The file to write: ``.png`` gives a PNG image with a transparent
+        background, ``.svg`` an SVG drawing.
+    dpi : float, optional
+        Resolution of a PNG image (default: :data:`PNG_DPI`).
+    outlines : bool
+        In an SVG drawing, text normally stays text: it can be edited, and it
+        is set in the fonts of whoever views the file.  With *outlines* the
+        letters are converted to shapes, which look the same everywhere but
+        are no longer text.
+
+    Raises
+    ------
+    ValueError
+        For another file type.
+    """
+    kind = os.path.splitext(path)[1].lower()
+    if which not in PLOTS or kind not in (".png", ".svg"):
+        raise ValueError("Cannot save the %s as %r; use a .png or .svg file." % (which, path))
+    ax = figure.nanoperiod_axes[PLOTS.index(which)]
+    figure.canvas.draw()                        # the positions of this very moment
+    box = ax.get_tightbbox(figure.canvas.get_renderer())
+    box = box.transformed(figure.dpi_scale_trans.inverted()).padded(SAVE_MARGIN)
+    # Everything else is hidden while the file is written: a cut-out would
+    # only crop the picture, and an SVG file would still contain the other
+    # plot outside its frame.  The layout is frozen meanwhile, or the plot
+    # that remains would spread over the figure.
+    others = [other for other in figure.nanoperiod_axes if other is not ax]
+    heading = getattr(figure, "nanoperiod_heading", None)
+    if heading is not None:
+        others.append(heading)
+    shown = [artist.get_visible() for artist in others]
+    resume = _freeze_layout(figure)
+    for artist in others:
+        artist.set_visible(False)
+    try:
+        if kind == ".png":
+            figure.savefig(path, format="png", dpi=dpi or PNG_DPI, transparent=True,
+                           bbox_inches=box)
+        else:
+            with matplotlib.rc_context({"svg.fonttype": "path" if outlines else "none"}):
+                figure.savefig(path, format="svg", dpi=dpi or PNG_DPI, transparent=True, bbox_inches=box)
+    finally:
+        for artist, visible in zip(others, shown):
+            artist.set_visible(visible)
+        resume()
+
+
+def _freeze_layout(figure):
+    """Switch the automatic layout of a figure off, keeping the positions the
+    axes have now; returns a function that switches it on again.  (Matplotlib
+    3.6 introduced layout engines; before, constrained layout was a flag.)"""
+    if hasattr(figure, "get_layout_engine"):
+        engine = figure.get_layout_engine()
+        if engine is None:
+            return lambda: None
+        # "none" leaves a placeholder that remembers how color bars were made,
+        # so that the engine can be put back.
+        figure.set_layout_engine("none")
+        return lambda: figure.set_layout_engine(engine)
+    if figure.get_constrained_layout():
+        figure.set_constrained_layout(False)
+        return lambda: figure.set_constrained_layout(True)
+    return lambda: None
 
 
 def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAULT_COLORMAP,
-                fit_color=SERIES_FIT):
+                fit_color=SERIES_FIT, grid=True, legend=True, full_range=False):
     """Draw the result into *figure*, replacing whatever it showed before.
 
     A window can thus keep one figure (and its canvas and toolbar) and have
@@ -592,6 +749,13 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         the result in the heading above the plots (see :func:`heading`).
     fit_color : colour
         Colour of everything the fit drew (default: :data:`SERIES_FIT`).
+    grid : bool
+        Whether the profile has grid lines.
+    legend : bool
+        Whether the legends of both plots are shown.
+    full_range : bool
+        Show the whole profile (all frequencies, the whole range of the
+        curve) instead of the neighborhood of the peak.
     scale : str
         Axis scales of the profile, a key of :data:`SCALES`.
     colormap : str
@@ -614,7 +778,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY)
     bar.ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
     bar.outline.set_edgecolor(AXIS)
-    draw_profile(profile_axes, result, scale, fit_color)
+    draw_profile(profile_axes, result, scale, fit_color, grid, full_range)
+    figure.nanoperiod_show_legend = bool(legend)
     # The heading: at the left edge of the figure, on the line of the title of
     # the profile.  That title stands above the spacing axis and therefore
     # higher than the title of the spectrum, so the line is free on the left

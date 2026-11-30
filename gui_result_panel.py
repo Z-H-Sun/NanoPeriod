@@ -17,8 +17,10 @@ one of these parts              part, or shows it again if it is hidden
 
 The dotted line at the peak position and the shaded band of one standard
 deviation around it are one part: they disappear and return together.  The
-legends are left as they are, so that the entry of a hidden part stays where
-it can be clicked.  (The legend entry of the measured profile is not a
+legends stay complete, so that the entry of a hidden part stays where it can
+be clicked; it is only written fainter.  (If the legends are switched off
+altogether, a hidden part can only be brought back after they have been
+switched on again.)  (The legend entry of the measured profile is not a
 switch: the data are always shown.)
 
 What is hidden stays hidden when the figure is redrawn (another choice in a
@@ -99,10 +101,12 @@ class ResultPanel(object):
     # Drawing
     # ------------------------------------------------------------------
     def draw(self, result, title=None, scale=plotting.DEFAULT_SCALE,
-             colormap=plotting.DEFAULT_COLORMAP, fit_color=plotting.SERIES_FIT):
+             colormap=plotting.DEFAULT_COLORMAP, fit_color=plotting.SERIES_FIT,
+             grid=True, legend=True, full_range=False):
         """Redraw the figure for *result* (see :func:`plotting.draw_result`);
         parts that were hidden stay hidden."""
-        plotting.draw_result(self.figure, result, title, scale, colormap, fit_color)
+        plotting.draw_result(self.figure, result, title, scale, colormap, fit_color, grid,
+                             legend, full_range)
         self._apply()
 
     def set_visible(self, name, visible):
@@ -121,6 +125,7 @@ class ResultPanel(object):
         for name, _, artists in plotting.fit_artists(self.figure):
             for artist in artists:
                 artist.set_visible(name not in self.hidden)
+        plotting.style_legends(self.figure)     # fainter entries for hidden parts
 
     # ------------------------------------------------------------------
     # What is under the pointer

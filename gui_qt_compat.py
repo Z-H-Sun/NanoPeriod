@@ -169,6 +169,17 @@ class QtBinding(object):
             result = result[0]
         return str(result or "")
 
+    def save_file_name(self, parent, caption, directory, filters):
+        """``QFileDialog.getSaveFileName`` returning ``(path, selected filter)``
+        (``("", "")`` if cancelled).  PyQt4 has a separate function for the
+        variant that also tells the filter."""
+        dialog = self.QtWidgets.QFileDialog
+        ask = getattr(dialog, "getSaveFileNameAndFilter", None) or dialog.getSaveFileName
+        result = ask(parent, caption, directory, filters)
+        if isinstance(result, tuple):
+            return str(result[0] or ""), str(result[1] or "")
+        return str(result or ""), ""
+
     def shift_held(self, qt_event):
         """True if Shift was down when *qt_event* (mouse or key) happened."""
         try:

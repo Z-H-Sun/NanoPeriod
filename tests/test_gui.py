@@ -610,14 +610,17 @@ def test_result_menus(loaded):
     window, figure = view._result_window, view._result_canvas.figure
     # (Axes of the figure: spectrum, profile, colour bar.)
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
-    assert titles == ["Integration", "Scale", "Theme"]
+    assert titles == ["Integration", "Scale", "Theme", "Graph"]
     assert [a.text() for a in window.menuBar().actions()[0].menu().actions()] \
         == [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"]
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     # No line before "Other...", one after it; three full stops, not an ellipsis.
     assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
-        == ["&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...", "", "&Fitted Line..."]
+        == ["&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...", "", "&Fitted line..."]
+    assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
+        == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
+            "Save &2D...", "Save &1D...", "Save &data..."]
     # Every menu has its own letter for Alt, and so has every entry within a menu.
     for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
         texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
@@ -1106,7 +1109,7 @@ def test_fit_color(loaded):
 
     def pick(dialog):
         assert isinstance(dialog, QtWidgets.QColorDialog)
-        assert dialog.windowTitle() == "Fitted Line"
+        assert dialog.windowTitle() == "Fitted Line Color"
         assert to_hex(dialog.currentColor().name()) == plotting.SERIES_FIT
         # The hint about the toolbar's dialog is part of the colour chooser.
         assert FIT_COLOR_TIP in [label.text() for label in dialog.findChildren(QtWidgets.QLabel)]
@@ -1506,3 +1509,351 @@ def test_middle_click_selects_the_whole_view(loaded):
     assert panel.interaction.active
     mouse(panel, "button_release_event", 90, 60)
     assert panel.roi.pixel_bounds() == pytest.approx((30, 30, 90, 60), abs=1)
+
+
+# -- the Graph menu -------------------------------------------------------------------
+def test_graph_options(loaded):
+    import plotting
+    from matplotlib.colors import to_hex
+    from gui_controller import LEGEND_OFF_WARNING
+    controller, view, panel = loaded
+    shown = []
+    view.show_error = lambda title, message, on_result=False: shown.append(
+        (title, message, on_result))
+    view._analyze.click()
+    results, canvas = controller.result_panel, view._result_canvas
+    figure = results.figure
+    grid, legend = view._graph_actions["show_grid"], view._graph_actions["show_legend"]
+    assert grid.isCheckable() and grid.isChecked() and legend.isCheckable() and legend.isChecked()
+    canvas.draw()
+
+    def grid_lines():
+        return [line for line in figure.get_axes()[1].get_xgridlines() if line.get_visible()]
+
+    def legends():
+        return [ax.get_legend() for ax in figure.get_axes()]
+
+    assert grid_lines() and all(l.get_visible() for l in legends())
+
+    # Show grid: the grid of the profile, nothing else.
+    grid.trigger()
+    canvas.draw()
+    assert not controller.show_grid and not grid.isChecked() and not grid_lines()
+    assert all(l.get_visible() for l in legends()) and shown == []
+    grid.trigger()
+    canvas.draw()
+    assert controller.show_grid and grid_lines()
+
+    # A hidden line: its legend entry is written fainter, the others are not.
+    results.set_visible("baseline", False)
+    texts = dict((t.get_text(), to_hex(t.get_color())) for t in legends()[1].get_texts())
+    assert texts["Baseline"] == plotting.INK_HIDDEN
+    assert texts["Gaussian fit"] == plotting.INK_SECONDARY
+    results.set_visible("circle", False)
+    assert to_hex(legends()[0].get_texts()[0].get_color()) == plotting.INK_HIDDEN
+    results.set_visible("circle", True)
+    assert to_hex(legends()[0].get_texts()[0].get_color()) == plotting.INK_SECONDARY
+    # Also after the legend has been made anew (a resize does that).
+    plotting.adapt_layout(figure)
+    texts = dict((t.get_text(), to_hex(t.get_color())) for t in legends()[1].get_texts())
+    assert texts["Baseline"] == plotting.INK_HIDDEN
+
+    # Show legend off: both legends go, with a warning about hidden lines.
+    legend.trigger()
+    canvas.draw()
+    assert not controller.show_legend and not legend.isChecked()
+    assert not any(l.get_visible() for l in legends())
+    # (The message belongs to the result window, where the menu is.)
+    assert shown == [(u"Show Legend", LEGEND_OFF_WARNING, True)]
+    # Without a legend there is no entry to click: the hidden line stays hidden ...
+    assert "baseline" in results.hidden
+    box = legends()[1].get_texts()[2].get_window_extent(canvas.get_renderer())
+    assert results.target_at(0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)) != "baseline"
+    # ... and the choice holds for the next drawing and across a resize.
+    view._scale_actions["log-log"].trigger()
+    plotting.adapt_layout(figure)
+    assert not any(l.get_visible() for l in legends())
+    # On again: no warning, the entries are back, and a click restores the line.
+    legend.trigger()
+    canvas.draw()
+    assert controller.show_legend and all(l.get_visible() for l in legends()) and len(shown) == 1
+    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Baseline"][0]
+    assert to_hex(entry.get_color()) == plotting.INK_HIDDEN
+    box = entry.get_window_extent(canvas.get_renderer())
+    result_mouse(canvas, "button_press_event", 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1), 1)
+    assert "baseline" not in results.hidden
+    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Baseline"][0]
+    assert to_hex(entry.get_color()) == plotting.INK_SECONDARY
+
+
+def test_save_plots(loaded, tmp_path):
+    import plotting
+    from PIL import Image
+    controller, view, panel = loaded
+    assert controller.save_plot("spectrum") is None           # no result yet: nothing happens
+    view._analyze.click()
+    canvas = view._result_canvas
+    canvas.draw()
+    asked = []
+
+    def choose(path, index=0):
+        def ask(title, suggestion, formats):
+            asked.append((title, suggestion, formats))
+            return path, index
+        view.ask_save_path = ask
+
+    sizes = {}
+    for which, action in (("spectrum", "save_spectrum"), ("profile", "save_profile")):
+        # PNG: 300 dpi, transparent background, only that plot.
+        target = str(tmp_path / (which + ".png"))
+        choose(target)
+        view._graph_actions[action].trigger()
+        picture = Image.open(target)
+        assert picture.mode == "RGBA" and picture.getpixel((2, 2))[3] == 0     # transparent
+        dpi = picture.info["dpi"]
+        assert dpi[0] == pytest.approx(300, abs=1) and dpi[1] == pytest.approx(300, abs=1)
+        sizes[which] = picture.size
+        box = controller.result_panel.figure.nanoperiod_axes[plotting.PLOTS.index(which)] \
+            .get_tightbbox(canvas.get_renderer())
+        assert picture.size[0] == pytest.approx(3 * box.width + 2 * 0.05 * 300, rel=0.03)
+        assert picture.size[1] == pytest.approx(3 * box.height + 2 * 0.05 * 300, rel=0.03)
+        assert view._status.text() == u"Saved %s" % target
+        # The second type: the same picture at 96 dpi.
+        small = str(tmp_path / (which + "_96.png"))
+        choose(small, 1)
+        view._graph_actions[action].trigger()
+        low = Image.open(small)
+        assert low.info["dpi"][0] == pytest.approx(96, abs=1)
+        assert low.size[0] == pytest.approx(picture.size[0] * 96 / 300.0, abs=2)
+        # SVG with the text as outlines: no text elements at all.
+        shapes = str(tmp_path / (which + "_outlines.svg"))
+        choose(shapes, 3)
+        view._graph_actions[action].trigger()
+        assert "<text" not in open(shapes, encoding="utf-8").read()
+        # SVG: the texts are text, not outlines.
+        target = str(tmp_path / (which + ".svg"))
+        choose(target, 2)
+        view._graph_actions[action].trigger()
+        drawing = open(target, encoding="utf-8").read()
+        assert "<text" in drawing and "<svg" in drawing
+        title = "Power spectrum" if which == "spectrum" else "Azimuthal profile"
+        other = "Azimuthal profile" if which == "spectrum" else "Power spectrum"
+        assert title in drawing and "texture.tif" not in drawing               # not the heading
+        assert other not in drawing                           # and nothing of the other plot
+    assert sizes["spectrum"] != sizes["profile"]
+    # The dialog proposes a name next to the image and offers both types, PNG first.
+    title, suggestion, formats = asked[0]
+    assert title == "Save Power Spectrum" and suggestion.endswith("texture_spectrum.png")
+    assert os.path.dirname(suggestion) == os.path.dirname(controller.image.path)
+    assert formats == [("PNG image, 300 DPI", "png"), ("PNG image, 96 DPI", "png"),
+                       ("SVG, editable texts", "svg"), ("SVG, text as outlines", "svg")]
+    assert asked[4][0] == "Save Azimuthal Profile" and asked[4][1].endswith("texture_profile.png")
+    # The figure on screen is as before (the heading is back, the resolution too).
+    figure = controller.result_panel.figure
+    assert figure.nanoperiod_heading.get_visible() and figure.dpi == pytest.approx(100, rel=0.5)
+    assert all(ax.get_visible() for ax in figure.get_axes())
+    engine = getattr(figure, "get_layout_engine", None)
+    assert engine is None or type(engine()).__name__ == "ConstrainedLayoutEngine"
+    # Cancelled, or a type that cannot be written: nothing is saved.
+    choose(u"", -1)
+    assert controller.save_plot("profile") is None
+    errors = []
+    view.show_error = lambda title, message, on_result=False: errors.append((message, on_result))
+    assert controller.save_plot("profile", str(tmp_path / "profile.pdf")) is None
+    assert errors[0][1] is True
+    assert len(errors) == 1 and not (tmp_path / "profile.pdf").exists()
+    # What is hidden on screen is hidden in the file.
+    controller.result_panel.set_visible("circle", False)
+    with_circle = open(str(tmp_path / "spectrum.svg"), encoding="utf-8").read()
+    controller.save_plot("spectrum", str(tmp_path / "bare.svg"))
+    assert len(open(str(tmp_path / "bare.svg"), encoding="utf-8").read()) < len(with_circle)
+
+
+def test_save_data(loaded, tmp_path):
+    controller, view, panel = loaded
+    view._analyze.click()
+    result = controller.result
+    asked = []
+    target = str(tmp_path / "numbers.csv")
+    view.ask_save_path = lambda title, suggestion, formats: (
+        asked.append((title, suggestion, formats)), (target, 0))[1]
+    view._graph_actions["save_data"].trigger()
+    assert asked[0][0] == "Save Azimuthal Profile Data" and asked[0][1].endswith("texture_profile.csv")
+    assert [extension for _, extension in asked[0][2]] == ["csv", "tsv"]
+    lines = open(target, encoding="ascii").read().split("\n")
+    head = [line[2:] for line in lines if line.startswith("# ")]
+    # (The image with its full path.)
+    assert head[0].startswith("NanoPeriod")
+    assert "image: %s" % os.path.abspath(controller.image.path) in head
+    assert any(line.startswith("peak position k0 = ") for line in head)
+    assert any("spacing L0 = 1/k0 = %.8g nm" % result.spacing in line for line in head)
+    body = [line for line in lines if line and not line.startswith("#")]
+    assert body[0] == "k (1/nm),spacing (nm),I (a.u.),pixels,fit (a.u.),baseline (a.u.)"
+    rows = [line.split(",") for line in body[1:]]
+    assert len(rows) == len(result.frequency) and all(len(row) == 6 for row in rows)
+    k = np.array([float(row[0]) for row in rows])
+    assert k == pytest.approx(result.frequency / NM_PER_PIXEL)
+    assert np.array([float(row[2]) for row in rows]) == pytest.approx(result.profile, rel=1e-6)
+    assert rows[0][1] == "" and float(rows[5][1]) == pytest.approx(1.0 / k[5])
+    fitted = [i for i, row in enumerate(rows) if row[4]]
+    assert fitted == list(range(result.fit.first, result.fit.last + 1))
+    peak = result.peak.index
+    assert float(rows[peak][4]) == pytest.approx(float(result.fit(result.frequency[peak])), rel=1e-6)
+    assert float(rows[peak][5]) < float(rows[peak][4])
+
+    # Tab-separated, with a weighting and in pixels: one more column, other units.
+    view._weighting_actions[2].trigger()
+    view._result_physical.trigger()
+    tsv = controller.save_data(str(tmp_path / "numbers.tsv"))
+    lines = open(tsv, encoding="ascii").read().split("\n")
+    body = [line for line in lines if line and not line.startswith("#")]
+    assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "k^2*I(k) (a.u.)",
+                                   "pixels", "fit (a.u.)", "baseline (a.u.)"]
+    assert any("fitted to k^2*I(k)" in line for line in lines)
+    assert any("unit of length: px" in line for line in lines)
+    row = body[1 + controller.result.peak.index].split("\t")
+    assert float(row[3]) == pytest.approx(float(row[2]) * (float(row[0])) ** 2, rel=1e-5)
+    view.ask_save_path = lambda title, suggestion, formats: (u"", -1)
+    assert controller.save_data() is None                     # cancelled
+
+
+def test_full_range(loaded):
+    controller, view, panel = loaded
+    view._analyze.click()
+    figure, canvas = view._result_canvas.figure, view._result_canvas
+    option = view._graph_actions["full_range"]
+    assert option.isCheckable() and not option.isChecked() and not controller.full_range
+    result = controller.result
+    k = result.frequency / NM_PER_PIXEL
+    canvas.draw()
+    ax = figure.get_axes()[1]
+    assert ax.get_xlim()[1] < 0.9 * k[-1]                     # the neighborhood of the peak
+
+    option.trigger()
+    canvas.draw()
+    ax = figure.get_axes()[1]
+    assert controller.full_range and option.isChecked()
+    # All frequencies up to the Nyquist limit, and the whole curve from ring 1 on.
+    assert ax.get_xlim() == pytest.approx((0.0, k[-1]))
+    low, high = ax.get_ylim()
+    assert low <= result.profile[1:].min() and high >= result.profile[1:].max()
+    data = ax.get_lines()[0]
+    assert len(data.get_xdata()) == len(k) - 1 and data.get_xdata()[0] == pytest.approx(k[1])
+    # Also with a logarithmic frequency axis, which cannot start at zero.
+    view._scale_actions["log-log"].trigger()
+    ax = figure.get_axes()[1]
+    assert ax.get_xlim() == pytest.approx((k[1], k[-1])) and option.isChecked()
+    option.trigger()
+    assert not controller.full_range and figure.get_axes()[1].get_xlim()[1] < 0.9 * k[-1]
+
+
+def test_font(loaded):
+    import matplotlib
+    import plotting
+    from gui_qt import _FontDialog
+    controller, view, panel = loaded
+    before = dict((key, matplotlib.rcParams[key]) for key in ("font.family", "mathtext.fontset"))
+    families = plotting.font_families()
+    assert "DejaVu Sans" in families and families == sorted(families, key=lambda n: (n.lower(), n))
+    assert plotting.current_font() == "DejaVu Sans"
+    view._analyze.click()
+    figure, canvas = view._result_canvas.figure, view._result_canvas
+    other = [name for name in ("DejaVu Serif", "DejaVu Sans Mono") if name in families][0]
+
+    def fonts():
+        texts = [figure.nanoperiod_heading, figure.get_axes()[1].xaxis.label,
+                 figure.get_axes()[0].get_legend().get_texts()[0]]
+        texts += figure.get_axes()[1].get_xticklabels()[:2]
+        return set(text.get_fontproperties().get_name() for text in texts)
+
+    try:
+        def pick(dialog):
+            assert isinstance(dialog, _FontDialog) and dialog.parent() is view._result_window
+            assert dialog.windowTitle() == "Graph Font Family" and dialog.chosen() == "DejaVu Sans"
+            box = dialog.combo
+            assert box.isEditable() and box.currentText() == "DejaVu Sans"
+            # A fixed size: the smallest that holds everything.
+            assert dialog.minimumSize() == dialog.maximumSize()
+            assert dialog.width() == round(1.5 * dialog.minimumSizeHint().width())
+            assert dialog.height() == dialog.minimumSizeHint().height()
+            assert [box.itemText(i) for i in range(box.count())] == families
+            assert (dialog.ok.text(), dialog.cancel.text()) == ("&OK", "&Cancel")
+            assert dialog.ok.isDefault()
+            # A text that is no font: OK is refused with a message, the dialog stays.
+            refused = []
+            dialog.warn = refused.append
+            box.setEditText(u"No Such Font At All")
+            assert dialog.chosen() is None
+            dialog.accept()
+            assert len(refused) == 1 and "No Such Font At All" in refused[0]
+            assert dialog.result() == 0 and box.count() == len(families)   # nothing was added
+            sample = dialog.sample.font().family()
+            # Typing a name finds it, whatever the case; the sample follows.
+            box.setEditText(other.upper() + "  ")
+            assert dialog.chosen() == other and dialog.sample.font().family() == other
+            assert sample != other
+            # So does picking it from the list.
+            box.setCurrentIndex(families.index("DejaVu Sans"))
+            assert dialog.chosen() == "DejaVu Sans"
+            box.setCurrentIndex(families.index(other))
+            return True
+
+        seen = answer(view, pick)
+        view._graph_actions["font"].trigger()                 # "Font..."
+        canvas.draw()
+        assert len(seen) == 1 and controller.font == other
+        assert fonts() == {other} and plotting.current_font() == other
+        size = figure.nanoperiod_heading.get_fontsize()
+        assert size == 11                                     # only the family changes
+        # It holds for the next drawings; the dialog then opens on it.
+        view._scale_actions["log-log"].trigger()
+        canvas.draw()
+        assert fonts() == {other}
+        answer(view, lambda dialog: dialog.chosen() == other and False)
+        assert not controller.choose_font() and controller.font == other      # cancelled
+        # Back to the default.
+        assert controller.set_font(None)
+        canvas.draw()
+        assert fonts() == {"DejaVu Sans"}
+        with pytest.raises(ValueError):
+            controller.set_font("No Such Font At All")
+    finally:
+        plotting.use_font(None)
+    assert dict((key, matplotlib.rcParams[key]) for key in before) == before
+
+
+def test_messages_belong_to_the_window_they_arise_in(loaded):
+    from gui_qt import qt, QtWidgets
+    if qt.major < 6 and QtWidgets.QApplication.platformName() == "offscreen":
+        pytest.skip("Qt 5 crashes when a QMessageBox is shown on the off-screen platform")
+    controller, view, panel = loaded
+    view._analyze.click()
+    view.show_error(u"Test", u"in the result window", on_result=True)
+    assert view._message.parent() is view._result_window
+    view._message.close()
+    view.show_error(u"Test", u"in the main window")
+    assert view._message.parent() is view.window
+    view._message.close()
+
+
+def test_save_dialog_tells_the_chosen_type(loaded, monkeypatch):
+    from gui_qt import qt
+    controller, view, panel = loaded
+    formats = [("PNG image, 300 DPI", "png"), ("PNG image, 96 DPI", "png"),
+               ("SVG, editable texts", "svg"), ("SVG, text as outlines", "svg")]
+    filters = [u"%s (*.%s)" % pair for pair in formats]
+    answers = []
+    monkeypatch.setattr(qt, "save_file_name",
+                        lambda parent, caption, directory, offered: (
+                            answers.append(offered), reply)[1])
+    reply = ("C:/x/plot.png", filters[1])
+    assert view.ask_save_path("t", "C:/x/plot.png", formats) == ("C:/x/plot.png", 1)
+    assert answers[0] == u";;".join(filters)
+    reply = ("C:/x/plot", filters[3])                         # no extension typed: it is added
+    assert view.ask_save_path("t", "", formats) == ("C:/x/plot.svg", 3)
+    reply = ("C:/x/plot.svg", filters[0])                     # the extension of another type
+    assert view.ask_save_path("t", "", formats) == ("C:/x/plot.svg", 2)
+    reply = ("C:/x/plot.v2", filters[1])                      # a dot in the name is no extension
+    assert view.ask_save_path("t", "", formats) == ("C:/x/plot.v2.png", 1)
+    reply = ("", "")
+    assert view.ask_save_path("t", "", formats) == ("", -1)

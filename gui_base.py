@@ -52,7 +52,15 @@ LABELS = {
     "menu_scale": u"&Scale",
     "menu_theme": u"&Theme",
     "other_colormap": u"&Other...",
-    "fit_color": u"&Fitted Line...",
+    "fit_color": u"&Fitted line...",
+    "menu_graph": u"&Graph",
+    "show_grid": u"Show &grid",
+    "show_legend": u"Show &legend",
+    "full_range": u"Full &range",
+    "font": u"&Font...",
+    "save_spectrum": u"Save &2D...",
+    "save_profile": u"Save &1D...",
+    "save_data": u"Save &data...",
     "ok": u"&OK",
     "cancel": u"&Cancel",
 }
@@ -120,7 +128,15 @@ class View(object):
                                 ``set_result_physical_unit(bool)``
     result menu "Theme"         ``set_colormap(str)``; ``choose_colormap()``
                                 for "Other..."; ``choose_fit_color()`` for
-                                "Fitted Line..."
+                                "Fitted line..."
+    result menu "Graph"         the options "Show grid", "Show legend" and
+                                "Full range": ``set_show_grid(bool)``,
+                                ``set_show_legend(bool)``,
+                                ``set_full_range(bool)``; "Font...":
+                                ``choose_font()``; "Save 2D...",
+                                "Save 1D...", "Save data...":
+                                ``save_plot("spectrum")``,
+                                ``save_plot("profile")``, ``save_data()``
     ==========================  ===========================================
 
     The entries of the three menus are :data:`WEIGHTING_CHOICES`,
@@ -209,8 +225,43 @@ class View(object):
         """Let the user choose an image file; return its path or ``""``."""
         raise NotImplementedError
 
-    def show_error(self, title, message):
-        """Report a problem in a modal box."""
+    def show_error(self, title, message, on_result=False):
+        """Report a problem in a modal box, which belongs to the result
+        window if *on_result* (and that window exists), else to the main
+        window."""
+        raise NotImplementedError
+
+    def ask_font(self, families, current):
+        """Let the user choose a font family in a modal dialog: a combo box
+        with the *families* (*current* selected) into which a name can also
+        be typed to find it quickly, a sample of the selected one, and the
+        buttons OK (default) and Cancel.  A text that is not one of the names
+        is refused with a message.  Only the family is chosen, not size or
+        style.  Returns the name, or ``None`` if cancelled."""
+        raise NotImplementedError
+
+    def ask_save_path(self, title, suggestion, formats):
+        """Let the user choose a file to write.
+
+        Parameters
+        ----------
+        title : str
+            Title of the dialog.
+        suggestion : str
+            Proposed path (folder and file name).
+        formats : list of (str, str)
+            The file types on offer as ``(description, extension)``, e.g.
+            ``("PNG image, 300 DPI", "png")``; the first is the default.
+            Several types may share an extension.
+
+        Returns
+        -------
+        (str, int)
+            The chosen path and the index of the chosen type in *formats*.
+            The path has the extension of that type (it is added if the user
+            typed none; if the user typed the extension of another type,
+            that type counts).  ``("", -1)`` if the dialog was cancelled.
+        """
         raise NotImplementedError
 
     def ask_colormap(self, names, current, colors):
@@ -292,6 +343,13 @@ class View(object):
         state of the option "Physical unit" at the end of the "Scale" menu;
         it is disabled if not *physical_available* (uncalibrated image).
         May be called before the result window exists, in which case nothing
+        happens."""
+        raise NotImplementedError
+
+    def set_graph_options(self, grid, legend, full_range=False):
+        """Mark the options "Show grid", "Show legend" and "Full range" of the "Graph" menu
+        of the result window (without notifying the controller).  May be
+        called before the result window exists, in which case nothing
         happens."""
         raise NotImplementedError
 

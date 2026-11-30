@@ -7,9 +7,9 @@ Usage::
     python NanoPeriod.py [image]                  start the program (optionally with an image)
     python NanoPeriod.py --no-gui image [image..] analyse whole micrographs and print the results
 
-``--integration N``, ``--logscale xy|y|none``, ``--colormap NAME`` and ``--pixel``
-make the choices of the menus of the result window; they apply to ``--no-gui``
-(and its ``--figure``) as well.
+``--integration N``, ``--logscale xy|y|none``, ``--colormap NAME``, ``--pixel``,
+``--no-grid``, ``--no-legend`` and ``--font NAME`` make the choices of the menus
+of the result window; they apply to ``--no-gui`` (and its ``--figure``) as well.
 
 Install: ``python -m pip install -r requirements.txt`` plus one Qt binding
 (PyQt6 recommended).
@@ -97,6 +97,20 @@ def _colormap(name):
     return plotting.DEFAULT_COLORMAP
 
 
+def _font(name):
+    """The font family asked for with ``--font`` as Matplotlib spells it, or
+    ``None`` (the default, with a remark) if it does not know such a font.
+    Upper and lower case do not matter."""
+    if not name:
+        return None
+    import plotting
+    known = dict((family.lower(), family) for family in plotting.font_families())
+    family = known.get(name.strip().lower())
+    if family is None:
+        print(u"Unknown font %r; using the default." % (name,), file=sys.stderr)
+    return family
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="NanoPeriod", description=__doc__.strip().splitlines()[0])
@@ -123,6 +137,15 @@ def build_parser():
     parser.add_argument("--pixel", action="store_true",
                         help="give the result in pixels even if the pixel size is known "
                              "(switches off Physical unit in the menu Scale)")
+    parser.add_argument("--no-grid", action="store_true",
+                        help="no grid lines in the profile (switches off Show grid in the "
+                             "menu Graph)")
+    parser.add_argument("--no-legend", action="store_true",
+                        help="no legends in the plots (switches off Show legend in the menu "
+                             "Graph)")
+    parser.add_argument("--font", metavar="NAME",
+                        help="font family of all text in the plots, e.g. 'Arial'; an unknown "
+                             "name falls back to the default (Font... in the menu Graph)")
     parser.add_argument("--analyze", action="store_true",
                         help="run the analysis as soon as the image is loaded")
     parser.add_argument("--snapshot", metavar="FILE",
@@ -163,9 +186,12 @@ def run_batch(arguments):
         if arguments.figure:
             import plotting
             from matplotlib.backends.backend_agg import FigureCanvasAgg
+            plotting.use_font(_font(arguments.font))
             figure = plotting.result_figure(result, title=image.name,
                                             scale=LOGSCALES[arguments.logscale],
-                                            colormap=_colormap(arguments.colormap))
+                                            colormap=_colormap(arguments.colormap),
+                                            grid=not arguments.no_grid,
+                                            legend=not arguments.no_legend)
             FigureCanvasAgg(figure)
             figure.savefig(arguments.figure, dpi=150)
             print(u"    figure: %s" % arguments.figure)
@@ -188,6 +214,11 @@ def run_gui(arguments):
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
     controller.set_colormap(_colormap(arguments.colormap))
     controller.set_result_physical_unit(not arguments.pixel)
+    controller.set_show_grid(not arguments.no_grid)
+    # (Set directly: switching the legends off by the menu comes with a
+    # warning, which has no place at the start of the program.)
+    controller.show_legend = not arguments.no_legend
+    controller.set_font(_font(arguments.font))
     controller.view.show()
 
     def take_snapshot():

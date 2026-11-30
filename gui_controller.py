@@ -80,6 +80,19 @@ HINTS = {
 }
 HINT = HINTS["image"]
 NO_IMAGE_HINT = u"Open a micrograph to begin."
+#: The file types offered for saving a plot: description, extension, and the
+#: options of ``plotting.save_plot`` they stand for.
+PLOT_FORMATS = (
+    (u"PNG image, 300 DPI", "png", {"dpi": 300}),
+    (u"PNG image, 96 DPI", "png", {"dpi": 96}),
+    (u"SVG, editable texts", "svg", {"outlines": False}),
+    (u"SVG, text as outlines", "svg", {"outlines": True}),
+)
+#: Shown when the legends of the result plots are switched off.
+LEGEND_OFF_WARNING = (u"The legend entries are also the switches for the fitted lines: a line "
+                      u"that is hidden (by a click on it) can only be shown again by a click "
+                      u"on its legend entry.\n\nTo bring hidden lines back, show the legend "
+                      u"again first.")
 #: Shown in the dialog that asks for the colour of the fit.
 FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and baseline, etc.\n"
                  u"To change other styles or other objects with more flexibility, you "
@@ -170,6 +183,10 @@ class Controller(object):
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
+        self.show_grid = True               # grid lines in the profile
+        self.show_legend = True             # legends of both plots
+        self.full_range = False             # the whole profile instead of the peak's neighborhood
+        self.font = None                    # font family of the result figure (None: default)
         self.result_physical_unit = True    # present results in nm (if calibrated) or in pixels
         self.physical_unit = False          # show sizes in nm (True) or in pixels
         self._message = u""                 # latest result or failure, for the status line
@@ -209,7 +226,7 @@ class Controller(object):
             layout = databar.analyze_layout(image.codes)
             scale = calibration.calibrate(image, layout, self.user_nm_per_pixel)
         except (ImageLoadError, ValueError, OSError, MemoryError) as error:
-            self.view.show_error(u"Open image", u"%s" % error)
+            self.view.show_error(u"Open Image", u"%s" % error)
             return False
         self.image, self.layout, self.calibration = image, layout, scale
         self.micrograph = image.gray[layout.content.slices]
@@ -468,7 +485,9 @@ class Controller(object):
         # may change while the result stays on display.
         region = self._absolute(rect)
         full = region.normalized() == roi.RotatedRect.full(self.micrograph.shape)
-        self._result_context = (self.image.name, region.width, region.height, full)
+        self._result_context = (self.image.name, region.width, region.height, full,
+                                os.path.abspath(self.image.path) if self.image.path
+                                else self.image.name)
         self._show_result()
         return result
 
@@ -520,6 +539,125 @@ class Controller(object):
         self.result_physical_unit = bool(enabled)
         self._show_result()
 
+    # -- the "Graph" menu ----------------------------------------------------
+    def set_show_grid(self, enabled):
+        """Show or hide the grid lines of the profile."""
+        self.show_grid = bool(enabled)
+        self._show_result()
+
+    def set_show_legend(self, enabled):
+        """Show or hide the legends of both plots.
+
+        The legend entries are also the switches that bring a hidden part of
+        the fit back, so switching the legends off comes with a warning.
+        """
+        self.show_legend = bool(enabled)
+        self._show_result()
+        if not self.show_legend:
+            self.view.show_error(u"Show Legend", LEGEND_OFF_WARNING, on_result=True)
+
+    def set_full_range(self, enabled):
+        """Show the whole azimuthal profile (all frequencies up to the Nyquist
+        limit, the whole range of the curve) or, as usual, the neighborhood
+        of the peak."""
+        self.full_range = bool(enabled)
+        self._show_result()
+
+    def set_font(self, family):
+        """Draw all text of the result figure in the font *family* (a name
+        from ``plotting.font_families()``); ``None`` is the default font.
+        Sizes and styles are not changed."""
+        if family is not None and family not in plotting.font_families():
+            raise ValueError("Unknown font: %r" % (family,))
+        previous, self.font = self.font, family
+        plotting.use_font(family)
+        try:
+            self._show_result()
+            if self.result_panel is not None and self.result_panel.canvas is not None:
+                self.result_panel.canvas.draw()     # a font that cannot be used shows up here
+        except Exception as error:                  # (Matplotlib raises various things)
+            self.font = previous
+            plotting.use_font(previous)
+            self._show_result()
+            self.view.show_error(u"Graph Font Family", u"The font %s cannot be used: %s" % (family, error),
+                                 on_result=True)
+            return False
+        return True
+
+    def choose_font(self):
+        """Let the user pick the font of the result figure ("Font..." in the
+        menu "Graph").  Returns True if a font was chosen."""
+        family = self.view.ask_font(plotting.font_families(), plotting.current_font())
+        if not family:
+            return False
+        return self.set_font(family)
+
+    def _shown_result(self):
+        """The result as it is presented: in pixels if "Physical unit" is off."""
+        if self.result is not None and not self.result_physical_unit:
+            return self.result.with_pixel_size(None)
+        return self.result
+
+    def _save_suggestion(self, suffix, extension):
+        """A path next to the image: ``<image name>_<suffix>.<extension>``."""
+        folder = os.path.dirname(self.image.path) if self.image and self.image.path else u""
+        stem = os.path.splitext(self._result_context[0])[0]
+        return os.path.join(folder, u"%s_%s.%s" % (stem, suffix, extension))
+
+    def save_plot(self, which, path=None, dpi=None, outlines=False):
+        """Save one plot of the result on display, as it is shown: the
+        ``"spectrum"`` (menu "Save 2D...") or the ``"profile"`` ("Save
+        1D...").  Without *path* the user is asked for the file and for one
+        of :data:`PLOT_FORMATS`; with it, a ``.png`` image is written with
+        *dpi* (default 300) and a ``.svg`` drawing with its text as text or,
+        with *outlines*, as shapes.  Returns the path written, or ``None``."""
+        if self.result is None or self.result_panel is None:
+            return None
+        if path is None:
+            path, index = self.view.ask_save_path(
+                u"Save Power Spectrum" if which == "spectrum" else u"Save Azimuthal Profile",
+                self._save_suggestion(which, PLOT_FORMATS[0][1]),
+                [(description, extension) for description, extension, _ in PLOT_FORMATS])
+            if not path:
+                return None
+            options = PLOT_FORMATS[index][2]
+            dpi, outlines = options.get("dpi"), options.get("outlines", False)
+        self.view.set_cursor("wait")
+        try:
+            plotting.save_plot(self.result_panel.figure, which, path, dpi, outlines)
+        except (ValueError, OSError) as error:
+            self.view.show_error(u"Save Plot", u"%s" % error, on_result=True)
+            return None
+        finally:
+            self.panel.restore_cursor()
+            if self.result_panel.canvas is not None:
+                self.result_panel.canvas.draw_idle()        # saving changed the resolution
+        self._set_status(u"Saved %s" % path)
+        return path
+
+    def save_data(self, path=None):
+        """Save the azimuthal profile of the result on display, with the fit,
+        as a table (menu "Save data..."): comma-separated ``.csv`` or
+        tab-separated ``.tsv``, in the unit the result is shown in (see
+        ``spectrum.write_table``).  Returns the path written, or ``None``."""
+        if self.result is None:
+            return None
+        if path is None:
+            path = self.view.ask_save_path(
+                u"Save Azimuthal Profile Data", self._save_suggestion("profile", "csv"),
+                [(u"Comma-separated values", "csv"), (u"Tab-separated values", "tsv")])[0]
+        if not path:
+            return None
+        delimiter = u"\t" if os.path.splitext(path)[1].lower() in (".tsv", ".tab") else u","
+        try:
+            spectrum.write_table(self._shown_result(), path, delimiter,
+                                 title=self._result_context[4])    # the full path of the image
+        except (ValueError, OSError) as error:
+            self.view.show_error(u"Save Azimuthal Profile Data", u"%s" % error, on_result=True)
+            return None
+        self._set_status(u"Saved %s" % path)
+        return path
+
     def choose_colormap(self):
         """Let the user pick any colour map of Matplotlib ("Other..." in the
         menu "Theme").
@@ -552,7 +690,7 @@ class Controller(object):
     def choose_fit_color(self):
         """Let the user pick the colour of the fit ("Fitted Line..." in the
         menu "Theme").  Returns True if a colour was chosen."""
-        color = self.view.ask_color(u"Fitted Line", self.fit_color, FIT_COLOR_TIP)
+        color = self.view.ask_color(u"Fitted Line Color", self.fit_color, FIT_COLOR_TIP)
         if not color:
             return False
         self.set_fit_color(color)
@@ -562,6 +700,7 @@ class Controller(object):
         calibrated = self.result is None or self.result.is_calibrated
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
                                      self.result_physical_unit and calibrated, calibrated)
+        self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range)
 
     def _show_result(self):
         """(Re)draw the result on display with the current options, and mark
@@ -577,7 +716,8 @@ class Controller(object):
                 self.result_panel = ResultPanel(plotting.new_figure())
                 self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
             self.result_panel.draw(result, name, self.profile_scale, self.colormap,
-                                   self.fit_color)
+                                   self.fit_color, self.show_grid, self.show_legend,
+                                   self.full_range)
             self.view.show_result(u"%s – NanoPeriod Results" % name,
                                   self._result_text(result))
             self._set_status(u"Result: %s" % result.summary())
@@ -750,7 +890,7 @@ class Controller(object):
         label, per_pixel = result.length_unit
         frequency = u"%s⁻¹" % label
         fit = result.fit
-        width, height, full = self._result_context[1:]
+        width, height, full = self._result_context[1:4]
         if result.is_calibrated:
             (across, down), unit = units.format_compact([width * result.nm_per_pixel,
                                                          height * result.nm_per_pixel])

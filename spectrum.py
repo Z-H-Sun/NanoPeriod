@@ -78,6 +78,7 @@ All frequencies inside this module are in cycles per pixel;
 :class:`SpectrumResult` converts to physical units.
 """
 
+import io
 import math
 
 import numpy as np
@@ -87,7 +88,8 @@ import units
 from compat import fft
 
 __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
-           "power_spectrum", "radial_profile", "find_peaks", "fit_peak", "analyze"]
+           "power_spectrum", "radial_profile", "find_peaks", "fit_peak", "analyze",
+           "write_table"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
@@ -725,3 +727,87 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     view_step = (1.0 / power.shape[0], 1.0 / power.shape[1])
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
                           primary, fit, view, view_step, notes, weighting)
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+def write_table(result, path, delimiter=",", title=None, remarks=()):
+    """Write the azimuthal profile of a result, with its fit, as a text table.
+
+    The file starts with lines beginning with ``#`` that say what the
+    numbers are and what the fit gave (most programs can be told to skip
+    such lines, e.g. ``comment="#"`` in pandas).  Then come one line of
+    column names and one line per ring of the spectrum:
+
+    ==============  ==========================================================
+    ``k``           spatial frequency, in 1/unit (the unit of the result)
+    ``spacing``     ``1/k`` in that unit (empty for the zero frequency)
+    ``I``           azimuthally averaged power, arbitrary units
+    ``k^n*I``       the weighted curve that was fitted (only if ``n > 0``)
+    ``pixels``      number of Fourier pixels averaged in the ring
+    ``fit``         the fitted Gaussian on its baseline, inside the fit
+                    window (empty outside)
+    ``baseline``    the baseline alone, inside the fit window
+    ==============  ==========================================================
+
+    Parameters
+    ----------
+    result : SpectrumResult
+        Lengths are written in its unit (``result.with_pixel_size(None)``
+        gives a table in pixels).
+    path : str
+    delimiter : str
+        ``","`` for a CSV file, a tab for a TSV file.
+    title : str, optional
+        What the result belongs to (the path of the image).
+    remarks : sequence of str
+        Further lines for the head of the file, e.g. the analyzed region.
+
+    The table itself is plain ASCII (``um`` for micrometers), so it opens
+    correctly whatever encoding a program assumes.  The file is UTF-8, which
+    only matters for a *title* or *remarks* with other characters.
+    """
+    unit, per_pixel = result.length_unit
+    unit = unit.replace(u"\u00b5", u"u").replace(u"\u03bc", u"u")
+    fit = result.fit
+    weighting = result.weighting
+    curve = ("I(k)", "k*I(k)", "k^2*I(k)", "k^3*I(k)")[weighting]
+    number = lambda value: "%.8g" % value
+
+    head = [u"NanoPeriod: azimuthally averaged power spectrum"]
+    if title:
+        head.append(u"image: %s" % title)
+    head.extend(remarks)
+    head.append(u"region analyzed: %d x %d px" % (result.shape[1], result.shape[0]))
+    head.append(u"pixel size: %s nm/px" % number(result.nm_per_pixel)
+                if result.nm_per_pixel else u"pixel size: unknown (lengths in pixels)")
+    head.append(u"unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
+    head.append(u"Gaussian on a linear baseline fitted to %s between k = %s and %s" % (
+        curve, number(result.frequency[fit.first] / per_pixel),
+        number(result.frequency[fit.last] / per_pixel)))
+    head.append(u"peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
+        number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
+    head.append(u"spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, fit uncertainty of L0 = %s %s"
+                % (number(result.spacing), unit, number(result.spacing_sd), unit,
+                   number(result.spacing_error_px * per_pixel), unit))
+    head.extend(u"note: %s" % note for note in result.notes)
+
+    columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)"]
+    if weighting:
+        columns.append(u"%s (a.u.)" % curve)
+    columns.extend([u"pixels", u"fit (a.u.)", u"baseline (a.u.)"])
+    weighted = result.weighted_profile
+    lines = [u"# " + line for line in head] + [delimiter.join(columns)]
+    for index, frequency in enumerate(result.frequency):
+        k = frequency / per_pixel
+        row = [number(k), number(1.0 / k) if k > 0 else u"", number(result.profile[index])]
+        if weighting:
+            row.append(number(weighted[index]))
+        row.append(u"%d" % result.counts[index])
+        inside = fit.first <= index <= fit.last
+        row.append(number(float(fit(frequency))) if inside else u"")
+        row.append(number(float(fit.baseline(frequency))) if inside else u"")
+        lines.append(delimiter.join(row))
+    with io.open(path, "w", encoding="utf-8", newline="") as stream:
+        stream.write(u"\n".join(lines) + u"\n")

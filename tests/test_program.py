@@ -96,6 +96,23 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert NanoPeriod.main(["--no-gui", frame, "--pixel", "--figure", figure]) == 0
     out = capsys.readouterr().out
     assert "frame.tif: spacing 12." in out and " px" in out.splitlines()[0]
+    # --no-grid, --no-legend, --font: as in the menu Graph.
+    import matplotlib
+    import plotting
+    try:
+        assert NanoPeriod.main(["--no-gui", frame, "--no-grid", "--no-legend", "--font",
+                                "dejavu serif", "--figure", figure]) == 0
+        captured = capsys.readouterr()
+        assert not captured.err and os.path.getsize(figure) > 10000
+        assert plotting.current_font() == "DejaVu Serif"      # found whatever the case
+        assert NanoPeriod._font("No Such Font") is None
+        assert "using the default" in capsys.readouterr().err
+        assert NanoPeriod._font(None) is None and NanoPeriod._font("DEJAVU SANS") == "DejaVu Sans"
+    finally:
+        plotting.use_font(None)
+    assert matplotlib.rcParams["mathtext.fontset"] != "custom"
+    options = NanoPeriod.build_parser().parse_args([frame])
+    assert (options.no_grid, options.no_legend, options.font) == (False, False, None)
     # An unknown colour map is not an error: the default is used, with a remark.
     assert NanoPeriod.main(["--no-gui", frame, "--colormap", "no such map", "--figure", figure]) == 0
     assert "using the default" in capsys.readouterr().err

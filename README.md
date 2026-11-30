@@ -95,13 +95,19 @@ have an underlined letter that works together with Alt.)
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
 | **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colors of the left plot and its color bar; display only. "Other..." opens a list of all color maps of Matplotlib with a color bar of the selected one (the `---` line stands for Default) |
-| | Fitted Line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
+| | Fitted line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
+| **Graph** | **Show grid**, **Show legend** (options, on by default) | grid lines of the right plot; the legends of both plots. Without the legends a hidden line cannot be brought back (see below), which a message says when they are switched off |
+| | Full range (an option, off by default) | show the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
+| | Font... | choose the font family of all text in both plots (sizes and styles stay as they are) |
+| | Save 2D..., Save 1D... | save the left or the right plot alone, as it is shown: a PNG image with a transparent background at 300 or 96 DPI, or an SVG drawing with editable text or with the text converted to outlines |
+| | Save data... | save the azimuthal profile with the fit as a table, comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k), the weighted curve if one was fitted, the number of pixels per ring, fit and baseline inside the fit window; lines starting with `#` at the top describe the result (the image with its full path, the region, the fit) |
 
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at
 the peak position (together with its shaded band of one standard deviation)
 in the profile. Near one of them the cursor becomes a hand, and a click (left
-or right) hides it; a click on its legend entry hides it or shows it again. These are
+or right) hides it; a click on its legend entry (written fainter while the part
+is hidden) hides it or shows it again. These are
 ordinary Matplotlib lines, so their color, style and width can also be
 changed in the toolbar's "Customize" dialog (until the figure is next
 redrawn). The circle has a half-transparent white outline, which keeps it
@@ -110,7 +116,9 @@ visible on any color map.
 The same choices can be made on the command line with `--integration N`
 (0 to 3), `--logscale xy|y|none` (which axes of the profile are logarithmic)
 and `--colormap NAME`, also together with `--no-gui` and `--figure`; `--pixel`
-gives the result in pixels (switches "Physical unit" off). `NAME` is
+gives the result in pixels (switches "Physical unit" off); `--no-grid` and
+`--no-legend` switch the grid lines and the legends off, and `--font NAME` sets
+the font family of the plots (an unknown name falls back to the default). `NAME` is
 `default`, `grayscale` or any color map of Matplotlib (`viridis`, `plasma`,
 ...); an unknown name falls back to `default`.
 
