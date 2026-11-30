@@ -9,7 +9,7 @@ Open an image, optionally drag a region, click **Analyze**. The program
 1. reads the **pixel size** from the Zeiss metadata, or else from the scale
    bar in the annotation panel, or else takes it from you (`--pixel-size`);
 2. finds and **removes the annotation panel** and shows the micrograph in
-   grey levels, optionally with automatic brightness and contrast;
+   gray levels, optionally with automatic brightness and contrast;
 3. lets you select a **region of interest**, which may be rotated;
 4. Fourier-transforms the region, averages the power spectrum azimuthally,
    fits a **Gaussian to the primary peak** and reports the spacing and its
@@ -41,7 +41,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | drag a corner | resize (the opposite corner stays put) |
 | ... holding Shift | constrain it to a square |
 | drag a side | move that side (the opposite side stays put) |
-| Shift + drag a side | rotate about the centre |
+| Shift + drag a side | rotate about the center |
 | drag with the right button | draw a measuring line (replaces the old one); its length and angle appear below the image |
 | ... holding Shift | keep the line horizontal or vertical |
 | drag an end of the line (either button) | move that end |
@@ -52,7 +52,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Full viewport** | select everything that is displayed again |
 | **Auto contrast** | automatic brightness/contrast (display only) |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyse the region; the result window opens |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -92,24 +92,24 @@ have an underlined letter that works together with Alt.)
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
-| **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colours of the left plot and its colour bar; display only. "Other..." opens a list of all colour maps of Matplotlib with a colour bar of the selected one (the `---` line stands for Default) |
-| | Fitted Line... | the colour of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
+| **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colors of the left plot and its color bar; display only. "Other..." opens a list of all color maps of Matplotlib with a color bar of the selected one (the `---` line stands for Default) |
+| | Fitted Line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
 
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at
 the peak position (together with its shaded band of one standard deviation)
 in the profile. Near one of them the cursor becomes a hand, and a click (left
 or right) hides it; a click on its legend entry hides it or shows it again. These are
-ordinary Matplotlib lines, so their colour, style and width can also be
+ordinary Matplotlib lines, so their color, style and width can also be
 changed in the toolbar's "Customize" dialog (until the figure is next
 redrawn). The circle has a half-transparent white outline, which keeps it
-visible on any colour map.
+visible on any color map.
 
 The same choices can be made on the command line with `--integration N`
 (0 to 3), `--logscale xy|y|none` (which axes of the profile are logarithmic)
 and `--colormap NAME`, also together with `--no-gui` and `--figure`; `--pixel`
 gives the result in pixels (switches "Physical unit" off). `NAME` is
-`default`, `grayscale` or any colour map of Matplotlib (`viridis`, `plasma`,
+`default`, `grayscale` or any color map of Matplotlib (`viridis`, `plasma`,
 ...); an unknown name falls back to `default`.
 
 ## How it works
@@ -118,10 +118,10 @@ Each step is documented in detail at the top of its module.
 
 | Step | Module | In short |
 |---|---|---|
-| Loading | `sem_image.py` | Palette indices are translated through the palette: SmartSEM replaces some entries of the grey ramp by annotation colours, so an index is not a grey level. |
+| Loading | `sem_image.py` | Palette indices are translated through the palette: SmartSEM replaces some entries of the gray ramp by annotation colors, so an index is not a gray level. |
 | Pixel size from metadata | `metadata.py` | TIFF tag 34118. `Image Pixel Size` describes the saved picture. `Pixel Size` and the numeric preamble refer to a 1024-pixel-wide frame and are rescaled by 1024 / image width; the preamble then supplies seven significant digits. |
-| Annotation panel | `databar.py` | Rendered graphics consist of long runs of *exactly* equal pixels, detector noise does not. Panels are rectangles of such "flat" pixels with sharp straight edges, wherever they are and whatever their colour; the largest rectangle avoiding them is the micrograph. |
-| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), measured between the tick centres; the label is the nearest text cluster. |
+| Annotation panel | `databar.py` | Rendered graphics consist of long runs of *exactly* equal pixels, detector noise does not. Panels are rectangles of such "flat" pixels with sharp straight edges, wherever they are and whatever their color; the largest rectangle avoiding them is the micrograph. |
+| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), measured between the tick centers; the label is the nearest text cluster. |
 | Label reading | `glyphs.py` | A small built-in reader for `<number> <unit>`: a softmax classifier decides, prototype matching verifies, a grammar and a mild round-number prior combine the glyphs. Doubtful readings are flagged, not trusted. |
 | Calibration | `calibration.py` | user value > metadata > scale bar > none (pixels); metadata and scale bar are cross-checked. |
 | Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
@@ -190,6 +190,6 @@ which writes `shot.png` and `shot_result.png` and exits.
 * The panel detector needs lossless files; JPEG compression destroys the
   exact uniformity it relies on.
 * Scale bars drawn as a ruler of dots, or split by their label, are not
-  recognised.
+  recognized.
 * One pixel size is used for both axes; a tilted stage without tilt
   correction is only pointed out, not corrected.

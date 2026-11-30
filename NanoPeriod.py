@@ -93,7 +93,7 @@ def _colormap(name):
     import plotting
     if plotting.colormap_exists(name):
         return name
-    print(u"Unknown colour map %r; using the default." % (name,), file=sys.stderr)
+    print(u"Unknown color map %r; using the default." % (name,), file=sys.stderr)
     return plotting.DEFAULT_COLORMAP
 
 
@@ -107,7 +107,7 @@ def build_parser():
     parser.add_argument("--pixel-size", type=_pixel_size, metavar="LENGTH",
                         help="pixel size, e.g. '1.86 nm'; overrides metadata and scale bar")
     parser.add_argument("--no-gui", action="store_true",
-                        help="analyse the whole micrograph of each image and print the result")
+                        help="analyze the whole micrograph of each image and print the result")
     parser.add_argument("--figure", metavar="FILE",
                         help="with --no-gui and one image: save the result figure")
     parser.add_argument("--integration", type=int, choices=(0, 1, 2, 3), default=0, metavar="N",
@@ -117,8 +117,8 @@ def build_parser():
                         help="logarithmic axes of the profile: xy (frequency and power), "
                              "y (power only, the default) or none (menu Scale)")
     parser.add_argument("--colormap", default="default", metavar="NAME",
-                        help="colours of the 2-D spectrum: default, grayscale, or the name of "
-                             "any Matplotlib colour map (viridis, inferno, ...); an unknown "
+                        help="colors of the 2-D spectrum: default, grayscale, or the name of "
+                             "any Matplotlib color map (viridis, inferno, ...); an unknown "
                              "name falls back to default (menu Theme)")
     parser.add_argument("--pixel", action="store_true",
                         help="give the result in pixels even if the pixel size is known "

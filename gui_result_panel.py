@@ -86,8 +86,14 @@ class ResultPanel(object):
         self.canvas = canvas
         for name, handler in (("motion_notify_event", self._on_motion),
                               ("button_press_event", self._on_press),
-                              ("figure_leave_event", self._on_leave)):
+                              ("figure_leave_event", self._on_leave),
+                              ("resize_event", self._on_resize)):
             canvas.mpl_connect(name, handler)
+
+    def _on_resize(self, event):
+        """The figure has a new size: adapt the widths of the two plots, the
+        place of the spectrum's title and the legend of the profile."""
+        plotting.adapt_layout(self.figure)
 
     # ------------------------------------------------------------------
     # Drawing

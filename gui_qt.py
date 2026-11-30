@@ -44,6 +44,8 @@ __all__ = ["QtBackend", "QtView"]
 qt = gui_qt_compat.load()
 QtCore, QtGui, QtWidgets, Qt = qt.QtCore, qt.QtGui, qt.QtWidgets, qt.Qt
 
+#: Smallest size of the result figure in the result window, in pixels.
+RESULT_MINIMUM = (620, 340)
 IMAGE_FILTERS = u"Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp);;All files (*)"
 
 _CURSOR_SHAPES = {
@@ -266,6 +268,8 @@ class _LazyCanvas(qt.FigureCanvas):
         """Where the last picture is painted: as large as fits into the
         widget without changing its proportions, in the middle."""
         width, height = self._picture.width(), self._picture.height()
+        if width <= 0 or height <= 0:
+            return QtCore.QRect(0, 0, 0, 0)
         scale = min(self.width() / float(width), self.height() / float(height))
         shown_width, shown_height = int(round(width * scale)), int(round(height * scale))
         return QtCore.QRect((self.width() - shown_width) // 2, (self.height() - shown_height) // 2,
@@ -411,7 +415,7 @@ class QtView(View):
         self._open = self._button(controls, LABELS["open"], controller.open_dialog, "Ctrl+O",
                                   u"Open a micrograph (Ctrl+O); files can also be dropped here")
         self._full = self._button(controls, LABELS["full"], controller.reset_roi, None,
-                                  u"Select everything that is displayed as the region to analyse")
+                                  u"Select everything that is displayed as the region to analyze")
         self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
         self._contrast.setToolTip(u"Show the image with automatic brightness and contrast "
                                   u"(display only; the analysis always uses the original data)")
@@ -423,7 +427,7 @@ class QtView(View):
         controls.addWidget(self._physical)
         controls.addStretch(1)
         self._analyze = self._button(controls, LABELS["analyze"], controller.analyze, "Ctrl+Return",
-                                     u"Fourier-analyse the selected region (Ctrl+Enter)")
+                                     u"Fourier-analyze the selected region (Ctrl+Enter)")
         self._analyze.setDefault(True)
         font = self._analyze.font()
         font.setBold(True)
@@ -644,6 +648,9 @@ class QtView(View):
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(8, 8, 8, 8)
         canvas = _LazyCanvas(figure)            # not redrawn while the window is resized
+        # Smaller than this the plots cannot be read (and a figure without
+        # any area cannot be laid out at all).
+        canvas.setMinimumSize(*RESULT_MINIMUM)
         policy = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
         canvas.setSizePolicy(policy, policy)
         layout.addWidget(canvas, 1)
@@ -656,6 +663,7 @@ class QtView(View):
         self._result_headline.setFont(font)
         layout.addWidget(self._result_headline)
         self._result_details = self._label(selectable=True)
+        self._result_details.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
         layout.addWidget(self._result_details)
         self._result_window.setCentralWidget(content)
         self._result_canvas = canvas
@@ -735,7 +743,17 @@ class QtView(View):
     def show_result(self, title, text):
         headline, _, details = text.partition("\n")
         self._result_headline.setText(headline)
-        self._result_details.setText(details)
+        # Rich text: a tab separates the parts of a line and becomes a wide
+        # gap; the word before the colon that begins a part is bold.  (The
+        # texts never contain "<", ">" or "&".)
+        lines = []
+        for line in details.split("\n"):
+            parts = []
+            for part in line.split(u"\t"):
+                name, colon, rest = part.partition(u":")
+                parts.append(u"<b>%s:</b>%s" % (name, rest) if colon and name.isalpha() else part)
+            lines.append((u"&nbsp;" * 4).join(parts))
+        self._result_details.setText(u"<br>".join(lines))
         self._result_window.setWindowTitle(title)
         # The figure was redrawn from scratch: forget the zoom history of the
         # previous result.

@@ -47,6 +47,7 @@ from matplotlib import cm, patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.transforms import Bbox
 
 import units
 from compat import constrained_figure
@@ -55,7 +56,8 @@ from spectrum import MIN_PEAK_BIN
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
            "SPECTRUM_COLORS", "COLORMAPS", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
            "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
-           "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT"]
+           "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
+           "adapt_layout"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -91,6 +93,33 @@ FEATURED_COLORMAPS = ("default", "grayscale", "viridis", "inferno")
 #: frequency axis logarithmic?).
 SCALES = {"log-log": (True, True), "log-linear": (True, False), "linear-linear": (False, False)}
 DEFAULT_SCALE = "log-linear"
+
+#: Share of the figure width given to the spectrum (with its color bar): as
+#: much as the height of the figure plus SPECTRUM_EXTRA_INCHES for labels and
+#: color bar, within these limits (see :func:`fit_columns`).
+MAX_SPECTRUM_SHARE = 1.0 / 2.25
+MIN_SPECTRUM_SHARE = 0.25
+SPECTRUM_EXTRA_INCHES = 0.5
+
+#: Distance of a title from its axes (Matplotlib's default), and the height of
+#: one line of a legend above the axes, in points.
+TITLE_PAD = 6.0
+LEGEND_LINE = 15.0
+#: Width in inches that "Power spectrum" and the legend of the circle need
+#: side by side; in a narrower plot the title moves one line up.
+TITLE_AND_LEGEND_INCHES = 2.75
+#: The legend of the profile: its rough size in inches (width, height) and its
+#: spacing, normally and in a plot too small for that (less than LEGEND_ROOM
+#: times the legend in either direction).
+LEGEND_SIZE = (1.45, 0.95)
+NORMAL_LEGEND = dict(handlelength=2.2)
+COMPACT_LEGEND_SIZE = (1.2, 0.75)
+COMPACT_LEGEND = dict(handlelength=1.4, handletextpad=0.5, labelspacing=0.25, borderpad=0.2,
+                      borderaxespad=0.2)
+LEGEND_ROOM = 2.2
+#: The color bar of the spectrum in fractions of the spectrum's axes: left,
+#: bottom, width, height.
+COLORBAR_BOX = (1.03, 0.0, 0.05, 1.0)
 
 LINE_WIDTH = 1.5                # points, about 2 px on screen
 _NICE = (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
@@ -287,7 +316,9 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     ax.set_autoscale_on(False)                  # the view is that of the image
     ax.add_line(circle)
     ax.nanoperiod_fit_artists = [("circle", [circle])]
-    # What the circle is, above the plot on the right (the title is on the left).
+    # What the circle is: directly above the plot, on the right.  The title
+    # is on the same line on the left, or one line higher in a narrow figure
+    # (see adapt_layout).
     legend = ax.legend([circle], [circle.get_label()], loc="lower right",
                        bbox_to_anchor=(1.0, 1.0), borderaxespad=0.0, borderpad=0.2,
                        frameon=False, fontsize=9, handlelength=2.2)
@@ -362,7 +393,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
     band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                       zorder=1)
     ax.plot(q[MIN_PEAK_BIN - 1:], profile[MIN_PEAK_BIN - 1:], color=SERIES_DATA,
-            linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3, label=u"Azimuthal average")
+            linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
+            label=u"%s profile" % curve)
     window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
     model, baseline = fit(window), fit.baseline(window)
     if log_scale:
@@ -371,11 +403,11 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
         model = np.where(model > 0, model, np.nan)
         baseline = np.where(baseline > 0, baseline, np.nan)
     fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
-                        linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit on linear baseline")
-    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=":", zorder=2,
-                             label=u"Peak position $k_0$ ($\\pm\\sigma$ shaded)")
+                        linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit")
+    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=(0, (1, 1.4)), zorder=2,
+                             label=u"Peak $k_0$ ($\\pm\\sigma$)")
     base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color, linewidth=1.0,
-                         linestyle="--", zorder=4, label=u"Baseline")
+                         linestyle=(0, (5, 3)), zorder=4, label=u"Baseline")
     # The band belongs to the line at the peak position: they go together.
     ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
                                  ("baseline", [base_line])]
@@ -397,13 +429,56 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
     ax.set_ylim(bottom, top)
     ax.set_xlabel(u"Spatial frequency $k$ (%s)" % per_length)
     ax.set_ylabel(u"Azimuthally averaged power %s (a.u.)" % curve)
-    ax.set_title(u"Azimuthal profile:  %s" % result.summary(), loc="left", color=INK,
-                 fontsize=11)
-    # The numbers are in the title; the dotted line and the shaded band mark
-    # k0 and k0 +- sigma, and the top axis reads them off as spacings.
-    legend = ax.legend(loc="upper right", frameon=False, fontsize=9, handlelength=2.2)
-    for text in legend.get_texts():
-        text.set_color(INK_SECONDARY)
+    # (draw_result puts the heading of the figure at the height of this title.)
+    ax.nanoperiod_title = ax.set_title(u"Azimuthal profile", loc="left", color=INK, fontsize=11)
+    # The numbers are in the heading of the figure; the dotted line and the
+    # shaded band mark k0 and k0 +- sigma, and the top axis reads them off as
+    # spacings.
+    # Short entries, so that the legend covers little of the curve: the
+    # profile, the Gaussian, its baseline, the peak position.
+    data_line = ax.get_lines()[0]
+    entries = (data_line, fit_line, base_line, center_line)
+
+    def place_legend(axes_width, axes_height):
+        """(Re)make the legend for a plot of about this size in inches: in
+        the corner where it covers the least of the curves, never anywhere
+        else, and with less padding if the plot is small."""
+        compact = (axes_width < LEGEND_ROOM * LEGEND_SIZE[0]
+                   or axes_height < LEGEND_ROOM * LEGEND_SIZE[1])
+        size = COMPACT_LEGEND_SIZE if compact else LEGEND_SIZE
+        across, up = min(size[0] / axes_width, 1.0), min(size[1] / axes_height, 1.0)
+        # The curves in fractions of the axes (which needs no renderer).
+        to_axes = ax.transScale + ax.transLimits
+        with np.errstate(invalid="ignore", divide="ignore"):
+            points = np.vstack([to_axes.transform(line.get_xydata())
+                                for line in (data_line, fit_line)])
+            peak = to_axes.transform([(q0, top)])[0, 0]
+        points = points[np.isfinite(points).all(axis=1)]
+        best, least = "upper right", None
+        for corner in ("upper right", "upper left", "lower right", "lower left"):
+            x0 = 1.0 - across if "right" in corner else 0.0
+            y0 = 1.0 - up if "upper" in corner else 0.0
+            covered = int(((points[:, 0] >= x0) & (points[:, 0] <= x0 + across) &
+                           (points[:, 1] >= y0) & (points[:, 1] <= y0 + up)).sum())
+            if x0 <= peak <= x0 + across:
+                covered += 5                    # the line at the peak position runs through
+            if least is None or covered < least:
+                best, least = corner, covered
+        # A legend entry looks like its line; hidden lines keep their entries.
+        hidden = [line for line in entries if not line.get_visible()]
+        for line in hidden:
+            line.set_visible(True)
+        legend = ax.legend(entries, [line.get_label() for line in entries], loc=best,
+                           frameon=False, fontsize=9,
+                           **(COMPACT_LEGEND if compact else NORMAL_LEGEND))
+        for line in hidden:
+            line.set_visible(False)
+        for text in legend.get_texts():
+            text.set_color(INK_SECONDARY)
+        return legend
+
+    ax.nanoperiod_place_legend = place_legend
+    place_legend(5.0, 3.5)                      # until adapt_layout knows the size
 
     # The same axis expressed as spacing d = 1/k.
     if hasattr(ax, "secondary_xaxis"):
@@ -433,6 +508,56 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT):
 # ---------------------------------------------------------------------------
 # The figure
 # ---------------------------------------------------------------------------
+def heading(result, name=None):
+    """The result as it is written above the plots, e.g.
+    ``"sample.tif: $L_0 = (30.07 \\pm 6.17)$ nm"`` (Matplotlib mathtext).
+
+    ``L_0`` is the characteristic spacing with four significant digits; the
+    number after the plus-minus sign is its standard deviation, with the same
+    number of decimals.
+    """
+    decimals = max(0, 3 - int(math.floor(math.log10(abs(result.spacing)))))
+    text = u"$L_0 = (%.*f \\pm %.*f)$ %s" % (decimals, result.spacing, decimals,
+                                             result.spacing_sd, result.length_unit[0])
+    return u"%s: %s" % (name, text) if name else text
+
+
+def adapt_layout(figure):
+    """Adapt a result figure to its size.  Call this again whenever the
+    figure has changed its size.
+
+    * The width is shared between the two plots.  The spectrum is square, so
+      the column it needs is about as wide as the figure is high (plus room
+      for its labels and color bar).  In a wide figure a fixed share would
+      leave that column mostly empty, with the spectrum in its middle;
+      instead the spectrum gets what it needs, at most its usual share, and
+      the profile takes the rest.
+    * The title of the spectrum stands on the line of its legend if both fit
+      side by side, and one line higher if they would run into each other.
+    * The legend of the profile goes to the corner where it covers the least
+      of the curves, and is set more tightly in a small plot.
+
+    The sizes of texts and plots are estimates (no renderer is needed), which
+    is good enough for these decisions.
+    """
+    grid = getattr(figure, "nanoperiod_grid", None)
+    width, height = figure.get_size_inches()
+    if grid is None or width <= 0 or height <= 0:
+        return
+    share = min(max((height + SPECTRUM_EXTRA_INCHES) / width, MIN_SPECTRUM_SHARE),
+                MAX_SPECTRUM_SHARE)
+    grid.set_width_ratios([share, 1.0 - share])
+    spectrum_axes, profile_axes = figure.nanoperiod_axes
+    # The picture of the spectrum is about as wide as the figure is high or
+    # as its column allows, less the room for labels, titles and color bar.
+    picture = min(height - 1.25, share * width - 1.45)
+    higher = picture < TITLE_AND_LEGEND_INCHES
+    spectrum_axes.set_title(u"Power spectrum", loc="left", color=INK, fontsize=11,
+                            pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
+    profile_axes.nanoperiod_place_legend(max((1.0 - share) * width - 1.0, 0.1),
+                                         max(height - 1.35, 0.1))
+
+
 def new_figure(figsize=(11.5, 4.9)):
     """An empty figure of the right size and layout for :func:`draw_result`.
 
@@ -463,7 +588,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         Preferably from :func:`new_figure`.
     result : spectrum.SpectrumResult
     title : str, optional
-        Heading above both plots (typically the file name).
+        What the result belongs to (typically the file name); it precedes
+        the result in the heading above the plots (see :func:`heading`).
     fit_color : colour
         Colour of everything the fit drew (default: :data:`SERIES_FIT`).
     scale : str
@@ -478,13 +604,38 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         The same *figure*.
     """
     figure.clear()
-    spectrum_axes, profile_axes = figure.subplots(1, 2, gridspec_kw={"width_ratios": [1.0, 1.25]})
+    spectrum_axes, profile_axes = figure.subplots(1, 2)
+    figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
+    figure.nanoperiod_axes = (spectrum_axes, profile_axes)
     image = draw_spectrum(spectrum_axes, result, colormap, fit_color)
-    bar = figure.colorbar(image, ax=spectrum_axes, shrink=0.82, pad=0.02)
+    # The color bar is attached to the spectrum itself (not to its cell of the
+    # layout), so it is exactly as high as the picture at any size of the figure.
+    bar = figure.colorbar(image, cax=spectrum_axes.inset_axes(COLORBAR_BOX))
     bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY)
     bar.ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
     bar.outline.set_edgecolor(AXIS)
     draw_profile(profile_axes, result, scale, fit_color)
-    if title:
-        figure.suptitle(title, color=INK, fontsize=12, x=0.01, ha="left")
+    # The heading: at the left edge of the figure, on the line of the title of
+    # the profile.  That title stands above the spacing axis and therefore
+    # higher than the title of the spectrum, so the line is free on the left
+    # and no row of its own is needed.  (The vertical position is taken from
+    # the title itself when the figure is drawn: the two texts share their
+    # baseline.  The heading takes no part in the layout, or it would push
+    # the profile aside.)
+    line = profile_axes.nanoperiod_title
+
+    def baseline(renderer):
+        """A box whose lower edge is the baseline of the profile's title."""
+        box = line.get_window_extent(renderer)
+        descent = renderer.get_text_width_height_descent(
+            line.get_text(), line.get_fontproperties(), False)[2]
+        return Bbox.from_bounds(box.x0, box.y0 + descent, box.width, 1.0)
+
+    text = profile_axes.annotate(heading(result, title), xy=(0.01, 0.0),
+                                 xycoords=("figure fraction", baseline),
+                                 ha="left", va="baseline", color=INK, fontsize=11,
+                                 annotation_clip=False)
+    text.set_in_layout(False)
+    figure.nanoperiod_heading = text
+    adapt_layout(figure)
     return figure

@@ -165,7 +165,7 @@ def calibrate(image, layout, user_nm_per_pixel=None):
         detail = u"a scale bar of %s px was found, but its label could not be read" \
             % units.format_number(bar.length_px, 5)
     elif layout.has_panel:
-        detail = u"no metadata, and no scale bar recognised in the annotation panel"
+        detail = u"no metadata, and no scale bar recognized in the annotation panel"
     else:
         detail = u"no metadata and no annotation panel"
     return Calibration(None, SOURCE_NONE, detail, notes, bar)

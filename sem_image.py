@@ -154,7 +154,7 @@ class SEMImage(object):
             return cls._from_rgb(np.ascontiguousarray(array[..., :3]).astype(np.uint8),
                                  path=path, mode="RGB", texts=texts)
         if array.ndim != 2:
-            raise ImageLoadError("Expected a 2-D grey-scale or an RGB image, got shape %r."
+            raise ImageLoadError("Expected a 2-D gray-scale or an RGB image, got shape %r."
                                  % (array.shape,))
         return cls._from_gray(array, path=path, mode=str(array.dtype), texts=texts)
 

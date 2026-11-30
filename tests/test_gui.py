@@ -315,16 +315,34 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
     assert view._status.text() == u"Result: " + result.summary()
     figure = view._result_canvas.figure
-    assert len(figure.get_axes()) == 3        # spectrum, colour bar, profile
+    # Spectrum and profile; the color bar belongs to the spectrum and is as high as it.
+    assert len(figure.get_axes()) == 2 and len(figure.get_axes()[0].child_axes) == 1
+    view._result_canvas.draw()
+    bar, picture = figure.get_axes()[0].child_axes[0], figure.get_axes()[0]
+    assert bar.get_window_extent().height == pytest.approx(picture.get_window_extent().height)
+    assert bar.get_window_extent().y0 == pytest.approx(picture.get_window_extent().y0)
     assert view._result_headline.text() == "S" + result.summary()[1:]      # capitalised
-    assert "peak position k" in view._result_details.text()
+    # Below: the region in the unit of the result, then what the fit gave; notes follow.
+    details = view._result_details.text()
+    assert details.startswith(u"<b>Region:</b> (840, 600) nm (full image)" + u"&nbsp;" * 4
+                              + u"<b>Result:</b> Gaussian fitted to I(k): "
+                              + u"k\u2080 (\u00b1\u03c3) = (")
+    first = details.split(u"<br>")[0]
+    # The formulas, not the numbers: those are in the headline right above.
+    assert u"nm\u207b\u00b9; L\u2080 = 1/k\u2080, SD = \u03c3/k\u2080\u00b2; " in first
+    assert u"fit uncertainty \u03b4L\u2080 = \u00b1" in first and "pixel size" not in details
+    assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[1:])
 
     # A second analysis (of a rotated region) redraws the same window and figure.
     panel.set_roi(RotatedRect(210, 150, 240, 180, 30.0))
     second = controller.analyze()
     assert view._result_window is window and view._result_canvas.figure is figure
-    assert len(figure.get_axes()) == 3
-    assert "rotated 30.0" in view._result_details.text()
+    assert len(figure.get_axes()) == 2
+    assert view._result_details.text().startswith(u"<b>Region:</b> (480, 360) nm" + u"&nbsp;")
+    view._result_physical.trigger()                           # pixels: the region follows
+    assert view._result_details.text().startswith(u"<b>Region:</b> (240, 180) px")
+    assert u"px\u207b\u00b9; L\u2080 = 1/k\u2080" in view._result_details.text()
+    view._result_physical.trigger()
     assert second.shape == (180, 240)
     assert second.spacing == pytest.approx(result.spacing, rel=0.03)
 
@@ -622,7 +640,7 @@ def test_result_menus(loaded):
     assert controller.weighting == weighted.weighting == 2 and checked(view._weighting_actions) == [2]
     assert weighted.profile is plain.profile and weighted.fit.center != plain.fit.center
     assert weighted.spacing == pytest.approx(plain.spacing, rel=0.05)
-    assert view._result_canvas.figure is figure and len(figure.get_axes()) == 3
+    assert view._result_canvas.figure is figure and len(figure.get_axes()) == 2
     assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
     assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
     assert view._result_headline.text() == "S" + weighted.summary()[1:]
@@ -698,7 +716,7 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch):
 
     assert tuple(sorted(parts())) == tuple(sorted(plotting.FIT_PARTS))
     assert len(parts()["center"][1]) == 2                     # the line and its band
-    assert parts()["center"][1][0].get_linestyle() == ":"
+    assert parts()["center"][1][0].get_linestyle() != "-"     # dotted (a custom dash pattern)
 
     def on_line(name):
         """A display point on the line of a part, away from the other parts."""
@@ -792,7 +810,11 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
     figure.canvas.draw()                                      # the stroke can be rendered
     labels = [line.get_label() for line in figure.get_axes()[1].get_lines()
               if not line.get_label().startswith("_")]
-    assert len(labels) == 4 and labels[2].startswith("Peak position")
+    assert labels == [u"$I(k)$ profile", u"Gaussian fit", u"Peak $k_0$ ($\\pm\\sigma$)",
+                      u"Baseline"]
+    # The legend lists them with the baseline before the peak position.
+    assert [t.get_text() for t in figure.get_axes()[1].get_legend().get_texts()] \
+        == [labels[0], labels[1], labels[3], labels[2]]
 
 
 def test_data_legend_entry_is_not_a_switch(loaded):
@@ -944,7 +966,8 @@ def test_hand_cursor_survives_the_redraw_after_a_click(loaded):
     canvas.draw()
     hand = qt.qt_enum("CursorShape", "PointingHandCursor")
     legend = results.figure.get_axes()[1].get_legend()
-    box = legend.get_texts()[3].get_window_extent()           # "Baseline"
+    assert legend.get_texts()[2].get_text() == "Baseline"
+    box = legend.get_texts()[2].get_window_extent()
     x, y = 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
     result_mouse(canvas, "motion_notify_event", x, y)
     assert canvas.cursor().shape() == hand
@@ -1180,3 +1203,20 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
     assert tuple(figure.bbox.size) == pytest.approx(
         (canvas.width() * ratio, canvas.height() * ratio), abs=1)
     assert figure.get_axes()[1].get_xscale() == "log"
+
+
+def test_result_window_has_a_minimum_size(loaded, qtbot):
+    import gui_qt
+    import plotting
+    controller, view, panel = loaded
+    view._analyze.click()
+    window, canvas = view._result_window, view._result_canvas
+    canvas.draw()
+    window.resize(50, 40)                                     # far too small
+    qtbot.wait(gui_qt._LazyCanvas.SETTLE_MS + 250)
+    assert canvas.width() >= gui_qt.RESULT_MINIMUM[0] and canvas.height() >= gui_qt.RESULT_MINIMUM[1]
+    canvas.draw()                                             # and it can still be drawn
+    # A figure without any area is left alone instead of dividing by its width.
+    figure = plotting.result_figure(controller.result)
+    figure.set_size_inches(0.0, 0.0)
+    plotting.adapt_layout(figure)

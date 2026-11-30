@@ -239,7 +239,7 @@ class RotatedRect(object):
     __hash__ = None
 
     def __repr__(self):
-        return "RotatedRect(centre=(%.2f, %.2f), %.2f x %.2f, angle=%.2f)" % (
+        return "RotatedRect(center=(%.2f, %.2f), %.2f x %.2f, angle=%.2f)" % (
             self.cx, self.cy, self.width, self.height, self.angle)
 
 

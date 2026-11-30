@@ -268,7 +268,11 @@ class View(object):
 
     def show_result(self, title, text):
         """Show (or bring to the front) the result window after its figure
-        has been redrawn.  The first line of *text* is the headline."""
+        has been redrawn.  The first line of *text* is the headline.  In the
+        other lines a tab separates two parts of a line (shown as a wide
+        gap), and a word followed by a colon at the beginning of a part
+        ("Region:", "Result:", "Note:") is shown bold.  The window has a
+        minimum size, below which the plots could not be read."""
         raise NotImplementedError
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,

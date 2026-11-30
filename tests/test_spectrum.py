@@ -132,7 +132,24 @@ def test_result_figure(tmp_path):
         axes = figure.get_axes()
         assert "(%s$^{-1}$)" % unit in axes[0].get_xlabel()
         assert "(%s$^{-1}$)" % unit in axes[1].get_xlabel()
-        assert result.summary() in axes[1].get_title(loc="left")
+        # The numbers are in the heading, after the name; the plots have plain titles.
+        assert axes[1].get_title(loc="left") == "Azimuthal profile"
+        assert axes[0].get_title(loc="left") == "Power spectrum"
+        text = figure.nanoperiod_heading.get_text()
+        spacing, sd = result.summary().split()[1], result.summary().split()[4]
+        assert text == u"test image: $L_0 = (%s \\pm %s)$ %s" % (spacing, sd, unit)
+        assert plotting.heading(result) == text[len("test image: "):]
+        assert figure._suptitle is None and figure.nanoperiod_heading.get_fontsize() == 11
+        # On the line of the profile's title, at the left edge of the figure.
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        box = figure.nanoperiod_heading.get_window_extent(renderer)
+        line = axes[1].nanoperiod_title.get_window_extent(renderer)
+        assert figure.nanoperiod_heading.get_va() == "baseline"   # the two share a baseline
+        assert box.y0 == pytest.approx(line.y0, abs=4) and box.x0 < 0.03 * figure.bbox.width
+        assert box.x1 < line.x0                                  # they do not run into each other
+        above = axes[0].title.get_window_extent(renderer)
+        assert box.y0 > above.y1                                 # clear of "Power spectrum"
         # Hovering reports frequency and spacing in physical units.
         text = axes[1].format_coord(result.fit.center / result.length_unit[1], 1.0)
         assert "1/k = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
@@ -238,3 +255,70 @@ def test_spectrum_colormaps():
     # The picture of the spectrum does not depend on the weighting of the fit.
     figure = plotting.result_figure(result.reweighted(3))
     assert tuple(figure.get_axes()[0].images[0].get_clim()) in limits
+
+
+def test_layout_adapts_to_the_size_of_the_figure():
+    image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.5)
+    figure = plotting.result_figure(result, title="test image")
+    FigureCanvasAgg(figure)
+    spectrum_axes, profile_axes = figure.get_axes()
+
+    def state(size):
+        figure.set_size_inches(*size)
+        plotting.adapt_layout(figure)
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        title = spectrum_axes._left_title.get_window_extent(renderer)   # "Power spectrum"
+        key = spectrum_axes.get_legend().get_window_extent(renderer)
+        legend = profile_axes.get_legend()
+        return title, key, legend, [round(r, 3) for r in figure.nanoperiod_grid.get_width_ratios()]
+
+    # Roomy: title and legend of the spectrum share a line, without touching.
+    title, key, legend, ratios = state((11.5, 4.9))
+    assert abs(title.y0 - key.y0) < 6 and title.x1 < key.x0
+    assert ratios == [0.444, 0.556] and legend.handlelength == 2.2
+    # Narrow and high: side by side they would collide, so the title goes one line up.
+    title, key, legend, ratios = state((6.2, 6.0))
+    assert title.y0 > key.y1 - 2
+    # A small plot gets a tighter legend.
+    assert legend.handlelength == 1.4 and legend.borderaxespad == 0.2
+    # Wide: the extra width goes to the profile.
+    title, key, legend, ratios = state((19.0, 5.2))
+    assert ratios[0] < 0.32 and abs(title.y0 - key.y0) < 6
+
+    # The legend of the profile is always in a corner: the one with the least under it.
+    corners = set()
+    for scale in plotting.SCALES:
+        for n in spectrum.WEIGHTINGS:
+            figure = plotting.result_figure(result.reweighted(n), scale=scale)
+            FigureCanvasAgg(figure)
+            figure.canvas.draw()
+            ax = figure.get_axes()[1]
+            legend = ax.get_legend()
+            box = legend.get_window_extent(figure.canvas.get_renderer())
+            frame = ax.get_window_extent()
+            at_side = min(abs(box.x0 - frame.x0), abs(box.x1 - frame.x1)) < 12
+            at_end = min(abs(box.y0 - frame.y0), abs(box.y1 - frame.y1)) < 12
+            assert at_side and at_end
+            corners.add(legend._loc)
+            # The entries stay complete and in their order.
+            assert [t.get_text() for t in legend.get_texts()][1:] == [
+                u"Gaussian fit", u"Baseline", u"Peak $k_0$ ($\\pm\\sigma$)"]
+            # No point of the curves lies under it more than under any other corner
+            # would (checked loosely: the curve does not pass through its middle).
+            line = ax.get_lines()[0]
+            points = line.get_transform().transform(line.get_xydata())
+            middle = (0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1))
+            near = np.hypot(points[:, 0] - middle[0], points[:, 1] - middle[1])
+            assert np.nanmin(near) > 8
+    assert len(corners) >= 2                                 # it does move with the curve
+
+    # A hidden line keeps its legend entry when the legend is made anew.
+    lines = dict((name, artists) for name, ax, artists in plotting.fit_artists(figure))
+    lines["baseline"][0].set_visible(False)
+    plotting.adapt_layout(figure)
+    legend = figure.get_axes()[1].get_legend()
+    handles = getattr(legend, "legend_handles", None) or legend.legendHandles
+    assert all(handle.get_visible() for handle in handles) and len(handles) == 4
+    assert not lines["baseline"][0].get_visible()

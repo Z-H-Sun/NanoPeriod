@@ -47,6 +47,7 @@ menu "Theme", where the colour maps are).  A fourth, independent option at the e
 like the checkbox of the main window does for the sizes there.
 """
 
+import math
 import os
 
 from matplotlib.colors import to_hex
@@ -94,7 +95,6 @@ SOURCE_NAMES = {
     calibration.SOURCE_USER: u"user input",
 }
 
-_TIMES = u" × "
 
 
 class Controller(object):
@@ -156,7 +156,8 @@ class Controller(object):
         self.auto_contrast = False
         self.result = None
         self.result_panel = None            # created with the first result
-        self._result_context = None         # name, region and pixel size of the result, as text
+        # Of the result: file name, width and height of the region (px), whole micrograph?
+        self._result_context = None
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -296,8 +297,9 @@ class Controller(object):
         self.result = result
         # What the result refers to, in words; the region and the viewport
         # may change while the result stays on display.
-        self._result_context = (self.image.name, self._roi_text(self._absolute(rect)),
-                                self.calibration.describe())
+        region = self._absolute(rect)
+        full = region.normalized() == roi.RotatedRect.full(self.micrograph.shape)
+        self._result_context = (self.image.name, region.width, region.height, full)
         self._show_result()
         return result
 
@@ -339,7 +341,7 @@ class Controller(object):
         ``plotting.COLORMAPS`` or the name of any colour map Matplotlib
         knows (which the menu shows as "Other...")."""
         if not plotting.colormap_exists(colormap):
-            raise ValueError("Unknown colour map: %r" % (colormap,))
+            raise ValueError("Unknown color map: %r" % (colormap,))
         self.colormap = colormap
         self._show_result()
 
@@ -375,7 +377,7 @@ class Controller(object):
         try:
             self.fit_color = to_hex(color)              # "#rrggbb": transparency is dropped
         except (ValueError, TypeError):
-            raise ValueError("Not a colour: %r" % (color,))
+            raise ValueError("Not a color: %r" % (color,))
         self._show_result()
 
     def choose_fit_color(self):
@@ -557,42 +559,43 @@ class Controller(object):
                                self.layout.panel_summary())
         return scale_text, bar_text, viewport, original
 
-    def _size_text(self, width, height):
-        """``"1024 x 702 px (1.905 x 1.306 \u00b5m)"`` (pixels only when uncalibrated)."""
-        text = u"%d%s%d px" % (int(round(width)), _TIMES, int(round(height)))
-        scale = self.calibration.nm_per_pixel if self.calibration else None
-        if scale:
-            label, per_unit = units.pick_unit(max(width, height) * scale)
-            text += u" (%s%s%s %s)" % (units.format_number(width * scale / per_unit, 4), _TIMES,
-                                       units.format_number(height * scale / per_unit, 4), label)
-        return text
-
-    def _roi_text(self, rect):
-        """The analysed region in words; *rect* is in micrograph coordinates."""
-        if rect is None:
-            return u""
-        rect = rect.normalized()
-        text = u"Region: " + self._size_text(rect.width, rect.height)
-        if not rect.is_upright:
-            text += u", rotated %.1f\u00b0 %s" % (
-                abs(rect.angle), u"clockwise" if rect.angle > 0 else u"counter-clockwise")
-        elif rect == roi.RotatedRect.full(self.micrograph.shape):
-            text += u", whole image"
-        return text
-
     def _result_text(self, result):
+        """The text below the result figure, one item per line.
+
+        The first line is the headline.  The second names the region that
+        was analyzed (its size, in the unit of the result) and, after a tab,
+        what the fit gave; then one line per note.  A part that starts with a
+        word and a colon ("Region:", "Result:", "Note:") is shown with that
+        word in bold.
+
+        Symbols: ``k₀`` and ``σ`` are position and standard deviation of the
+        fitted Gaussian; ``L₀ = 1/k₀`` is the spacing and ``SD = σ/k₀²`` its
+        standard deviation, i.e. how much the spacing *varies* within the
+        region (their values are in the headline).  ``δL₀`` is something else: the uncertainty of ``L₀`` itself
+        that the least-squares fit reports for the position of the peak
+        (``δk₀/k₀²``), i.e. how well the *mean* spacing is determined, like the
+        standard error of a mean next to a standard deviation.
+        """
         label, per_pixel = result.length_unit
         frequency = u"%s⁻¹" % label
         fit = result.fit
+        width, height, full = self._result_context[1:]
+        if result.is_calibrated:
+            (across, down), unit = units.format_compact([width * result.nm_per_pixel,
+                                                         height * result.nm_per_pixel])
+            region = u"(%s, %s) %s" % (across, down, unit)
+        else:
+            region = u"(%d, %d) px" % (int(round(width)), int(round(height)))
+        if full:
+            region += u" (full image)"
         lines = [
             result.summary()[0].upper() + result.summary()[1:],
-            u"Gaussian fitted to %s:  peak position k₀ = %s %s, width σ = %s %s;  "
-            u"spacing = 1/k₀, SD = σ/k₀²;  fit uncertainty of the spacing ±%s %s" % (
-                plotting.weighting_label(result.weighting, mathtext=False),
-                units.format_number(fit.center / per_pixel, 5), frequency,
+            u"Region: %s\tResult: Gaussian fitted to %s: k₀ (±σ) = (%s ± %s) %s; "
+            u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
+                region, plotting.weighting_label(result.weighting, mathtext=False),
+                units.format_number(fit.center / per_pixel, 5),
                 units.format_number(fit.sigma / per_pixel, 3), frequency,
                 units.format_number(result.spacing_error_px * per_pixel, 2), label),
-            u"%s;  pixel size %s" % self._result_context[1:],
         ]
         lines.extend(u"Note: %s" % note for note in result.notes)
         return u"\n".join(lines)
