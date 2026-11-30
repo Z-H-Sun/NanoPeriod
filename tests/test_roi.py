@@ -330,3 +330,17 @@ def test_extract_rejects_regions_outside():
         roi.extract(image, RotatedRect(50, 50, 120, 20, 0))
     with pytest.raises(ValueError):
         roi.extract(image, RotatedRect(50, 50, 90, 90, 30))
+
+
+def test_relative_to_is_the_inverse_of_within():
+    outer = RotatedRect(200, 150, 120, 80, 30)
+    for inner in (RotatedRect(60, 40, 20, 10, 15), RotatedRect.from_bounds(10, 20, 70, 50),
+                  RotatedRect(150, -20, 30, 40, -100)):         # also outside the outer one
+        there = inner.within(outer)
+        back = there.relative_to(outer)
+        assert (back.cx, back.cy, back.width, back.height) == pytest.approx(
+            (inner.cx, inner.cy, inner.width, inner.height))
+        assert back.angle == pytest.approx(inner.normalized().angle)
+    upright = RotatedRect.from_bounds(100, 80, 300, 200)
+    assert RotatedRect.from_bounds(120, 90, 180, 150).relative_to(upright, (120, 200)) \
+        == RotatedRect.from_bounds(20, 10, 80, 70)

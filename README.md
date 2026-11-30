@@ -48,8 +48,10 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | double-click the line (either button) | remove it |
 | double-click the outline of the region (either button) | zoom in: show the region alone, upright, as large as the window allows |
 | double-click anywhere else (either button) | show the whole micrograph again (the former view stays selected) |
+| mouse wheel | zoom in or out by 10 % per notch around the pointer, between the whole micrograph and 8 pixels; the view never leaves the micrograph, and the region is kept as far as it lies in the new view |
 | Esc while dragging | cancel |
-| **Full viewport** | select everything that is displayed again |
+| **Full viewport**, or a middle click on the image | select everything that is displayed again |
+| **Calibrate...** | reserved for the calibration dialog (disabled for now) |
 | **Auto contrast** | automatic brightness/contrast (display only) |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
 | **Analyze** (Ctrl+Enter) | analyze the region; the result window opens |

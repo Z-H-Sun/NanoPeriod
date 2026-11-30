@@ -25,6 +25,10 @@ double click on the outline     ask the program to zoom into the region
 of the region                   (``on_zoom(rect)``; either button)
 double click elsewhere          ask it to show the whole micrograph again
                                 (``on_zoom(None)``; either button)
+middle click                    ask the program to select everything that is
+                                displayed (``on_middle_click()``)
+mouse wheel                     ask the program to zoom in or out around the
+                                pointer (``on_wheel(notches, x, y)``)
 Shift                          square region / rotation (see :mod:`roi`);
                                 horizontal or vertical line
 Esc                             cancel the gesture in progress
@@ -78,8 +82,9 @@ Resizing the window
 -------------------
 Rendering a micrograph of many megapixels takes a few tenths of a second,
 mostly for the smoothing that makes a reduced image look right.  While the
-window is being resized, a large image is therefore shown as a thinned-out
-copy without smoothing (:data:`LARGE_PIXELS`, :data:`PREVIEW_PIXELS`); the
+window is being resized, and while the mouse wheel changes the view step by
+step, a large image is therefore shown as a thinned-out copy without
+smoothing (:data:`LARGE_PIXELS`, :data:`PREVIEW_PIXELS`); the
 real picture returns :data:`SETTLE_MS` after the last change of size.
 """
 
@@ -150,6 +155,23 @@ class ImagePanel(object):
         ``on_zoom(rect)`` is called when the outline of the region is
         double-clicked, with the region; ``on_zoom(None)`` when another place
         is double-clicked.  The panel itself does not change what it shows.
+    on_middle_click : callable, optional
+        ``on_middle_click()`` is called when the middle mouse button is
+        pressed on the image (and no gesture is in progress).
+    on_wheel : callable, optional
+        ``on_wheel(notches, x, y)`` is called when the mouse wheel has been
+        turned by whole notches (positive: away from the user) with the
+        pointer at the image point ``(x, y)``.
+
+    The mouse wheel
+    ---------------
+    One notch of a classic wheel arrives as one step.  Touch pads and
+    high-resolution wheels send many small fractions of a step instead.  The
+    fractions are added up; whenever the sum reaches a whole number of steps,
+    that many notches are reported and the remainder is kept.  Turning the
+    other way, or the pointer leaving the canvas, starts the sum afresh, so
+    that a little leftover never turns a later movement into a surprise.
+    Nothing happens while a mouse button is held down in a gesture.
 
     Attributes
     ----------
@@ -162,12 +184,15 @@ class ImagePanel(object):
     """
 
     def __init__(self, view, on_roi_changed=None, on_line_changed=None,
-                 on_context_changed=None, on_zoom=None):
+                 on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None):
         self.view = view
         self.on_roi_changed = on_roi_changed
         self.on_line_changed = on_line_changed
         self.on_context_changed = on_context_changed
         self.on_zoom = on_zoom
+        self.on_wheel = on_wheel
+        self.on_middle_click = on_middle_click
+        self._wheel = 0.0                   # fraction of a wheel notch not yet reported
         self._context = None
         self.figure = Figure(facecolor=BACKGROUND)
         self.ax = self.figure.add_axes([0.0, 0.0, 1.0, 1.0])
@@ -201,7 +226,8 @@ class ImagePanel(object):
                               ("button_release_event", self._on_release),
                               ("key_press_event", self._on_key),
                               ("key_release_event", self._on_key),
-                              ("figure_leave_event", self._on_leave)):
+                              ("figure_leave_event", self._on_leave),
+                              ("scroll_event", self._on_scroll)):
             self.canvas.mpl_connect(name, handler)
 
     # ------------------------------------------------------------------
@@ -217,8 +243,13 @@ class ImagePanel(object):
         """The committed measuring line, or ``None``."""
         return self.ruler.line if self.ruler is not None else None
 
-    def show_image(self, gray, limits):
+    def show_image(self, gray, limits, quick=False):
         """Display a micrograph, select the whole of it and drop any line.
+
+        With *quick*, a large image is first shown as while the window is
+        resized: thinned out and without smoothing, with the real picture
+        following :data:`SETTLE_MS` later unless another image has come by
+        then.  This keeps a series of views (the mouse wheel) fluent.
 
         Parameters
         ----------
@@ -237,6 +268,11 @@ class ImagePanel(object):
         self._settle_timer.stop()
         step = int(math.ceil(math.sqrt(gray.size / float(PREVIEW_PIXELS))))
         self._preview = gray[::step, ::step] if gray.size > LARGE_PIXELS else None
+        if quick and self._preview is not None:
+            self._previewing = True
+            self._image.set_data(self._preview)
+            self._image.set_interpolation("nearest")
+            self._settle_timer.start()          # the same countdown as for resizing
         # The axes fill the canvas; the limits are fitted to its shape so
         # that the scale is the same in x and y (see _fit_view).
         self.ax.set_aspect("auto")
@@ -299,6 +335,16 @@ class ImagePanel(object):
         rect = self.interaction.set_roi(rect)
         self._refresh()
         return rect
+
+    def set_line(self, line):
+        """Put a measuring line (a :class:`ruler.Ruler`) where the program
+        says, e.g. after the view has changed."""
+        if self.ruler is None:
+            return
+        self.ruler.cancel()
+        self.ruler.line = line.copy() if line is not None else None
+        self._refresh()
+        self._notify_line(final=True)
 
     def remove_line(self):
         """Delete the measuring line."""
@@ -612,7 +658,14 @@ class ImagePanel(object):
     # Events
     # ------------------------------------------------------------------
     def _on_press(self, event):
-        if self.interaction is None or self._gesture is not None or event.button not in (1, 3):
+        if self.interaction is None or self._gesture is not None:
+            return
+        if event.button == 2:
+            if self.on_middle_click is not None:
+                self.on_middle_click()
+            self._update_hover()
+            return
+        if event.button not in (1, 3):
             return
         self._pointer = (event.x, event.y)
         self._shift = self.view.shift_pressed(event)
@@ -709,7 +762,28 @@ class ImagePanel(object):
         else:
             self._update_hover()
 
+    def _on_scroll(self, event):
+        """The mouse wheel: report whole notches (see the class docstring)."""
+        step = float(getattr(event, "step", 0.0) or 0.0)
+        if self.interaction is None or self._gesture is not None or step == 0.0:
+            return
+        if self._wheel * step < 0:
+            self._wheel = 0.0               # the other way: forget the leftover
+        self._wheel += step
+        # Whole notches, towards zero (three thirds must count as one although
+        # their sum may come out as 0.9999999).
+        notches = int(self._wheel + math.copysign(1e-6, self._wheel))
+        if notches == 0:
+            return
+        self._wheel -= notches
+        self._pointer = (event.x, event.y)
+        x, y = self._image_point(event)
+        if self.on_wheel is not None:
+            self.on_wheel(notches, x, y)
+        self._update_hover()                # the picture under the pointer has changed
+
     def _on_leave(self, event):
+        self._wheel = 0.0
         if self.interaction is not None and self._gesture is None:
             self._pointer = None
             self._update_hover()

@@ -13,8 +13,10 @@ fails with :class:`gui_qt_compat.QtUnavailable` (an ``ImportError``), which
 
 Main window::
 
-    [Open...] [Full viewport] [x] Auto contrast                    [Analyze]
-    file name, size, what was cropped, pixel size and where it comes from
+    [path of the image file.....] [Open...] [Full viewport] [Calibrate...]
+                                              [x] Auto contrast [x] Physical unit
+    Scale ...                 Scalebar ...                         [         ]
+    Viewport ...              Original ...                         [ Analyze ]
     +-----------------------------------------------------------------+
     |                 micrograph with region of interest              |
     +-----------------------------------------------------------------+
@@ -44,6 +46,12 @@ __all__ = ["QtBackend", "QtView"]
 qt = gui_qt_compat.load()
 QtCore, QtGui, QtWidgets, Qt = qt.QtCore, qt.QtGui, qt.QtWidgets, qt.Qt
 
+#: Main window: space between the controls of the first row, smallest width
+#: of the field with the path of the image, and what the Analyze button is
+#: wider than its text, all in pixels.
+CONTROL_SPACING = 2
+PATH_MINIMUM_WIDTH = 150
+ANALYZE_PADDING = 20
 #: Smallest size of the result figure in the result window, in pixels.
 RESULT_MINIMUM = (620, 340)
 IMAGE_FILTERS = u"Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp);;All files (*)"
@@ -409,13 +417,38 @@ class QtView(View):
         self._layout.setSpacing(6)
 
         # -- row of controls -----------------------------------------------
+        # The path of the image takes the width that is left; buttons and
+        # options keep their sizes.
         controls = QtWidgets.QHBoxLayout()
-        controls.setSpacing(8)
+        controls.setSpacing(CONTROL_SPACING)
         self._layout.addLayout(controls)
+        self._path = QtWidgets.QLineEdit()
+        # Wide enough to be of use in the smallest window (this is what
+        # sets the minimum width of the window).
+        self._path.setMinimumWidth(PATH_MINIMUM_WIDTH)
+        self._path.setReadOnly(True)
+        self._path.setPlaceholderText(u"No image")
+        # Reached by a click (to select and copy), not by the Tab key, so that
+        # the window does not open with the keyboard focus in this field.
+        self._path.setFocusPolicy(qt.qt_enum("FocusPolicy", "ClickFocus"))
+        # It looks like the other controls (the background of the window, not
+        # the white of an input field) but its text can be selected: the
+        # text cursor says so.
+        palette = self._path.palette()
+        role = QtGui.QPalette
+        palette.setColor(qt.enum(role, "ColorRole", "Base"),
+                         palette.color(qt.enum(role, "ColorRole", "Window")))
+        self._path.setPalette(palette)
+        self._path.setCursor(QtGui.QCursor(qt.qt_enum("CursorShape", "IBeamCursor")))
+        controls.addWidget(self._path, 1)
         self._open = self._button(controls, LABELS["open"], controller.open_dialog, "Ctrl+O",
                                   u"Open a micrograph (Ctrl+O); files can also be dropped here")
         self._full = self._button(controls, LABELS["full"], controller.reset_roi, None,
-                                  u"Select everything that is displayed as the region to analyze")
+                                  u"Select everything that is displayed as the region to analyze "
+                                  u"(middle click on the image)")
+        self._calibrate = self._button(controls, LABELS["calibrate"], controller.calibrate_dialog,
+                                       None, u"Check or change the pixel size (not available yet)")
+        self._calibrate.setEnabled(False)       # reserved for the calibration dialog
         self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
         self._contrast.setToolTip(u"Show the image with automatic brightness and contrast "
                                   u"(display only; the analysis always uses the original data)")
@@ -425,20 +458,40 @@ class QtView(View):
         self._physical.setToolTip(u"Show sizes below the image in nm instead of pixels")
         self._physical.toggled.connect(lambda checked: controller.set_physical_unit(checked))
         controls.addWidget(self._physical)
-        controls.addStretch(1)
-        self._analyze = self._button(controls, LABELS["analyze"], controller.analyze, "Ctrl+Return",
+
+        # -- text above the image, with the Analyze button -------------------
+        # Two lines of two halves: pixel size | scale bar, viewport | original
+        # file.  The button stands to their right, as high as both lines; the
+        # halves share what is left of the width.
+        info = QtWidgets.QGridLayout()
+        info.setHorizontalSpacing(8)
+        info.setVerticalSpacing(self._layout.spacing())
+        self._layout.addLayout(info)
+        labels = [self._label(selectable=True) for _ in range(4)]
+        self._scale, self._scalebar, self._viewport, self._original = labels
+        for index, label in enumerate(labels):
+            label.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+            info.addWidget(label, index // 2, index % 2)
+        info.setColumnStretch(0, 1)
+        info.setColumnStretch(1, 1)
+        self._analyze = self._button(None, LABELS["analyze"], controller.analyze, "Ctrl+Return",
                                      u"Fourier-analyze the selected region (Ctrl+Enter)")
         self._analyze.setDefault(True)
         font = self._analyze.font()
         font.setBold(True)
         self._analyze.setFont(font)
-        self._analyze.setMinimumWidth(110)
+        policy = QtWidgets.QSizePolicy
+        self._analyze.setSizePolicy(qt.enum(policy, "Policy", "Fixed"),
+                                    qt.enum(policy, "Policy", "Expanding"))
+        # No wider than its text needs (a push button asks for much more).
+        metrics = self._analyze.fontMetrics()
+        advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
+        self._analyze.setFixedWidth(advance(LABELS["analyze"].replace(u"&", u""))
+                                    + ANALYZE_PADDING)
+        info.addWidget(self._analyze, 0, 2, 2, 1)
 
-        # -- text above and below the image --------------------------------
-        # Above: pixel size | scale bar, then viewport | original file.
-        # Below: region on the left half, measuring line on the right half.
-        self._scale, self._scalebar = self._label_row()
-        self._viewport, self._original = self._label_row()
+        # -- text below the image ---------------------------------------------
+        # Region on the left half, measuring line on the right half.
         self._image_row = self._layout.count()           # the canvas is inserted here
         self._roi, self._line = self._label_row()
         self._status = self._label(selectable=True)
@@ -464,7 +517,8 @@ class QtView(View):
             key = qt.QShortcut(QtGui.QKeySequence(shortcut), self.window)
             key.activated.connect(button.animateClick)
         button.setToolTip(tip)
-        layout.addWidget(button)
+        if layout is not None:
+            layout.addWidget(button)
         return button
 
     @staticmethod
@@ -505,6 +559,11 @@ class QtView(View):
 
     def set_title(self, text):
         self.window.setWindowTitle(text)
+
+    def set_path(self, path):
+        self._path.setText(path)
+        self._path.setCursorPosition(0)         # show it from its beginning
+        self._path.setToolTip(path)
 
     # -- canvases ------------------------------------------------------------
     def make_image_canvas(self, figure):

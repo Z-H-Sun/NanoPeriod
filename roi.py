@@ -223,6 +223,17 @@ class RotatedRect(object):
         cx, cy = outer.from_local(self.cx - 0.5 * columns, self.cy - 0.5 * rows)
         return RotatedRect(cx, cy, self.width, self.height, outer.angle + self.angle).normalized()
 
+    def relative_to(self, outer, shape=None):
+        """The inverse of :meth:`within`: this rectangle, given in the
+        coordinates *outer* is given in, expressed in the coordinates of the
+        upright array that :func:`extract` cuts out for *outer*.  The result
+        may reach outside that array.
+        """
+        rows, columns = shape if shape is not None else (round(outer.height), round(outer.width))
+        a, b = outer.to_local(self.cx, self.cy)
+        return RotatedRect(a + 0.5 * columns, b + 0.5 * rows, self.width, self.height,
+                           self.angle - outer.angle).normalized()
+
     def fitted(self, shape):
         """The rectangle made to fit an image of ``(height, width)``: shrunk
         about its centre if it reaches outside, and aligned to whole pixels

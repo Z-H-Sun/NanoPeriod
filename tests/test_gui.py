@@ -135,7 +135,8 @@ def test_open_crops_calibrates_and_selects_everything(loaded):
     assert view._roi.text() == u"<b>Region</b>&nbsp; (840,600) nm | +0.0\u00b0"
     assert view._line.text() == u"<b>Line</b>&nbsp; \u2013"
     assert view._physical.isChecked() and view._physical.isEnabled()
-    assert view._status.text() == "Left drag: select a region; right drag: measure a line."
+    assert view._status.text() == \
+        "Left drag: select a region; right drag: measure a line. Wheel: zoom."
     # The displayed picture is the cropped micrograph, in grey, as saved.
     assert panel._image.get_array().shape == MICRO_SHAPE
     assert panel._image.get_cmap().name == "gray"
@@ -1138,9 +1139,10 @@ def test_underlined_letters_and_shortcuts(loaded, qtbot):
     """Alt+letter for every button and option; Ctrl+O / Ctrl+Enter still work."""
     from gui_qt import qt
     controller, view, panel = loaded
-    texts = [view._open.text(), view._full.text(), view._contrast.text(), view._physical.text(),
-             view._analyze.text()]
-    assert texts == ["&Open...", "&Full viewport", "Auto &contrast", "&Physical unit", "&Analyze"]
+    texts = [view._open.text(), view._full.text(), view._calibrate.text(), view._contrast.text(),
+             view._physical.text(), view._analyze.text()]
+    assert texts == ["&Open...", "&Full viewport", "Ca&librate...", "Auto &contrast",
+                     "&Physical unit", "&Analyze"]
     letters = [t[t.index("&") + 1].lower() for t in texts]
     assert len(set(letters)) == len(letters)
     # The letter is the button's own shortcut (it was not replaced by Ctrl+...).
@@ -1220,3 +1222,287 @@ def test_result_window_has_a_minimum_size(loaded, qtbot):
     figure = plotting.result_figure(controller.result)
     figure.set_size_inches(0.0, 0.0)
     plotting.adapt_layout(figure)
+
+
+# -- mouse wheel -------------------------------------------------------------------
+def wheel(panel, x, y, step):
+    """Turn the mouse wheel by *step* notches with the pointer at an image point."""
+    dx, dy = panel.ax.transData.transform((x, y))
+    event = MouseEvent("scroll_event", panel.canvas, dx, dy, step=step)
+    panel.canvas.callbacks.process("scroll_event", event)
+    panel.canvas.draw()                                       # make the transforms current
+
+
+def view_bounds(controller):
+    """The view in micrograph pixels: (x0, y0, x1, y1)."""
+    if controller.viewport is None:
+        return (0, 0, MICRO_SHAPE[1], MICRO_SHAPE[0])
+    return controller.viewport.pixel_bounds()
+
+
+def test_wheel_zooms_around_the_pointer(loaded):
+    controller, view, panel = loaded
+    whole = controller.gray
+    wheel(panel, 300, 100, -1)                                # out: the whole image is the limit
+    assert controller.viewport is None and controller.gray is whole
+
+    # One notch in: 1.1 times larger, the point under the pointer stays where it is.
+    where = panel.ax.transData.transform((300, 100))
+    wheel(panel, 300, 100, 1)
+    x0, y0, x1, y1 = view_bounds(controller)
+    assert (x1 - x0, y1 - y0) == (round(420 / 1.1), round(300 / 1.1))
+    assert np.array_equal(controller.gray, whole[y0:y1, x0:x1])
+    assert panel.ax.transData.transform((300 - x0, 100 - y0)) == pytest.approx(where, abs=2.5)
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (764,546) nm"
+    assert view._status.text().endswith("Double-click: back to the whole image.")
+
+    # Several notches at once, around a point of the zoomed view.
+    wheel(panel, 100, 100, 3)
+    a0, b0, a1, b1 = view_bounds(controller)
+    assert (a1 - a0) == pytest.approx((x1 - x0) / 1.1 ** 3, abs=1)
+    assert x0 <= a0 and a1 <= x1 and y0 <= b0 and b1 <= y1    # a part of the former view
+    assert a0 <= x0 + 100 <= a1 and b0 <= y0 + 100 <= b1      # which contains the point
+
+    # Out again, notch by notch, back to the whole image and no further.
+    for _ in range(12):
+        wheel(panel, 50, 50, -1)
+        bounds = view_bounds(controller)
+        assert bounds[0] >= 0 and bounds[1] >= 0 and bounds[2] <= 420 and bounds[3] <= 300
+    assert controller.viewport is None and controller.gray is whole
+
+    # At the border the view is moved inwards instead of leaving the image.
+    wheel(panel, 0, 0, 2)
+    assert view_bounds(controller)[:2] == (0, 0)
+    wheel(panel, *reversed(controller.gray.shape), step=-1)   # out, at the far corner of the view
+    assert view_bounds(controller)[:2] == (0, 0)
+    controller.zoom(None)
+    wheel(panel, 420, 300, 4)
+    assert view_bounds(controller)[2:] == (420, 300)
+    wheel(panel, 0, 0, -2)
+    assert view_bounds(controller)[2:] == (420, 300)
+
+    # As close as it gets: 8 pixels.
+    controller.zoom(None)
+    for _ in range(60):
+        wheel(panel, controller.gray.shape[1] / 2.0, controller.gray.shape[0] / 2.0, 1)
+    x0, y0, x1, y1 = view_bounds(controller)
+    assert min(x1 - x0, y1 - y0) == 8 and controller.gray.shape == (y1 - y0, x1 - x0)
+    assert (x1 - x0) / float(y1 - y0) == pytest.approx(420 / 300.0, rel=0.15)   # proportions kept
+    last = controller.viewport
+    wheel(panel, 2, 2, 1)
+    assert controller.viewport == last
+
+
+def test_wheel_adds_up_small_steps(loaded):
+    """Touch pads report fractions of a notch; they count once they add up."""
+    controller, view, panel = loaded
+    seen = []
+    panel.on_wheel = lambda notches, x, y: seen.append((notches, round(x), round(y)))
+
+    def turn(step):
+        dx, dy = panel.ax.transData.transform((200, 150))
+        panel.canvas.callbacks.process(
+            "scroll_event", MouseEvent("scroll_event", panel.canvas, dx, dy, step=step))
+
+    for step in (0.4, 0.4):
+        turn(step)
+    assert seen == [] and panel._wheel == pytest.approx(0.8)
+    turn(0.4)                                                 # 1.2: one notch, 0.2 left over
+    assert seen == [(1, 200, 150)] and panel._wheel == pytest.approx(0.2)
+    turn(2.9)                                                 # 3.1: three at once
+    assert seen[-1] == (3, 200, 150) and panel._wheel == pytest.approx(0.1)
+    # The other way: the leftover is forgotten, not subtracted.
+    turn(0.8)
+    turn(-0.5)
+    assert len(seen) == 2 and panel._wheel == pytest.approx(-0.5)
+    turn(-0.6)
+    assert seen[-1] == (-1, 200, 150) and panel._wheel == pytest.approx(-0.1)
+    # So it is when the pointer leaves the canvas.
+    turn(-0.7)
+    panel.canvas.callbacks.process("figure_leave_event",
+                                   MouseEvent("figure_leave_event", panel.canvas, 0, 0))
+    assert panel._wheel == 0.0
+    turn(-0.7)
+    assert len(seen) == 3
+    # Nothing while a button is held down in a gesture.
+    turn(0.7)                                                 # direction changed: starts at 0.7
+    mouse(panel, "button_press_event", 100, 100)
+    turn(5.0)
+    mouse(panel, "button_release_event", 100, 100)
+    assert len(seen) == 3
+
+
+def test_wheel_keeps_region_and_line(loaded):
+    controller, view, panel = loaded
+    drag(panel, (150, 100), (250, 180))                       # region, in image pixels
+    drag(panel, (160, 110), (240, 110), button=3)             # a line inside it
+    panel.canvas.draw()
+    region = controller._absolute(panel.roi).pixel_bounds()
+
+    # Zooming in a little around its middle keeps both, at the same place of the image.
+    wheel(panel, 200, 140, 2)
+    assert controller._absolute(panel.roi).pixel_bounds() == pytest.approx(region, abs=1)
+    line = panel.line
+    assert line is not None and line.length == pytest.approx(80, abs=1.5)
+    start = controller._absolute_point(line.x0, line.y0)
+    assert start == pytest.approx((160, 110), abs=1.5)
+    assert " nm | " in view._roi.text() and view._line.text() != u"<b>Line</b>&nbsp; \u2013"
+
+    # Further in: the region no longer fits and is cut down to the view; the
+    # line, with an end outside, goes.
+    for _ in range(14):
+        wheel(panel, controller.gray.shape[1] / 2.0, controller.gray.shape[0] / 2.0, 1)
+    x0, y0, x1, y1 = view_bounds(controller)
+    assert (x1 - x0) < 100
+    inside = controller._absolute(panel.roi).pixel_bounds()
+    assert inside == (max(x0, region[0]), max(y0, region[1]), min(x1, region[2]), min(y1, region[3]))
+    assert panel.line is None and view._line.text() == u"<b>Line</b>&nbsp; \u2013"
+
+    # Out again: the region stays what it has become, in the larger view.
+    wheel(panel, 10, 10, -3)
+    assert controller._absolute(panel.roi).pixel_bounds() == pytest.approx(inside, abs=1)
+    # A region that has nothing in the new view is replaced by the whole view.
+    controller.zoom(None)
+    panel.set_roi(RotatedRect.from_bounds(10, 10, 60, 50))
+    wheel(panel, 400, 280, 6)
+    assert panel.roi == RotatedRect.full(controller.gray.shape)
+    # The analysis works on what the wheel has put on the screen.
+    controller.zoom(None)
+    wheel(panel, 210, 150, 1)
+    controller.reset_roi()
+    result = controller.analyze()
+    assert result is not None and result.shape == controller.gray.shape
+
+
+def test_wheel_in_a_turned_view(loaded):
+    controller, view, panel = loaded
+    tilted = panel.set_roi(RotatedRect(210, 150, 200, 120, 30.0))
+    assert controller.zoom(tilted)
+    panel.canvas.draw()
+    wheel(panel, 100, 60, 2)                                  # in: a part of the turned view
+    inner = controller.viewport
+    assert inner.angle == pytest.approx(30) and inner.width == pytest.approx(200 / 1.21, abs=1)
+    assert (inner.cx, inner.cy) == pytest.approx((210, 150), abs=1)
+    assert inner.inside(MICRO_SHAPE)
+    for _ in range(40):                                       # out: ends at the whole image
+        wheel(panel, 10, 10, -1)
+        if controller.viewport is None:
+            break
+        assert controller.viewport.inside(MICRO_SHAPE, tolerance=1e-3)
+    assert controller.viewport is None
+
+
+def test_wheel_shows_a_large_image_quickly_first(program, tmp_path, qtbot):
+    """Like resizing: thinned out and unsmoothed while the wheel turns, the
+    real picture once it has come to rest."""
+    import gui_image_panel
+    controller, view, panel = program
+    path = str(tmp_path / "large.tif")
+    synthetic.save_tiff(path, synthetic.noise((1500, 1900), seed=3))
+    assert controller.open_image(path)
+    panel.canvas.draw()
+    assert not panel._previewing                              # opening shows the real picture
+    smoothing = panel._image.get_interpolation()
+    for _ in range(3):                                        # three quick notches
+        dx, dy = panel.ax.transData.transform((900, 700))
+        panel.canvas.callbacks.process(
+            "scroll_event", MouseEvent("scroll_event", panel.canvas, dx, dy, step=1))
+        assert panel._previewing and panel._image.get_interpolation() == "nearest"
+        assert panel._image.get_array().size <= gui_image_panel.PREVIEW_PIXELS
+        panel.canvas.draw()
+    shape = controller.gray.shape
+    assert shape[0] * shape[1] > gui_image_panel.LARGE_PIXELS
+    qtbot.wait(gui_image_panel.SETTLE_MS + 250)
+    assert not panel._previewing and panel._image.get_array().shape == shape
+    assert panel._image.get_interpolation() == smoothing
+    # A view that is small enough is drawn properly at once ...
+    controller.zoom_by(4.0, 500, 400)
+    assert controller.gray.size <= gui_image_panel.LARGE_PIXELS and not panel._previewing
+    # ... and so is a double click, which is a single step.
+    controller.zoom(None)
+    assert not panel._previewing and panel._image.get_array().shape == (1500, 1900)
+
+
+# -- layout of the main window, middle click -----------------------------------------
+def test_main_window_layout(program, frame_path, qtbot):
+    import os
+    controller, view, panel = program
+    # Before an image: an empty read-only path, and the reserved button is disabled.
+    assert view._path.isReadOnly() and view._path.text() == "" and not view._calibrate.isEnabled()
+    assert controller.open_image(frame_path)
+    assert view._path.text() == os.path.abspath(frame_path) == view._path.toolTip()
+    assert view._path.cursorPosition() == 0                   # shown from its beginning
+    # It has the background of the window and the text cursor.
+    from gui_qt import QtGui, qt
+    roles = QtGui.QPalette
+    assert view._path.palette().color(qt.enum(roles, "ColorRole", "Base")) == \
+        view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
+    assert view._path.cursor().shape() == qt.qt_enum("CursorShape", "IBeamCursor")
+    picture = view._path.grab().toImage()
+    assert picture.pixelColor(picture.width() - 6, picture.height() // 2) == \
+        view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
+    assert not view._calibrate.isEnabled()                    # reserved for a later dialog
+    # Even the smallest window leaves the path a useful width.
+    import gui_qt
+    view.window.resize(100, 100)
+    qtbot.wait(30)
+    assert view._path.width() >= gui_qt.PATH_MINIMUM_WIDTH
+    assert view._analyze.width() < view._open.width()         # no wider than it needs
+    controller.calibrate_dialog()                             # does nothing, and does not fail
+    assert "(middle click on the image)" in view._full.toolTip()
+    view.window.resize(1000, 800)
+    qtbot.wait(30)
+
+    def box(widget):
+        corner = widget.mapTo(view.window, widget.rect().topLeft())
+        return corner.x(), corner.y(), corner.x() + widget.width(), corner.y() + widget.height()
+
+    # One row: path, Open, Full viewport, Calibrate, Auto contrast, Physical unit.
+    row = [box(w) for w in (view._path, view._open, view._full, view._calibrate, view._contrast,
+                            view._physical)]
+    assert all(a[2] <= b[0] for a, b in zip(row, row[1:]))    # left to right, no overlap
+    assert len(set((a[1] + a[3]) // 2 for a in row)) <= 2     # on one line (centers agree)
+    # The path takes the width that is left; the others keep theirs.
+    widths = [b[2] - b[0] for b in row]
+    view.window.resize(1300, 800)
+    qtbot.wait(30)
+    wider = [box(w)[2] - box(w)[0] for w in (view._path, view._open, view._full, view._calibrate,
+                                             view._contrast, view._physical)]
+    assert wider[0] == widths[0] + 300 and wider[1:] == widths[1:]
+
+    # Analyze: right of the two lines of labels and as high as both.
+    scale, scalebar, viewport, original, analyze = [
+        box(w) for w in (view._scale, view._scalebar, view._viewport, view._original, view._analyze)]
+    assert analyze[0] >= max(scalebar[2], original[2]) and analyze[1] <= scale[1] + 1
+    assert analyze[3] >= viewport[3] - 1 and (analyze[3] - analyze[1]) > 1.6 * (scale[3] - scale[1])
+    assert analyze[1] > row[0][3] - 1                         # below the row of controls
+    # The two halves share what is left of the width.
+    assert scale[0] == viewport[0] and scalebar[0] == original[0]
+    assert (scale[2] - scale[0]) == pytest.approx(scalebar[2] - scalebar[0], abs=2)
+    assert analyze[2] - analyze[0] < 0.2 * (scale[2] - scale[0] + scalebar[2] - scalebar[0])
+
+
+def test_middle_click_selects_the_whole_view(loaded):
+    controller, view, panel = loaded
+    drag(panel, (100, 80), (300, 200))
+    assert panel.roi != RotatedRect.full(MICRO_SHAPE)
+    mouse(panel, "motion_notify_event", 200, 150)             # inside, away from the outline
+    hint = view._status.text()
+    mouse(panel, "button_press_event", 200, 150, button=2)
+    mouse(panel, "button_release_event", 200, 150, button=2)
+    assert panel.roi == RotatedRect.full(MICRO_SHAPE) and not panel.interaction.active
+    assert "(840,600) nm" in view._roi.text() and view._status.text() == hint
+    # In a zoomed view it is that view which is selected, as with the button.
+    drag(panel, (100, 80), (300, 200))
+    controller.zoom(panel.roi)
+    panel.canvas.draw()
+    drag(panel, (20, 10), (120, 70))
+    mouse(panel, "button_press_event", 50, 50, button=2)
+    assert panel.roi == RotatedRect.full((120, 200)) and controller.viewport is not None
+    # Not in the middle of a drag.
+    mouse(panel, "button_press_event", 30, 30)
+    mouse(panel, "motion_notify_event", 90, 60)
+    mouse(panel, "button_press_event", 60, 40, button=2)
+    assert panel.interaction.active
+    mouse(panel, "button_release_event", 90, 60)
+    assert panel.roi.pixel_bounds() == pytest.approx((30, 30, 90, 60), abs=1)

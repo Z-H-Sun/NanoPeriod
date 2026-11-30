@@ -22,7 +22,8 @@ What the image area shows is the *viewport*: the whole micrograph at first,
 or, after a double click on the outline of the region, that region alone,
 upright and as large as the window allows.  Everything works the same in a
 zoomed view, including zooming in further; a double click elsewhere returns
-to the whole micrograph, with the former viewport selected.  The viewport is
+to the whole micrograph, with the former viewport selected.  The mouse wheel
+enlarges and reduces the view step by step around the pointer.  The viewport is
 remembered as a rectangle in micrograph coordinates, and regions drawn in a
 zoomed view are converted to those coordinates before pixels are cut out, so
 the data are never resampled more than once.
@@ -57,6 +58,7 @@ import databar
 import display
 import plotting
 import roi
+import ruler
 import spectrum
 import units
 from gui_image_panel import ImagePanel
@@ -69,8 +71,8 @@ __all__ = ["Controller", "HINT", "HINTS"]
 #: ``ImagePanel.on_context_changed``).  ``None`` is the pointer outside the image
 #: area; it shows the same general hint as ``"image"``.
 HINTS = {
-    None: u"Left drag: select a region; right drag: measure a line.",
-    "image": u"Left drag: select a region; right drag: measure a line.",
+    None: u"Left drag: select a region; right drag: measure a line. Wheel: zoom.",
+    "image": u"Left drag: select a region; right drag: measure a line. Wheel: zoom.",
     "side": u"Drag to resize; Shift+drag to rotate; double-click to zoom in.",
     "corner": u"Drag to resize; Shift+drag for a square; double-click to zoom in.",
     "line_end": u"Drag to move this end; Shift+drag for horizontal or vertical.",
@@ -88,6 +90,11 @@ FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and baseline,
 NO_LINE = u"\u2013"
 #: Added to the general hint while a zoomed view is shown.
 ZOOMED_HINT = u" Double-click: back to the whole image."
+#: One notch of the mouse wheel enlarges or reduces the view by this factor.
+WHEEL_FACTOR = 1.1
+#: The view is never smaller than this many pixels of the micrograph in either
+#: direction (the smallest region that can be drawn with the mouse).
+MIN_VIEW = 8
 #: How the source of the pixel size is named above the image.
 SOURCE_NAMES = {
     calibration.SOURCE_METADATA: u"Zeiss metadata",
@@ -151,6 +158,7 @@ class Controller(object):
         self.layout = None
         self.micrograph = None
         self.viewport = None
+        self._wheel_aspect = None           # width / height of the view while the wheel zooms
         self.gray = None
         self.calibration = None
         self.auto_contrast = False
@@ -168,8 +176,9 @@ class Controller(object):
         self._context = None                # what is under the pointer
         self.view = backend.create_view(self)
         self.panel = ImagePanel(self.view, self._roi_changed, self._line_changed,
-                                self._context_changed, self.zoom)
+                                self._context_changed, self.zoom, self.wheel, self.reset_roi)
         self.view.set_title(u"NanoPeriod")
+        self.view.set_path(u"")
         self.view.set_image_loaded(False)
         self.view.set_auto_contrast(self.auto_contrast)
         self.view.set_physical_unit(False, False)
@@ -209,6 +218,7 @@ class Controller(object):
         # Physical units by default whenever the image is calibrated.
         self.physical_unit = scale.is_calibrated
         self.view.set_title(u"%s – NanoPeriod" % image.name)
+        self.view.set_path(os.path.abspath(image.path or path))
         self.view.set_image_loaded(True)
         self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
         self._show_viewport()
@@ -239,6 +249,7 @@ class Controller(object):
         """
         if self.gray is None:
             return False
+        self._wheel_aspect = None
         if rect is None:
             if self.viewport is None:
                 return False
@@ -258,12 +269,170 @@ class Controller(object):
             return False
         return True
 
+    def wheel(self, notches, x, y):
+        """The mouse wheel was turned by *notches* (positive: zoom in) with
+        the pointer at the point ``(x, y)`` of the view."""
+        return self.zoom_by(WHEEL_FACTOR ** notches, x, y)
+
+    def zoom_by(self, factor, x, y):
+        """Enlarge (``factor > 1``) or reduce the view by *factor*, keeping
+        the point ``(x, y)`` of the current view where it is on screen.
+
+        The new view is a part of the micrograph with the proportions of the
+        current one, as if a region had been drawn in the view and zoomed
+        into, or the reverse.  It never reaches outside the micrograph: near
+        the border it is moved inwards instead (the point then moves on
+        screen), and zooming out ends at the whole micrograph.  Zooming in
+        ends at :data:`MIN_VIEW` pixels.
+
+        The selected region is kept if it lies inside the new view; otherwise
+        it is cut down to the part inside it (or, where that is not possible,
+        replaced by the whole new view).  The measuring line is kept if both
+        its ends are inside.
+
+        Returns
+        -------
+        bool
+            True if the view changed.
+        """
+        if self.gray is None or not factor > 0 or factor == 1.0:
+            return False
+        rows, columns = self.gray.shape
+        whole = roi.RotatedRect.full(self.micrograph.shape)
+        if factor > 1.0:
+            # No closer than MIN_VIEW pixels in the shorter direction; the
+            # proportions of the view are kept up to there.
+            factor = min(factor, min(columns, rows) / float(MIN_VIEW))
+            if factor <= 1.0:
+                return False                # as close as it gets
+        elif self.viewport is None:
+            return False                    # the whole micrograph is shown already
+        # Width and height in whole pixels.  The height follows from the
+        # width and the proportions the view had when the wheel was first
+        # turned; taken from the rounded sizes of every step instead, the
+        # proportions would drift.
+        aspect = self._wheel_aspect or columns / float(rows)
+        width = int(round(columns / factor))
+        height = int(round(width / aspect))
+        if factor > 1.0:
+            width, height = min(columns, max(width, 1)), min(rows, max(height, MIN_VIEW))
+            if width >= columns and height >= rows:
+                return False
+        else:
+            width, height = max(width, columns + 1), max(height, rows + 1)
+        # The point under the pointer keeps its relative place in the view.
+        x, y = min(max(x, 0.0), float(columns)), min(max(y, 0.0), float(rows))
+        # (On whole pixels, or rounding the edges later could undo a small step.)
+        left = int(round(x - x / columns * width))
+        top = int(round(y - y / rows * height))
+        target = self._absolute_raw(roi.RotatedRect.from_bounds(left, top, left + width,
+                                                                 top + height))
+        if target.quarter_turns == 0:
+            # Parallel to the micrograph: no larger than it, and moved inside.
+            limit_y, limit_x = self.micrograph.shape
+            if target.width > limit_x or target.height > limit_y:
+                aspect = None               # cut to the micrograph: other proportions from now on
+            width, height = min(target.width, limit_x), min(target.height, limit_y)
+            left = min(max(target.cx - 0.5 * width, 0.0), limit_x - width)
+            top = min(max(target.cy - 0.5 * height, 0.0), limit_y - height)
+            target = roi.RotatedRect.from_bounds(left, top, left + width,
+                                                 top + height).fitted(self.micrograph.shape)
+        else:
+            # A turned view cannot simply be moved inside; it is shrunk to
+            # fit, and if that leaves nothing to gain the whole micrograph
+            # is shown.
+            aspect = None
+            target = target.fitted(self.micrograph.shape)
+            current = self.viewport
+            if factor < 1.0 and target.width * target.height <= \
+                    1.001 * current.width * current.height:
+                target = whole
+        new = None if target == whole else target
+        if new == self.viewport:
+            return False                    # nothing to gain (None == None: the whole micrograph)
+
+        region = self._absolute_raw(self.panel.roi)
+        line = self.panel.line
+        ends = None
+        if line is not None:
+            ends = [self._absolute_point(*line.point(end)) for end in ruler.ENDS]
+        previous, self.viewport = self.viewport, new
+        try:
+            # The wheel may bring many steps in a row: a large picture is
+            # drawn in the quick way until it comes to rest.
+            self._show_viewport(quick=True)
+        except ValueError as error:
+            self.viewport = previous
+            self._set_status(u"Cannot zoom: %s" % error)
+            return False
+        self._wheel_aspect = aspect if new is not None else None
+        self._restore_selection(region, ends)
+        self._show_readout()
+        return True
+
+    def _restore_selection(self, region, ends):
+        """After the view has changed: select *region* (in micrograph
+        coordinates) again as far as it lies in the new view, and put the
+        measuring line with the end points *ends* back if it is inside."""
+        shape = self.gray.shape
+        view = roi.RotatedRect.full(shape)
+        if self.viewport is not None:
+            region = region.relative_to(self.viewport, shape)
+        if region.inside(shape, tolerance=0.5):
+            self.panel.set_roi(region)
+        elif region.quarter_turns is not None:
+            # Parallel to the view: the part of it that is inside.
+            x0, y0, x1, y1 = region.bounds()
+            x0, y0 = max(x0, 0.0), max(y0, 0.0)
+            x1, y1 = min(x1, float(shape[1])), min(y1, float(shape[0]))
+            if x1 - x0 >= MIN_VIEW and y1 - y0 >= MIN_VIEW:
+                turns = region.quarter_turns
+                across, down = (y1 - y0, x1 - x0) if turns % 2 else (x1 - x0, y1 - y0)
+                self.panel.set_roi(roi.RotatedRect(0.5 * (x0 + x1), 0.5 * (y0 + y1), across, down,
+                                                   region.angle))
+            else:
+                self.panel.set_roi(view)
+        # (A turned region that does not fit is given up: the whole view,
+        # which show_image has selected already.)
+        if ends is not None:
+            points = [self._view_point(*point) for point in ends]
+            if all(-0.5 <= px <= shape[1] + 0.5 and -0.5 <= py <= shape[0] + 0.5
+                   for px, py in points):
+                self.panel.set_line(ruler.Ruler(points[0][0], points[0][1],
+                                                points[1][0], points[1][1]))
+
+    def _absolute_raw(self, rect):
+        """A rectangle of the current view in micrograph coordinates, as it
+        is (it may reach outside the micrograph)."""
+        if self.viewport is None:
+            return rect.copy()
+        return rect.within(self.viewport, self.gray.shape)
+
+    def _absolute_point(self, x, y):
+        """A point of the current view in micrograph coordinates."""
+        if self.viewport is None:
+            return x, y
+        rows, columns = self.gray.shape
+        return self.viewport.from_local(x - 0.5 * columns, y - 0.5 * rows)
+
+    def _view_point(self, x, y):
+        """A point of the micrograph in the coordinates of the current view."""
+        if self.viewport is None:
+            return x, y
+        rows, columns = self.gray.shape
+        a, b = self.viewport.to_local(x, y)
+        return a + 0.5 * columns, b + 0.5 * rows
+
     def set_auto_contrast(self, enabled):
         """Switch between the image as saved and automatic brightness/contrast."""
         self.auto_contrast = bool(enabled)
         self.view.set_auto_contrast(self.auto_contrast)
         if self.gray is not None:
             self.panel.set_limits(*self._display_limits())
+
+    def calibrate_dialog(self):
+        """Check or change the pixel size in a dialog.  Reserved: the dialog
+        does not exist yet, and the view keeps its button disabled."""
 
     def reset_roi(self):
         """Select everything that is displayed (the whole viewport) again."""
@@ -428,8 +597,10 @@ class Controller(object):
             return rect
         return rect.within(self.viewport, self.gray.shape).fitted(self.micrograph.shape)
 
-    def _show_viewport(self):
+    def _show_viewport(self, quick=False):
         """Display the viewport, select all of it, and refresh every text.
+        With *quick*, a large picture is first shown simplified (see
+        ``ImagePanel.show_image``).
 
         Raises :class:`ValueError` (leaving the display as it is) if the
         viewport cannot be cut out of the micrograph.
@@ -439,7 +610,7 @@ class Controller(object):
         else:
             gray = roi.extract(self.micrograph, self.viewport)
         self.gray = gray
-        self.panel.show_image(gray, self._display_limits())
+        self.panel.show_image(gray, self._display_limits(), quick)
         self._show_readout()
         self._set_status(u"")
 

@@ -44,6 +44,7 @@ CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_ne
 LABELS = {
     "open": u"&Open...",
     "full": u"&Full viewport",
+    "calibrate": u"Ca&librate...",
     "contrast": u"Auto &contrast",
     "physical": u"&Physical unit",
     "analyze": u"&Analyze",
@@ -107,7 +108,10 @@ class View(object):
     file dropped on the window  ``open_image(path)``
     "Auto contrast" toggled     ``set_auto_contrast(bool)``
     "Physical unit" toggled     ``set_physical_unit(bool)``
-    "Full viewport" button      ``reset_roi()``
+    "Full viewport" button      ``reset_roi()`` (the image panel calls it for a
+                                middle click on the image as well)
+    "Calibrate..." button       ``calibrate_dialog()`` (reserved; the button is
+                                disabled until that dialog exists)
     double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
     result menu "Integration"   ``set_weighting(int)``
@@ -135,6 +139,11 @@ class View(object):
 
     def set_title(self, text):
         """Set the title of the main window."""
+        raise NotImplementedError
+
+    def set_path(self, path):
+        """Show the full path of the image file in the read-only field at the
+        beginning of the row of controls (``""``: no image)."""
         raise NotImplementedError
 
     # -- canvases ----------------------------------------------------------
