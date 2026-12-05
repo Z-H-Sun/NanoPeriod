@@ -16,7 +16,8 @@ tested for the shape of a scale bar:
 * a **plain bar**: a solid rectangle at least three times wider than high.
 
 Lines that span (almost) the whole panel are frame lines and are ignored, and
-the line of a bar must be drawn in a single colour.
+the line of a bar must be drawn in a single colour (within the noise of the
+panel, if the image went through lossy compression).
 
 How long is a capped bar?
 -------------------------
@@ -39,6 +40,15 @@ the built-in reader (:mod:`glyphs`).
 A bar candidate whose label can be read is preferred over one that merely
 looks like a bar, which protects against logos and rules being mistaken for
 the scale bar.
+
+Turned images
+-------------
+An image turned by a multiple of 90 degrees has its panel on another side,
+with the text upside down or running up or down.  A panel wider than high
+is therefore read as it is and, failing that, upside down; one higher than
+wide turned by a quarter either way.  The pixels are only rearranged
+(``np.rot90``), so the bar's length is measured exactly as in an upright
+image.  An image turned by another angle is not handled.
 """
 
 import numpy as np
@@ -71,8 +81,10 @@ class ScaleBar(object):
     ----------
     x0, x1 : float
         The two ends of the measured length (tick centres for a capped bar).
+        For a panel that had to be turned to be read (*quarter_turns* not 0)
+        they are measured along the bar in the turned panel, not in the frame.
     y : float
-        Vertical centre of the horizontal line.
+        Vertical centre of the horizontal line (likewise).
     rect : Rect
         Bounding box of the whole bar graphic, ticks included.
     capped : bool
@@ -81,9 +93,13 @@ class ScaleBar(object):
         What the label says, if it could be read.
     label_rect : Rect or None
         Where the label was found.
+    quarter_turns : int
+        How the panel was turned to read it, in quarter turns
+        counter-clockwise (``np.rot90``): 0 as stored, 2 for an image that is
+        upside down, 1 or 3 for one lying on its side.
     """
 
-    def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None):
+    def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None, quarter_turns=0):
         self.x0 = float(x0)
         self.x1 = float(x1)
         self.y = float(y)
@@ -91,6 +107,7 @@ class ScaleBar(object):
         self.capped = bool(capped)
         self.label = label
         self.label_rect = label_rect
+        self.quarter_turns = int(quarter_turns)
 
     @property
     def length_px(self):
@@ -193,7 +210,31 @@ def _bar_shape(component):
     return True, 0.5 * caps[0], width - 0.5 * caps[1], centre
 
 
-def find_bar_candidates(ink, codes):
+#: After lossy compression the line of a bar may vary by this fraction of
+#: its contrast to the background (ringing grows with the contrast) ...
+LINE_RINGING = 0.25
+
+
+def _one_colour(codes, rgb, tolerance, background=None):
+    """True if the pixels of a bar's line are one colour.
+
+    Exactly one colour code for a panel as saved (*tolerance* 0).  For a
+    lossily compressed panel, every channel of *rgb* may vary by twice the
+    panel's noise (*tolerance*, 8-bit levels) or by :data:`LINE_RINGING`
+    times the line's contrast to the *background* colour, whichever is more.
+    """
+    if tolerance <= 0 or rgb is None:
+        return np.unique(codes).size == 1
+    colours = rgb.reshape(-1, rgb.shape[-1]).astype(np.int16)
+    spread = (colours.max(axis=0) - colours.min(axis=0)).max()
+    allowed = 2 * tolerance
+    if background is not None:
+        contrast = np.abs(np.median(colours, axis=0) - np.asarray(background, dtype=np.int16)).max()
+        allowed = max(allowed, LINE_RINGING * contrast)
+    return bool(spread <= allowed)
+
+
+def find_bar_candidates(ink, codes, rgb=None, tolerance=0, background=None):
     """Find everything in a panel that is shaped like a scale bar.
 
     Parameters
@@ -202,6 +243,14 @@ def find_bar_candidates(ink, codes):
         Ink mask of the panel (:func:`ink_mask`).
     codes : ndarray of int, shape (h, w)
         Colour codes of the panel.
+    rgb : ndarray of uint8, shape (h, w, 3), optional
+        Colours of the panel; needed with *tolerance*.
+    tolerance : int
+        Noise of the panel in 8-bit levels (``DataBar.tolerance``).  0 (the
+        default): the line of a bar must be exactly one colour; otherwise it
+        may vary a little (see :func:`_one_colour`).
+    background : sequence of 3 ints, optional
+        Background colour of the panel, for the contrast of the line.
 
     Returns
     -------
@@ -232,8 +281,13 @@ def find_bar_candidates(ink, codes):
         if shape is None:
             continue
         capped, x0, x1, y = shape
-        line = codes[box][int(y - 0.5)] if capped else codes[box][component]
-        if np.unique(line).size != 1:
+        if capped:
+            line = codes[box][int(y - 0.5)]
+            colours = rgb[box][int(y - 0.5)] if rgb is not None else None
+        else:
+            line = codes[box][component]
+            colours = rgb[box][component] if rgb is not None else None
+        if not _one_colour(line, colours, tolerance, background):
             continue                              # the line is not one colour
         candidates.append({"capped": capped, "x0": box[1].start + x0, "x1": box[1].start + x1,
                            "y": box[0].start + y, "box": box, "label": index + 1})
@@ -359,36 +413,84 @@ def find_scalebar(image, layout, classifier=None):
     """
     best, best_rank = None, -1
     for panel in layout.panels:
-        region = panel.rect.slices
-        rgb = image.rgb(region)
-        codes = image.codes[region]
-        background = rgb[codes == panel.background][0]
-        ink = ink_mask(rgb, background)
-        candidates, labels, frames = find_bar_candidates(ink, codes)
-        writing = ink & ~np.isin(labels, frames)
-        for candidate in candidates[:MAX_CANDIDATES]:
-            text = writing & (labels != candidate["label"])
-            reading, label_rect = None, None
-            for zone, anchor in _search_zones(candidate["box"], ink.shape):
-                for mask, rect in _label_clusters(text, zone, anchor):
-                    attempt = glyphs.read_label(mask, classifier)
-                    if attempt is None:
-                        continue
-                    if reading is None or (attempt.confident and not reading.confident):
-                        reading = attempt
-                        label_rect = rect.shifted(panel.rect.x0, panel.rect.y0)
-                    if reading.confident:
-                        break
-                if reading is not None and reading.confident:
-                    break
-            rank = 0 if reading is None else (2 if reading.confident else 1)
+        # A wide panel is read as it is, else upside down; a tall one turned
+        # by a quarter either way.  (The image may have been turned by a
+        # multiple of 90 degrees; the bar's length does not change.)
+        turns = (0, 2) if panel.rect.width >= panel.rect.height else (1, 3)
+        for quarter_turns in turns:
+            bar, rank = _read_panel(image, panel, quarter_turns, classifier)
             if rank > best_rank:
-                box = candidate["box"]
-                best_rank = rank
-                best = ScaleBar(panel.rect.x0 + candidate["x0"], panel.rect.x0 + candidate["x1"],
-                                panel.rect.y0 + candidate["y"],
-                                Rect.from_slices(box).shifted(panel.rect.x0, panel.rect.y0),
-                                candidate["capped"], reading, label_rect)
+                best, best_rank = bar, rank
             if best_rank == 2:
                 return best
     return best
+
+
+def _read_panel(image, panel, quarter_turns, classifier):
+    """Find and read the scale bar of one panel, turned by *quarter_turns*
+    times 90 degrees counter-clockwise (``np.rot90``: the pixels are only
+    rearranged, nothing is resampled).
+
+    Returns
+    -------
+    (ScaleBar or None, int)
+        The best bar of this panel and how good it is: 2 with a confidently
+        read label, 1 with a doubtful one, 0 without, -1 if there is none.
+    """
+    region = panel.rect.slices
+    rgb = np.ascontiguousarray(np.rot90(image.rgb(region), quarter_turns))
+    codes = np.ascontiguousarray(np.rot90(image.codes[region], quarter_turns))
+    shape = (panel.rect.height, panel.rect.width)
+
+    def to_frame(rect):
+        return _turned_back(rect, quarter_turns, shape).shifted(panel.rect.x0, panel.rect.y0)
+
+    background = rgb[codes == panel.background][0]
+    ink = ink_mask(rgb, background)
+    candidates, labels, frames = find_bar_candidates(
+        ink, codes, rgb, getattr(panel, "tolerance", 0), background)
+    writing = ink & ~np.isin(labels, frames)
+    best, best_rank = None, -1
+    for candidate in candidates[:MAX_CANDIDATES]:
+        text = writing & (labels != candidate["label"])
+        reading, label_rect = None, None
+        for zone, anchor in _search_zones(candidate["box"], ink.shape):
+            for mask, rect in _label_clusters(text, zone, anchor):
+                attempt = glyphs.read_label(mask, classifier)
+                if attempt is None:
+                    continue
+                if reading is None or (attempt.confident and not reading.confident):
+                    reading = attempt
+                    label_rect = to_frame(rect)
+                if reading.confident:
+                    break
+            if reading is not None and reading.confident:
+                break
+        rank = 0 if reading is None else (2 if reading.confident else 1)
+        if rank > best_rank:
+            best_rank = rank
+            if quarter_turns == 0:
+                x0, x1, y = (panel.rect.x0 + candidate["x0"], panel.rect.x0 + candidate["x1"],
+                             panel.rect.y0 + candidate["y"])
+            else:
+                x0, x1, y = candidate["x0"], candidate["x1"], candidate["y"]
+            best = ScaleBar(x0, x1, y, to_frame(Rect.from_slices(candidate["box"])),
+                            candidate["capped"], reading, label_rect, quarter_turns)
+        if best_rank == 2:
+            break
+    return best, best_rank
+
+
+def _turned_back(rect, quarter_turns, shape):
+    """Where a rectangle of a panel turned by ``np.rot90(panel, quarter_turns)``
+    lies in the panel as stored (shape ``(height, width)``)."""
+    height, width = shape
+    x0, y0, x1, y1 = rect.x0, rect.y0, rect.x1, rect.y1
+    quarter_turns %= 4
+    if quarter_turns == 1:          # turned[r, c] = panel[c, width - 1 - r]
+        return Rect(width - y1, x0, width - y0, x1)
+    if quarter_turns == 2:          # turned[r, c] = panel[height - 1 - r, width - 1 - c]
+        return Rect(width - x1, height - y1, width - x0, height - y0)
+    if quarter_turns == 3:          # turned[r, c] = panel[height - 1 - c, r]
+        return Rect(y0, height - x1, y1, height - x0)
+    return rect

@@ -130,8 +130,8 @@ Each step is documented in detail at the top of its module.
 |---|---|---|
 | Loading | `sem_image.py` | Palette indices are translated through the palette: SmartSEM replaces some entries of the gray ramp by annotation colors, so an index is not a gray level. |
 | Pixel size from metadata | `metadata.py` | TIFF tag 34118. `Image Pixel Size` describes the saved picture. `Pixel Size` and the numeric preamble refer to a 1024-pixel-wide frame and are rescaled by 1024 / image width; the preamble then supplies seven significant digits. |
-| Annotation panel | `databar.py` | Rendered graphics consist of long runs of *exactly* equal pixels, detector noise does not. Panels are rectangles of such "flat" pixels with sharp straight edges, wherever they are and whatever their color; the largest rectangle avoiding them is the micrograph. |
-| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), measured between the tick centers; the label is the nearest text cluster. |
+| Annotation panel | `databar.py` | A panel is a band of one gray level (exactly as saved by the instrument, within a few levels after JPEG compression, the noise being measured on the panel itself) with sharp straight edges and text on it, wherever it is and whatever its color. Uniformity is judged over windows of at least three 8 x 8 compression blocks, because compression smooths a quiet micrograph within single blocks; smooth parts of the micrograph are told apart by the edges and by the text, since the scale bar and the information texts always lie on the panel. The largest rectangle avoiding the panels is the micrograph. |
+| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), drawn in one color (allowing for compression noise), measured between the tick centers; the label is the nearest text cluster. An image turned by 90, 180 or 270 degrees is read too: a panel wider than high is read as it is and else upside down, a higher one turned a quarter either way; the pixels are only rearranged, so the length is measured as exactly as upright. |
 | Label reading | `glyphs.py` | A small built-in reader for `<number> <unit>`: a softmax classifier decides, prototype matching verifies, a grammar and a mild round-number prior combine the glyphs. Doubtful readings are flagged, not trusted. |
 | Calibration | `calibration.py` | user value > metadata > scale bar > none (pixels); metadata and scale bar are cross-checked. |
 | Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
@@ -197,8 +197,22 @@ which writes `shot.png` and `shot_result.png` and exits.
 
 * Metadata is read for Zeiss SmartSEM TIFFs only (other vendors fall back to
   the scale bar).
-* The panel detector needs lossless files; JPEG compression destroys the
-  exact uniformity it relies on.
+* The annotation panel may not be found, and the whole frame is then
+  analyzed, for
+  * panels whose background is not one gray level (a gradient or a texture);
+  * annotations drawn directly onto the micrograph without a panel behind
+    them;
+  * very heavy compression (well below JPEG quality 50), which blurs the
+    panel's edges and text; a one-pixel frame line around the panel may
+    then be left with the micrograph, and a thin colored scale bar may lose
+    its color (JPEG stores color at half resolution) and not be found.
+* A smooth part of the micrograph with a straight edge and a few sharp,
+  high-contrast specks on it could be taken for a panel.
+* Tilted images, turned by an angle other than a multiple of 90 degrees
+  (even by a degree or two): the panel is then no longer an upright band,
+  so neither it nor the scale bar is found, and the whole frame is analyzed
+  (with whatever filled the corners of the turned picture).  Turn such an
+  image back first, or enter the pixel size (`--pixel-size`).
 * Scale bars drawn as a ruler of dots, or split by their label, are not
   recognized.
 * One pixel size is used for both axes; a tilted stage without tilt

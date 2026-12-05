@@ -696,6 +696,23 @@ class QtView(View):
             _CURSORS[key] = cursor
         self.canvas.setCursor(_CURSORS[key])
 
+    def interface_font(self):
+        # The family actually used for the widgets, not the one asked for.
+        return QtGui.QFontInfo(QtWidgets.QApplication.font()).family() or None
+
+    def set_busy(self, busy):
+        # An application-wide override cursor: over every window and widget,
+        # until it is restored (once per override).
+        busy = bool(busy)
+        if busy == getattr(self, "_busy", False):
+            return
+        self._busy = busy
+        if busy:
+            QtWidgets.QApplication.setOverrideCursor(
+                QtGui.QCursor(qt.qt_enum("CursorShape", "WaitCursor")))
+        else:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
     def _screen_changed(self, screen=None):
         """The window moved to another monitor: use the cursor image made for
         its scaling."""
@@ -1035,8 +1052,20 @@ class QtBackend(Backend):
     def call_later(self, milliseconds, function):
         QtCore.QTimer.singleShot(int(milliseconds), function)
 
-    def process_events(self):
-        self.application.processEvents()
+    def process_events(self, user_input=True):
+        if user_input:
+            self.application.processEvents()
+        else:
+            self.application.processEvents(
+                qt.enum(QtCore.QEventLoop, "ProcessEventsFlag", "ExcludeUserInputEvents"))
+
+    def double_click_interval(self):
+        # Qt knows the platform's setting on Windows, macOS and the usual
+        # Linux desktops, and has a default of its own elsewhere.
+        hints = getattr(self.application, "styleHints", None)
+        if hints is not None:
+            return int(hints().mouseDoubleClickInterval())
+        return int(QtWidgets.QApplication.doubleClickInterval())   # Qt 4
 
     def quit(self):
         self.application.quit()

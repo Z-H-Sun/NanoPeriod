@@ -90,11 +90,13 @@ real picture returns :data:`SETTLE_MS` after the last change of size.
 
 import math
 
+import matplotlib
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
 
+import plotting
 import ruler
 from roi import CORNERS, SIDES, RoiInteraction, resize_direction
 
@@ -358,11 +360,42 @@ class ImagePanel(object):
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
-    def _show_hint(self):
+    def _show_hint(self, text=EMPTY_HINT):
+        """The canvas without an image: *text* on the dark background, in
+        the font of the user interface (see :meth:`gui_base.View.interface_font`)."""
         self.ax.clear()
         self.ax.set_axis_off()
-        self.ax.text(0.5, 0.5, EMPTY_HINT, transform=self.ax.transAxes, ha="center",
-                     va="center", color=HINT_COLOR, fontsize=13)
+        options = {}
+        family = self.view.interface_font()
+        # Only a font Matplotlib knows (otherwise it would warn), with its
+        # default behind it for any letter the font lacks (Matplotlib 3.6+
+        # falls back letter by letter).
+        if family and family in plotting.font_families():
+            options["family"] = [family] + list(matplotlib.rcParams["font.family"])
+        self.ax.text(0.5, 0.5, text, transform=self.ax.transAxes, ha="center",
+                     va="center", color=HINT_COLOR, fontsize=13, **options)
+
+    def clear(self, text=EMPTY_HINT):
+        """Drop the image, and everything shown on it, as before the first
+        image: the canvas shows *text* (by default the start screen's hint),
+        and it is drawn at once.
+
+        Used while a slow image loads (the old image must go anyway, and
+        its memory is freed), and when that fails.
+        """
+        self._settle_timer.stop()
+        self.interaction = None
+        self.ruler = None
+        self._image = None
+        self._overlay = []
+        self._background = None
+        self._gesture = self._button = None
+        self._hot_roi = self._hot_line = False
+        self._shape = self._data = self._interpolation = self._preview = None
+        self._previewing = False
+        self._context = None
+        self._show_hint(text)
+        self.canvas.draw()
 
     def _fit_view(self):
         """Set the view limits so that the image is as large as possible:

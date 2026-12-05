@@ -205,6 +205,109 @@ def test_no_false_panels():
     assert layout.panels == [] and layout.content == Rect(0, 0, 120, 100)
 
 
+def _jpeg(frame, quality):
+    """*frame* (RGB) after a round trip through JPEG at *quality*."""
+    import io
+    buffer = io.BytesIO()
+    Image.fromarray(frame).save(buffer, "JPEG", quality=quality)
+    return np.asarray(Image.open(io.BytesIO(buffer.getvalue())).convert("RGB")).copy()
+
+
+def test_window_spans_several_compression_blocks():
+    """The near-flat window scales with the image like the run length, but
+    never drops below three 8 x 8 compression blocks."""
+    assert databar.default_window((768, 1024)) == 24
+    assert databar.default_window((240, 400)) == 24
+    assert databar.default_window((3072, 4096)) == 48
+    assert databar.default_frame_lines((768, 1024)) == 2
+    assert databar.default_frame_lines((3072, 4096)) == 6
+    levels = np.full((30, 40), 200, dtype=np.int16)
+    # A slope of one level per pixel in both directions: no window of 9 is flat.
+    levels[:, 20:] += np.add.outer(np.arange(30), np.arange(20)).astype(np.int16)
+    flat = databar.near_flat_mask(levels, 9, 3)
+    assert flat[:, :20].all() and not flat[:, 30:].any()
+
+
+@pytest.mark.parametrize("quality", [90, 50, 25])
+def test_panel_and_bar_survive_jpeg(quality):
+    """After lossy compression the panel background is no longer exactly one
+    colour; it is found all the same, frame included, and so is the bar."""
+    micro = synthetic.noise((240, 400), seed=21)
+    panel = synthetic.render_panel(400, 60, label=u"200 nm", bar_pixels=48, bar_color=(0, 0, 0))
+    image = SEMImage.from_array(_jpeg(synthetic.compose(micro, panel), quality))
+    layout = databar.analyze_layout(image.codes)
+    # Its frame (1 px, black) belongs to it; only under very heavy compression,
+    # when the frame is smeared into the rows beside it, may it stay behind.
+    expected = (240, 241) if quality < 50 else (240,)
+    assert len(layout.panels) == 1 and layout.panels[0].rect.y0 in expected
+    assert layout.content == Rect(0, 0, 400, layout.panels[0].rect.y0)
+    assert layout.panels[0].tolerance > 0
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar is not None and bar.length_px == pytest.approx(48.0)
+
+
+def test_panel_beside_a_quiet_micrograph_after_jpeg():
+    """A quiet micrograph comes out smooth over whole compression blocks; it
+    must neither merge with the panel nor pass as one itself."""
+    micro = synthetic.noise((240, 400), mean=200.0, sigma=2.0, seed=22)
+    panel = synthetic.render_panel(400, 60)
+    image = SEMImage.from_array(_jpeg(synthetic.compose(micro, panel), 50))
+    layout = databar.analyze_layout(image.codes)
+    assert [p.rect for p in layout.panels] == [Rect(0, 240, 400, 300)]
+
+
+def test_smooth_area_without_text_is_not_a_panel():
+    """The vacuum above a cross-section is uniform and has a straight edge,
+    but nothing is written on it (the scale bar and the texts are on the
+    panel): it stays, as stored and after JPEG."""
+    micro = synthetic.noise((300, 400), seed=23)
+    rng = np.random.RandomState(23)
+    micro[:110] = np.clip(253 + rng.normal(0, 1.0, (110, 400)), 0, 255).astype(np.uint8)
+    frame = synthetic.compose(micro, synthetic.render_panel(400, 60))
+    for picture in (frame, _jpeg(frame, 50)):
+        layout = databar.analyze_layout(SEMImage.from_array(picture).codes)
+        assert [p.rect for p in layout.panels] == [Rect(0, 300, 400, 360)]
+        assert layout.content == Rect(0, 0, 400, 300)
+
+
+def test_thick_frame_belongs_to_the_panel():
+    """Larger images have frames several pixels thick around the panel (up
+    to ``default_frame_lines``: 2 px here, 4 px in a 4096 x 3072 Zeiss
+    image); a thicker uniform stretch is not a frame."""
+    micro = synthetic.noise((800, 1200), seed=24)
+    panel = synthetic.render_panel(1200, 120, frame=False)
+    panel[:2] = 0                                            # a 2 px frame on top ...
+    panel[-2:] = 0                                           # ... and at the bottom
+    image = SEMImage.from_array(synthetic.compose(micro, panel))
+    layout = databar.analyze_layout(image.codes)
+    assert [p.rect for p in layout.panels] == [Rect(0, 800, 1200, 920)]
+    assert layout.panels[0].tolerance == 0                   # stored without loss
+    panel[:6] = 0                                            # 6 px: too thick for a frame
+    layout = databar.analyze_layout(SEMImage.from_array(synthetic.compose(micro, panel)).codes)
+    assert [p.rect.y0 for p in layout.panels] == [806]
+
+
+def test_deep_image_uses_its_grey_levels():
+    """A 16-bit frame: the codes are raw values, the grey levels are passed."""
+    micro = synthetic.noise((240, 400), seed=25)
+    frame = synthetic.compose(micro, synthetic.render_panel(400, 60))[..., 0].astype(np.uint16) * 257
+    image = SEMImage.from_array(frame)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    assert layout.content == Rect(0, 0, 400, 240)
+
+
+def test_bar_line_colour_tolerance():
+    """Exactly one colour for a panel as stored; within the noise, or a
+    quarter of the line's contrast, after lossy compression."""
+    line = np.array([[0, 0, 0], [2, 2, 2], [1, 1, 1]], dtype=np.uint8)
+    codes = (line[:, 0].astype(np.int32) << 16) | (line[:, 1].astype(np.int32) << 8) | line[:, 2]
+    assert not scalebar._one_colour(codes, line, 0)
+    assert scalebar._one_colour(codes, line, 1)
+    rung = np.array([[0, 0, 0], [40, 40, 40]], dtype=np.uint8)
+    assert scalebar._one_colour(codes[:2], rung, 3, background=(255, 255, 255))
+    assert not scalebar._one_colour(codes[:2], rung, 3, background=(60, 60, 60))
+
+
 def test_largest_free_rect():
     assert largest_free_rect((100, 200), []) == Rect(0, 0, 200, 100)
     assert largest_free_rect((100, 200), [Rect(0, 80, 199, 99)]) == Rect(0, 0, 200, 80)
@@ -252,6 +355,44 @@ def test_bar_geometry(options, length):
     assert bar is not None and bar.capped == options["capped"]
     assert bar.length_px == pytest.approx(length)
     assert bar.label is not None and bar.label.text == "200 nm"
+
+
+@pytest.mark.parametrize("turns", [1, 2, 3])
+def test_scalebar_of_a_turned_image(turns):
+    """An image turned by 90, 180 or 270 degrees: the panel is on another
+    side and its text sideways or upside down; it is read all the same, the
+    bar is as long as upright, and where it lies is told in the frame."""
+    micro = synthetic.noise((220, 420), seed=5)
+    frame = synthetic.compose(micro, synthetic.render_panel(420, label=u"200 nm", bar_pixels=48))
+    upright = SEMImage.from_array(frame)
+    first = scalebar.find_scalebar(upright, databar.analyze_layout(upright.codes))
+    assert first.quarter_turns == 0
+    image = SEMImage.from_array(np.ascontiguousarray(np.rot90(frame, turns)))
+    bar = scalebar.find_scalebar(image, databar.analyze_layout(image.codes))
+    assert bar is not None and bar.label is not None and bar.label.confident
+    assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(48.0)
+    assert bar.quarter_turns == (4 - turns) % 4              # turned back to be read
+    # Its box in the frame: the upright box, turned along with the image.
+    for rect, upright_rect in ((bar.rect, first.rect), (bar.label_rect, first.label_rect)):
+        mask = np.zeros(frame.shape[:2], dtype=bool)
+        mask[upright_rect.slices] = True
+        rows, cols = np.nonzero(np.rot90(mask, turns))
+        assert rect == Rect(cols.min(), rows.min(), cols.max() + 1, rows.max() + 1)
+
+
+def test_turned_sample():
+    """``rot_test1.tif``: a Zeiss image turned by 180 degrees (skipped if absent)."""
+    import os
+    from conftest import SAMPLE_DIR
+    path = os.path.join(SAMPLE_DIR, "rot_test1.tif")
+    if not os.path.exists(path):
+        pytest.skip("sample image rot_test1.tif is not available")
+    image = SEMImage.load(path)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    assert layout.content == Rect(0, 66, 1024, 768)          # the panel is at the top
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar.label.text == u"50 nm" and bar.label.confident and bar.length_px == 67.0
+    assert bar.quarter_turns == 2
 
 
 def test_label_reader_refuses_what_is_not_a_label():
@@ -336,3 +477,17 @@ def test_real_sample(sample):
     fallback = calibration.calibrate(image, layout)
     assert fallback.source == calibration.SOURCE_SCALEBAR
     assert fallback.nm_per_pixel == pytest.approx(nm_per_pixel, rel=0.01)
+
+
+def test_lossy_sample(lossy_sample):
+    """Images that went through JPEG: the whole panel is removed (no white
+    rows left above it, nothing else taken for a panel), and the scale bar
+    is measured and read."""
+    path, label, bar_pixels, panel_row = lossy_sample
+    image = SEMImage.load(path)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    assert layout.content == Rect(0, 0, image.width, panel_row)
+    assert len(layout.panels) == 1 and layout.panels[0].rect.y0 == panel_row
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar is not None and bar.label is not None and bar.label.confident
+    assert bar.label.text == label and bar.length_px == pytest.approx(bar_pixels)

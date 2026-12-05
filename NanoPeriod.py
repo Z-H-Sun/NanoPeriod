@@ -168,7 +168,7 @@ def run_batch(arguments):
     for path in arguments.images:
         try:
             image = SEMImage.load(path)
-            layout = databar.analyze_layout(image.codes)
+            layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
             result = spectrum.analyze(image.gray[layout.content.slices], scale.nm_per_pixel,
                                       arguments.integration)

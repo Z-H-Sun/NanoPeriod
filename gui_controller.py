@@ -16,6 +16,9 @@ Flow of ``open_image``::
     calibration.calibrate  pixel size: metadata, else scale bar, else none
     ImagePanel.show_image  display the cropped micrograph, select all of it
 
+The first three run in a thread of their own; if they take long, the canvas
+says so meanwhile (``Controller._load``).
+
 Viewport
 --------
 What the image area shows is the *viewport*: the whole micrograph at first,
@@ -50,6 +53,8 @@ like the checkbox of the main window does for the sizes there.
 
 import math
 import os
+import threading
+import time
 
 from matplotlib.colors import to_hex
 
@@ -66,6 +71,11 @@ from gui_result_panel import ResultPanel
 from sem_image import ImageLoadError, SEMImage
 
 __all__ = ["Controller", "HINT", "HINTS"]
+
+#: What the canvas says while an image takes long to load (see ``_load``).
+LOADING_TEXT = u"Loading micrograph..."
+#: How often, in seconds, the program looks whether the loading is done.
+LOADING_POLL = 0.02
 
 #: Hints for the status line, by what is under the pointer (see
 #: ``ImagePanel.on_context_changed``).  ``None`` is the pointer outside the image
@@ -218,13 +228,12 @@ class Controller(object):
         Returns
         -------
         bool
-            True on success.  On failure the previous image stays, and the
-            problem is reported through the view.
+            True on success.  On failure the problem is reported through the
+            view, and the previous image stays, unless loading took long
+            enough for it to be dropped already (see :meth:`_load`).
         """
         try:
-            image = SEMImage.load(path)
-            layout = databar.analyze_layout(image.codes)
-            scale = calibration.calibrate(image, layout, self.user_nm_per_pixel)
+            image, layout, scale = self._load(path)
         except (ImageLoadError, ValueError, OSError, MemoryError) as error:
             self.view.show_error(u"Open Image", u"%s" % error)
             return False
@@ -240,6 +249,81 @@ class Controller(object):
         self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
         self._show_viewport()
         return True
+
+    def _load(self, path):
+        """Read, crop and calibrate an image file, and say so if it takes long.
+
+        The work (no GUI involved) runs in a thread of its own while this
+        one waits for it.  If it is not done within half the system's
+        double-click interval (250 ms by default), the old image is dropped
+        and the main window looks as at the start, with :data:`LOADING_TEXT`
+        in place of the hint, and the wait cursor appears; until it is done
+        the windows are then kept painted, but mouse and keyboard input
+        waits, so that nothing can be started in the meantime.  If it then
+        fails, the start screen remains.  A quick load shows nothing at all:
+        a placeholder flashing up would look like a glitch.
+
+        Returns
+        -------
+        (SEMImage, databar.Layout, calibration.Calibration)
+
+        Raises
+        ------
+        Whatever the loading raised.
+        """
+        outcome = {}
+        user_nm_per_pixel = self.user_nm_per_pixel
+
+        def work():
+            try:
+                image = SEMImage.load(path)
+                layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+                outcome["result"] = (image, layout,
+                                     calibration.calibrate(image, layout, user_nm_per_pixel))
+            except BaseException as error:              # handed over to this thread
+                outcome["error"] = error
+
+        worker = threading.Thread(target=work, name="NanoPeriod loading")
+        worker.daemon = True                            # never keeps the program alive
+        delay = 0.5e-3 * self.backend.double_click_interval()
+        started = time.time()
+        shown = False
+        worker.start()
+        try:
+            while True:
+                worker.join(LOADING_POLL)
+                if not worker.is_alive():
+                    break
+                if not shown and time.time() - started >= delay:
+                    shown = True
+                    self.view.set_busy(True)
+                    self._forget_image(LOADING_TEXT)
+                if shown:
+                    self.backend.process_events(user_input=False)
+        finally:
+            if shown:
+                self.view.set_busy(False)
+                if "result" not in outcome:
+                    self.panel.clear()                  # back to the start screen
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["result"]
+
+    def _forget_image(self, text):
+        """Drop the image, and show the main window as at the start, with
+        *text* on the canvas.  (The result window keeps showing the last
+        analysis; that does not need the image.)"""
+        self.image = self.layout = self.calibration = None
+        self.micrograph = self.gray = self.viewport = None
+        self._wheel_aspect = None
+        self.physical_unit = False
+        self.panel.clear(text)                          # (first: the read-outs ask it)
+        self.view.set_title(u"NanoPeriod")
+        self.view.set_path(u"")
+        self.view.set_image_loaded(False)
+        self.view.set_physical_unit(False, False)
+        self._show_readout()
+        self._set_status(u"")
 
     def set_physical_unit(self, enabled):
         """Show sizes around the image in physical units (if the image is

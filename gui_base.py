@@ -188,6 +188,19 @@ class View(object):
         """Show one of the :data:`CURSORS` over the image canvas."""
         raise NotImplementedError
 
+    def interface_font(self):
+        """Family name of the font the toolkit uses for its widgets (e.g.
+        ``"Segoe UI"`` on Windows), or ``None`` if unknown.  Texts drawn on
+        the image canvas use it, so that they match the rest of the window
+        rather than Matplotlib's default (DejaVu Sans)."""
+        return None
+
+    def set_busy(self, busy):
+        """Show the wait cursor over all windows of the program (*busy*
+        True), or their own cursors again (False).  Used while a slow image
+        loads."""
+        raise NotImplementedError
+
     def shift_pressed(self, event):
         """Whether Shift was held during the Matplotlib *event*."""
         return shift_from_event(event)
@@ -400,9 +413,21 @@ class Backend(object):
         """Call *function* once, from the event loop, after a delay."""
         raise NotImplementedError
 
-    def process_events(self):
-        """Handle pending events now (used before taking a snapshot)."""
+    def process_events(self, user_input=True):
+        """Handle pending events now (used before taking a snapshot).
+
+        With *user_input* False, mouse and keyboard input stays queued and
+        only the rest is handled (painting, timers): the windows are kept up
+        to date while the program is busy, without the user starting
+        anything in the meantime.
+        """
         raise NotImplementedError
+
+    def double_click_interval(self):
+        """Longest time between the two clicks of a double click, in
+        milliseconds, as the system is set up (500 if the toolkit cannot
+        tell)."""
+        return 500
 
     def quit(self):
         """Leave the event loop."""

@@ -67,3 +67,29 @@ def sample(request):
     if not os.path.exists(path):
         pytest.skip("sample image %s is not available" % request.param)
     return (path,) + KNOWN_SAMPLES[request.param]
+
+
+#: Samples that went through JPEG on the way (8 x 8 block artefacts, panel
+#: background 250..255 instead of 255); all but the last have no metadata.
+#: file name -> (scale-bar label, bar length in px, first row of the panel)
+LOSSY_SAMPLES = {
+    "Au100PS15-DCM1.tif": ("100 nm", 45.0, 702),
+    "Au50PS8-DCM1.tif": ("100 nm", 90.0, 702),
+    "Picture1.tif": ("100 nm", 90.0, 702),
+    "Pt100PS25-CF1-2.tif": ("100 nm", 54.0, 702),
+    "Pt100PS25-CF1-3.tif": ("100 nm", 90.0, 702),
+    "Pt40PS10-CF1.tif": ("100 nm", 45.0, 702),
+    "Pt40PS10-CF1-xs.tif": ("100 nm", 90.0, 702),
+    # A cross-section whose smooth, bright top must not pass as a panel.
+    "Pt40PS10-DCM1-xs.tif": ("50 nm", 67.0, 702),
+    "Pt40PS10-DCM5.tif": ("100 nm", 45.0, 702),
+}
+
+
+@pytest.fixture(params=sorted(LOSSY_SAMPLES))
+def lossy_sample(request):
+    """Path and known facts of one lossily compressed sample (skipped if absent)."""
+    path = os.path.join(SAMPLE_DIR, request.param)
+    if not os.path.exists(path):
+        pytest.skip("sample image %s is not available" % request.param)
+    return (path,) + LOSSY_SAMPLES[request.param]

@@ -8,6 +8,7 @@ to carry modifier keys during a move).
 """
 
 import os
+import time
 
 import numpy as np
 import pytest
@@ -403,9 +404,11 @@ def test_backend_contract():
     view = gui_base.View()
     for method, arguments in (("show", ()), ("set_title", ("x",)), ("set_cursor", ("arrow",)),
                               ("ask_open_path", ("",)), ("make_result_canvas", (None,)),
-                              ("show_result", ("", "")), ("snapshot", ("x.png",))):
+                              ("show_result", ("", "")), ("snapshot", ("x.png",)),
+                              ("set_busy", (True,))):
         with pytest.raises(NotImplementedError):
             getattr(view, method)(*arguments)
+    assert gui_base.Backend().double_click_interval() == 500
 
     class Event(object):
         def __init__(self, **attributes):
@@ -418,6 +421,118 @@ def test_backend_contract():
     assert view.alt_pressed(Event(modifiers=frozenset(["alt", "shift"])))
     assert not view.alt_pressed(Event(modifiers=frozenset(["shift"])))
     assert view.alt_pressed(Event(key="alt+shift")) and not view.alt_pressed(Event(key="shift"))
+
+
+# -- loading -------------------------------------------------------------------
+def _watch_loading(view, panel):
+    """Record what the program shows while loading."""
+    shown = []
+    view_busy, clear = view.set_busy, panel.clear
+
+    def set_busy(busy):
+        shown.append(("busy", busy))
+        view_busy(busy)
+
+    def clear_canvas(*text):
+        shown.append(("canvas",) + text)
+        clear(*text)
+
+    view.set_busy, panel.clear = set_busy, clear_canvas
+    return shown
+
+
+def _slowly(monkeypatch, seconds, fail=False):
+    """Make loading an image take *seconds* (and fail, with *fail*)."""
+    import gui_controller
+    load = gui_controller.SEMImage.load
+
+    def slow_load(path):
+        time.sleep(seconds)
+        if fail:
+            raise gui_controller.ImageLoadError("Cannot read it.")
+        return load(path)
+    monkeypatch.setattr(gui_controller.SEMImage, "load", staticmethod(slow_load))
+
+
+def _canvas_texts(panel):
+    return [t.get_text() for t in panel.ax.texts]
+
+
+def test_quick_loading_shows_nothing(program, frame_path):
+    """A placeholder flashing up for a moment would look like a glitch."""
+    controller, view, panel = program
+    shown = _watch_loading(view, panel)
+    assert controller.open_image(frame_path)
+    assert shown == []
+    assert controller.backend.double_click_interval() > 0
+
+
+def test_slow_loading_says_so(program, frame_path, monkeypatch):
+    """After half the double-click interval the old image is gone, the
+    window looks as at the start with "Loading micrograph..." on the canvas,
+    and the wait cursor shows; then the new image is there."""
+    import gui_controller
+    controller, view, panel = program
+    assert controller.open_image(frame_path)
+    panel.set_roi(RotatedRect.from_bounds(10, 10, 100, 80))
+    seen = {}
+    shown = _watch_loading(view, panel)
+    process_events = controller.backend.process_events
+
+    def look_while_waiting(user_input=True):
+        if not user_input and not seen:             # the window as it is first painted
+            seen.update(image=controller.image, panel_image=panel._image,
+                        title=view.window.windowTitle(), path=view._path.text(),
+                        analyze=view._analyze.isEnabled(), region=view._roi.text(),
+                        texts=_canvas_texts(panel))
+        process_events(user_input)
+    monkeypatch.setattr(controller.backend, "process_events", look_while_waiting)
+    _slowly(monkeypatch, 0.5e-3 * controller.backend.double_click_interval() + 0.3)
+    assert controller.open_image(frame_path)
+    assert shown[0] == ("busy", True) and shown[-1] == ("busy", False)
+    assert seen == dict(image=None, panel_image=None, title=u"NanoPeriod", path=u"", analyze=False,
+                        region=u"<b>Region</b>&nbsp; " + gui_controller.NO_LINE,
+                        texts=[gui_controller.LOADING_TEXT])
+    # The new image, with the whole of it selected.
+    assert controller.image is not None and panel._image is not None
+    assert panel.roi == RotatedRect.full(controller.micrograph.shape)
+    assert _canvas_texts(panel) == []
+
+
+def test_slow_failure_returns_to_the_start_screen(program, frame_path, monkeypatch):
+    """The old image was dropped while waiting; if the new one cannot be read,
+    the start screen remains."""
+    import gui_image_panel
+    controller, view, panel = program
+    assert controller.open_image(frame_path)
+    errors = []
+    view.show_error = lambda title, message, on_result=False: errors.append(message)
+    shown = _watch_loading(view, panel)
+    _slowly(monkeypatch, 0.5e-3 * controller.backend.double_click_interval() + 0.3, fail=True)
+    assert not controller.open_image(frame_path)
+    assert errors == ["Cannot read it."] and shown[-1] == ("canvas",)
+    assert controller.image is None and panel._image is None and panel.roi is None
+    assert _canvas_texts(panel) == [gui_image_panel.EMPTY_HINT]
+    assert not view._analyze.isEnabled()
+    monkeypatch.undo()
+    assert controller.open_image(frame_path)                  # and the next one works
+
+
+def test_canvas_texts_use_the_interface_font(program):
+    """The start screen and the loading text are written in the font of the
+    widgets, if Matplotlib has it, else in Matplotlib's default."""
+    import plotting
+    controller, view, panel = program
+    family = view.interface_font()
+    assert family                                             # Qt always knows one
+    if family in plotting.font_families():                    # (off-screen it may not be)
+        assert panel.ax.texts[0].get_fontfamily()[0] == family
+    view.interface_font = lambda: u"DejaVu Sans Mono"         # shipped with Matplotlib
+    panel.clear(u"Loading micrograph...")
+    assert panel.ax.texts[0].get_fontfamily()[0] == u"DejaVu Sans Mono"
+    view.interface_font = lambda: u"No Such Font"
+    panel.clear()
+    assert u"No Such Font" not in panel.ax.texts[0].get_fontfamily()
 
 
 # -- viewport ------------------------------------------------------------------
