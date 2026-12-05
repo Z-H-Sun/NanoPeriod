@@ -145,22 +145,22 @@ def program(qtbot, tmp_path):
     view.close()
 
 
-def mouse(panel, name, x, y, button=1, shift=False, dblclick=False):
+def mouse(panel, name, x, y, button=1, shift=False, dblclick=False, alt=False):
     dx, dy = panel.ax.transData.transform((x, y))
     options = dict(button=button, dblclick=dblclick) if name == "button_press_event" \
         else dict(button=button)
+    keys = (["alt"] if alt else []) + (["shift"] if shift else [])
     try:
-        event = MouseEvent(name, panel.canvas, dx, dy, modifiers=["shift"] if shift else [],
-                           **options)
+        event = MouseEvent(name, panel.canvas, dx, dy, modifiers=keys, **options)
     except TypeError:                        # Matplotlib without the modifiers argument
-        event = MouseEvent(name, panel.canvas, dx, dy, key="shift" if shift else None, **options)
+        event = MouseEvent(name, panel.canvas, dx, dy, key="+".join(keys) or None, **options)
     panel.canvas.callbacks.process(name, event)
 
 
-def drag(panel, start, end, button=1, shift=False):
-    mouse(panel, "button_press_event", start[0], start[1], button, shift)
-    mouse(panel, "motion_notify_event", end[0], end[1], button, shift)
-    mouse(panel, "button_release_event", end[0], end[1], button, shift)
+def drag(panel, start, end, button=1, shift=False, alt=False):
+    mouse(panel, "button_press_event", start[0], start[1], button, shift, alt=alt)
+    mouse(panel, "motion_notify_event", end[0], end[1], button, shift, alt=alt)
+    mouse(panel, "button_release_event", end[0], end[1], button, shift, alt=alt)
 
 
 def test_right_drag_measures_and_reports(program):
@@ -189,6 +189,44 @@ def test_right_drag_measures_and_reports(program):
     controller.analyze()
     mouse(panel, "motion_notify_event", 30, 280)              # away from the line
     assert view._status.text().startswith("Analysis failed") and "nm |" in view._line.text()
+
+
+def test_alt_left_drag_measures_like_a_right_drag(program, qtbot):
+    """Alt + left drag draws a measuring line (a right drag is awkward on a
+    touchpad); with Shift too, it is horizontal or vertical."""
+    controller, view, panel = program
+    panel.set_roi(RotatedRect.from_bounds(100, 80, 300, 220))
+    before = panel.roi.copy()
+    drag(panel, (120, 150), (220, 150), alt=True)              # starts inside the region
+    assert panel.roi == before and panel.line is not None
+    assert panel.line.length == pytest.approx(100, abs=1.5) and abs(panel.line.angle) < 1.0
+    # Even on a side of the region, Alt + left starts a new line, as the
+    # right button does.
+    drag(panel, (300, 150), (380, 150), alt=True)
+    assert panel.roi == before and panel.line.x0 == pytest.approx(300, abs=1.5)
+    drag(panel, (150, 50), (160, 220), shift=True, alt=True)
+    assert panel.line.angle == -90 and panel.line.x0 == panel.line.x1
+    # Without Alt, the left button still draws a region.
+    drag(panel, (20, 20), (90, 70))
+    assert panel.roi != before and panel.line.angle == -90
+
+    # The same with real Qt events, whose modifiers the view asks Qt for.
+    from gui_qt import QtCore, qt
+    canvas = panel.canvas
+    ratio = panel._device_ratio()
+
+    def point(x, y):
+        dx, dy = panel.ax.transData.transform((x, y))
+        return QtCore.QPoint(int(round(dx / ratio)),
+                             int(round((panel.figure.bbox.height - dy) / ratio)))
+
+    left = qt.qt_enum("MouseButton", "LeftButton")
+    alt = qt.qt_enum("KeyboardModifier", "AltModifier")
+    qtbot.mousePress(canvas, left, alt, point(60, 260))
+    qtbot.mouseMove(canvas, point(160, 260))
+    qtbot.mouseRelease(canvas, left, alt, point(160, 260))
+    assert panel.line.length == pytest.approx(100, abs=1.5) and abs(panel.line.angle) < 1.0
+    assert panel.line.y0 == pytest.approx(260, abs=1.5)
 
 
 def test_hints_follow_the_pointer(program):
@@ -262,7 +300,8 @@ def test_quiet_and_bold_appearance(program):
     controller, view, panel = program
     panel.set_roi(RotatedRect.from_bounds(100, 80, 300, 220))
     drag(panel, (150, 150), (250, 150), button=3)
-    pixel = 72.0 / panel.figure.dpi
+    # One logical pixel, rounded to half screen pixels, in points.
+    pixel = panel._line_unit() * 72.0 / panel.figure.dpi
 
     def look(outline, border, handles):
         get = getattr(outline, "get_edgecolor", None) or outline.get_color
@@ -306,6 +345,16 @@ def test_quiet_and_bold_appearance(program):
     panel.canvas.callbacks.process("key_press_event",
                                    KeyEvent("key_press_event", panel.canvas, "escape"))
     assert panel.line == old and not panel.ruler.active
+
+
+def test_line_unit_follows_the_screen_scaling(program, monkeypatch):
+    """The outlines are one logical pixel wide, rounded to half screen
+    pixels, and never thinner than one screen pixel."""
+    controller, view, panel = program
+    for ratio, unit in ((0.75, 1.0), (1.0, 1.0), (1.25, 1.5), (1.5, 1.5),
+                        (1.75, 2.0), (2.0, 2.0), (2.5, 2.5), (3.0, 3.0)):
+        monkeypatch.setattr(panel, "_device_ratio", lambda ratio=ratio: ratio)
+        assert panel._line_unit() == unit
 
 
 def qt_cursor_shape(shape):

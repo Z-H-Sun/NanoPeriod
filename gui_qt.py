@@ -713,6 +713,15 @@ class QtView(View):
                 return held
         return View.shift_pressed(self, event)
 
+    def alt_pressed(self, event):
+        # Asked of Qt for the same reason as Shift.
+        native = getattr(event, "guiEvent", None)
+        if native is not None:
+            held = qt.alt_held(native)
+            if held is not None:
+                return held
+        return View.alt_pressed(self, event)
+
     # -- text ----------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):
         # (Rich text; the texts themselves never contain "<", ">" or "&".)

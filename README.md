@@ -42,7 +42,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | ... holding Shift | constrain it to a square |
 | drag a side | move that side (the opposite side stays put) |
 | Shift + drag a side | rotate about the center |
-| drag with the right button | draw a measuring line (replaces the old one); its length and angle appear below the image |
+| drag with the right button, or Alt + drag (easier on a touchpad) | draw a measuring line (replaces the old one); its length and angle appear below the image |
 | ... holding Shift | keep the line horizontal or vertical |
 | drag an end of the line (either button) | move that end |
 | double-click the line (either button) | remove it |

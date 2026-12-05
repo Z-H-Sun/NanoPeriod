@@ -8,15 +8,15 @@ micrograph in it, and translates Matplotlib mouse and key events into calls
 of :class:`roi.RoiInteraction` and :class:`ruler.RulerInteraction`, which
 hold the actual behaviour.
 
-Only two things are asked of the toolkit, through the view: the cursor shape
-(:meth:`gui_base.View.set_cursor`) and the state of the Shift key
-(:meth:`gui_base.View.shift_pressed`).
+Only a few things are asked of the toolkit, through the view: the cursor
+shape (:meth:`gui_base.View.set_cursor`) and the state of the Shift and Alt
+keys (:meth:`gui_base.View.shift_pressed`, :meth:`gui_base.View.alt_pressed`).
 
 Which mouse button does what
 ----------------------------
 ==============================  =============================================
 left drag                       region of interest (see :mod:`roi`)
-right drag                      draw a measuring line (see :mod:`ruler`),
+right drag, or Alt + left drag  draw a measuring line (see :mod:`ruler`),
                                 replacing the existing one
 left or right drag on an end    move that end of the line
 of the line
@@ -108,12 +108,14 @@ HOT_COLOR = "#ffb000"               # under the pointer or being dragged
 HOT_BORDER = "#101010"
 QUIET_COLOR = "#000000"             # otherwise: black dashes ...
 QUIET_BORDER = "#ffffff"            # ... on a white line
-#: Length in screen pixels of each black and each white stretch.
+#: Length in logical pixels (line widths) of each black and each white stretch.
 QUIET_DASH = 4
 HINT_COLOR = "#b8b8b8"
-#: Line widths in screen pixels when hot: the line itself, and the line with
-#: one dark pixel on either side.  (Even numbers: such a line is centred
-#: *between* two screen pixels, see ``ImagePanel._frame``.)
+#: Line widths when hot, in units of the quiet line's width (one logical
+#: pixel, rounded to half screen pixels, see ``ImagePanel._line_unit``): the
+#: line itself, and the line with one dark unit on either side.  (Even
+#: numbers: such a line is centered on the border of the region, see
+#: ``ImagePanel._frame``.)
 HOT_WIDTH = 2
 HOT_BORDER_WIDTH = 4
 #: Images with more pixels than this are shown in a simplified way while
@@ -419,22 +421,26 @@ class ImagePanel(object):
     def _place_overlay(self):
         """Put the outline artists where the region and the line are, in the
         style that fits their state."""
-        pixel = 72.0 / self.figure.dpi          # one screen pixel in points
+        # The width of the quiet line in points (Matplotlib's unit for line
+        # widths): figure.dpi already includes the screen's scaling, so
+        # 72 / dpi points are one screen pixel.
+        unit = self._line_unit() * 72.0 / self.figure.dpi
 
         def style(border, outline, handles, mark, hot):
             mark.set_visible(hot)
             if hot:
-                border.set_linewidth(HOT_BORDER_WIDTH * pixel)
-                outline.set_linewidth(HOT_WIDTH * pixel)
+                border.set_linewidth(HOT_BORDER_WIDTH * unit)
+                outline.set_linewidth(HOT_WIDTH * unit)
                 outline.set_linestyle("solid")
             else:
-                # One pixel wide, alternately black and white: black dashes
+                # One unit wide, alternately black and white: black dashes
                 # drawn over a white line.  (Dash lengths are in units of the
-                # line width, i.e. in pixels here.)
-                border.set_linewidth(1.0 * pixel)
-                outline.set_linewidth(1.0 * pixel)
-                # The frame starts on the centre of a screen pixel; half a
-                # pixel of offset puts the ends of the dashes between pixels.
+                # line width, i.e. in logical pixels here.)
+                border.set_linewidth(unit)
+                outline.set_linewidth(unit)
+                # The frame starts half a unit inside the region's border;
+                # half a unit of offset puts the ends of the dashes back on
+                # that border's grid.
                 outline.set_linestyle((0.5, (QUIET_DASH, QUIET_DASH)))
             handles.set_visible(hot)
             return (HOT_BORDER, HOT_COLOR) if hot else (QUIET_BORDER, QUIET_COLOR)
@@ -467,27 +473,28 @@ class ImagePanel(object):
         """Where the frame of a region is drawn: its corners (nw, ne, se, sw)
         in image coordinates.
 
-        For a region parallel to the image axes, the *quiet* frame (one
-        pixel wide) covers the first and the last screen column and row of
-        the region: with the borders of the region at the display
-        coordinates ``low`` and ``high``, rounded to whole pixels, these are
-        the pixels ``round(low)`` and ``round(high) - 1``, and the line runs
-        through their centres.  Where the region ends at the border of the
-        image, the border is taken where the image is actually painted (see
-        :meth:`_painted_image`), so that the frame of a region that reaches
-        the border lies on the first or last pixel that shows the image.  The
-        *hot* frame (two pixels of colour, one dark pixel on either side)
-        is centred half a pixel farther out, between that pixel and its
-        outer neighbour, so that its inner coloured pixel is the pixel of the
-        quiet frame.  Nothing is done to keep either inside the canvas.
+        For a region parallel to the image axes, the *quiet* frame (one unit
+        wide, see :meth:`_line_unit`; one screen pixel at 100 % scaling)
+        lies just inside the region, its outer edge on the region's border:
+        with the borders of the region at the display coordinates ``low``
+        and ``high``, rounded to whole pixels, the line runs half a unit
+        inside them, so that at one pixel it covers the pixels
+        ``round(low)`` and ``round(high) - 1``.  Where the region ends at the
+        border of the image, the border is taken where the image is actually
+        painted (see :meth:`_painted_image`), so that the frame of a region
+        that reaches the border lies on the first or last pixel that shows
+        the image.  The *hot* frame (two units of color, one dark unit on
+        either side) is centered on the border itself, so that its inner
+        colored unit is where the quiet frame is.  Nothing is done to keep
+        either inside the canvas.
 
         A rotated region cannot be aligned to pixels; its quiet frame is
-        moved inwards by half a screen pixel, the hot one not at all, which
-        is the same placement.
+        moved inwards by half a unit, the hot one not at all, which is the
+        same placement.
         """
         transform = self.ax.transData
         corners = transform.transform(rect.corners())           # display pixels
-        inset = 0.0 if hot else 0.5
+        inset = 0.0 if hot else 0.5 * self._line_unit()
         if rect.quarter_turns is not None:
             exact_low, exact_high = corners.min(axis=0), corners.max(axis=0)
             low = np.floor(exact_low + 0.5)                     # rounded to whole pixels
@@ -571,12 +578,24 @@ class ImagePanel(object):
         """The pick radius converted from screen pixels to image pixels."""
         origin, unit = self.ax.transData.transform([(0.0, 0.0), (1.0, 0.0)])
         scale = abs(unit[0] - origin[0])
-        # Matplotlib works in physical pixels; on a high-DPI screen one
-        # logical pixel is several of them.
+        radius = HANDLE_PIXELS * self._device_ratio()
+        return radius / scale if scale > 0 else radius
+
+    def _device_ratio(self):
+        """Screen pixels per logical pixel (1.5 at 150 % scaling).
+
+        Matplotlib works in screen (physical) pixels; on a high-DPI screen
+        one logical pixel is several of them.
+        """
         ratio = getattr(self.canvas, "device_pixel_ratio", None) or \
             getattr(self.canvas, "_dpi_ratio", None) or 1.0
-        radius = HANDLE_PIXELS * float(ratio)
-        return radius / scale if scale > 0 else radius
+        return float(ratio)
+
+    def _line_unit(self):
+        """Width of the quiet outline in screen pixels: one logical pixel,
+        rounded to half screen pixels (1 at 100 %, 1.5 at 125 % and 150 %,
+        2 at 175 % and 200 %), never less than one pixel."""
+        return max(1.0, math.floor(2.0 * self._device_ratio() + 0.5) / 2.0)
 
     def _set_cursor(self, shape):
         if shape != self._cursor:
@@ -687,10 +706,13 @@ class ImagePanel(object):
             self._update_hover()
             return
         self._update_hover()                # cursor and highlight show what this press starts
-        if event.button == 3 or part in ruler.ENDS:
+        # Alt + left button stands for the right button: a right drag is
+        # awkward on many touchpads.
+        line_button = event.button == 3 or (event.button == 1 and self.view.alt_pressed(event))
+        if line_button or part in ruler.ENDS:
             # Right button: a new line (or an end of the old one).  Left
             # button on an end of the line: move that end.
-            if self.ruler.press(x, y, tolerance, new=event.button == 3) is None:
+            if self.ruler.press(x, y, tolerance, new=line_button) is None:
                 return
             self._gesture = "ruler"
         else:

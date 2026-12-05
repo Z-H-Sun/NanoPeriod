@@ -96,11 +96,23 @@ def shift_from_event(event):
     keyboard focus.  A view may override :meth:`View.shift_pressed` with a
     more reliable, toolkit-specific test.
     """
+    return _modifier_from_event(event, "shift")
+
+
+def alt_from_event(event):
+    """Whether Alt was held during a Matplotlib event; like
+    :func:`shift_from_event`."""
+    return _modifier_from_event(event, "alt")
+
+
+def _modifier_from_event(event, name):
+    """Whether the modifier key *name* ("shift", "alt", ...) was held during
+    a Matplotlib event (see :func:`shift_from_event`)."""
     modifiers = getattr(event, "modifiers", None)
     if modifiers is not None:
-        return "shift" in modifiers
+        return name in modifiers
     key = getattr(event, "key", None) or ""
-    return "shift" in key.split("+")
+    return name in key.split("+")
 
 
 class View(object):
@@ -179,6 +191,12 @@ class View(object):
     def shift_pressed(self, event):
         """Whether Shift was held during the Matplotlib *event*."""
         return shift_from_event(event)
+
+    def alt_pressed(self, event):
+        """Whether Alt was held during the Matplotlib *event* (Alt + left
+        drag draws a measuring line, for touchpads without an easy right
+        drag)."""
+        return alt_from_event(event)
 
     # -- text --------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):

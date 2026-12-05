@@ -415,6 +415,9 @@ def test_backend_contract():
     assert not view.shift_pressed(Event(modifiers=frozenset()))
     assert view.shift_pressed(Event(key="shift")) and view.shift_pressed(Event(key="ctrl+shift"))
     assert not view.shift_pressed(Event(key=None))
+    assert view.alt_pressed(Event(modifiers=frozenset(["alt", "shift"])))
+    assert not view.alt_pressed(Event(modifiers=frozenset(["shift"])))
+    assert view.alt_pressed(Event(key="alt+shift")) and not view.alt_pressed(Event(key="shift"))
 
 
 # -- viewport ------------------------------------------------------------------
@@ -906,13 +909,14 @@ def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
         shown = np.argwhere((buffer != (46, 46, 46)).any(axis=2))       # not the surround
         assert tuple(shown.min(axis=0)[::-1]) == (low[0], buffer.shape[0] - high[1])
         assert tuple(shown.max(axis=0)[::-1] + 1) == (high[0], buffer.shape[0] - low[1])
+        half = 0.5 * panel._line_unit()         # half a pixel at 100 % scaling
         assert frame_on_screen(panel) == pytest.approx(
-            (low[0] + 0.5, low[1] + 0.5, high[0] - 0.5, high[1] - 0.5))
+            (low[0] + half, low[1] + half, high[0] - half, high[1] - half))
         assert min(low) == 0 and (high[0] == int(box.width) or high[1] == int(box.height))
         # Bold: 2 px of orange inside 4 px of dark, centred half a pixel farther
         # out, so that the inner orange pixel is the pixel of the quiet frame.
         mouse(panel, "motion_notify_event", MICRO_SHAPE[1] / 2.0, 0.2)
-        pixel = 72.0 / panel.figure.dpi
+        pixel = panel._line_unit() * 72.0 / panel.figure.dpi
         assert panel._roi_outline.get_linewidth() == pytest.approx(2 * pixel)
         assert panel._roi_border.get_linewidth() == pytest.approx(4 * pixel)
         assert frame_on_screen(panel) == pytest.approx((low[0], low[1], high[0], high[1]))
@@ -1441,7 +1445,14 @@ def test_main_window_layout(program, frame_path, qtbot):
     assert view._path.palette().color(qt.enum(roles, "ColorRole", "Base")) == \
         view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
     assert view._path.cursor().shape() == qt.qt_enum("CursorShape", "IBeamCursor")
+    # The painted background is checked with the text taken out for a moment:
+    # how far the path reaches depends on its length (the temporary folder)
+    # and on the font, which off-screen is whatever the font folder offers.
+    path = view._path.text()
+    view._path.setText("")
     picture = view._path.grab().toImage()
+    view._path.setText(path)
+    view._path.setCursorPosition(0)
     assert picture.pixelColor(picture.width() - 6, picture.height() // 2) == \
         view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
     assert not view._calibrate.isEnabled()                    # reserved for a later dialog
@@ -1450,7 +1461,12 @@ def test_main_window_layout(program, frame_path, qtbot):
     view.window.resize(100, 100)
     qtbot.wait(30)
     assert view._path.width() >= gui_qt.PATH_MINIMUM_WIDTH
-    assert view._analyze.width() < view._open.width()         # no wider than it needs
+    # No wider than its text needs.  (Compared with the text itself, not with
+    # another button: with a wide fallback font both can come out equal.)
+    metrics = view._analyze.fontMetrics()
+    advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
+    assert view._analyze.width() == advance(view._analyze.text().replace("&", "")) + \
+        gui_qt.ANALYZE_PADDING
     controller.calibrate_dialog()                             # does nothing, and does not fail
     assert "(middle click on the image)" in view._full.toolTip()
     view.window.resize(1000, 800)

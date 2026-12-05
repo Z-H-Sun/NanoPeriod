@@ -182,15 +182,25 @@ class QtBinding(object):
 
     def shift_held(self, qt_event):
         """True if Shift was down when *qt_event* (mouse or key) happened."""
+        return self._modifier_held(qt_event, "ShiftModifier")
+
+    def alt_held(self, qt_event):
+        """True if Alt was down when *qt_event* (mouse or key) happened."""
+        return self._modifier_held(qt_event, "AltModifier")
+
+    def _modifier_held(self, qt_event, name):
+        """Whether the keyboard modifier *name* (e.g. ``"ShiftModifier"``)
+        was down when *qt_event* happened, or ``None`` if the event cannot
+        tell."""
         try:
             modifiers = qt_event.modifiers()
         except (AttributeError, RuntimeError):
             return None
-        shift = self.qt_enum("KeyboardModifier", "ShiftModifier")
+        modifier = self.qt_enum("KeyboardModifier", name)
         try:
-            return bool(modifiers & shift)
+            return bool(modifiers & modifier)
         except TypeError:
-            return bool(int(modifiers) & int(shift))
+            return bool(int(modifiers) & int(modifier))
 
 
 def _already_imported():
