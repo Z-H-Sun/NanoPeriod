@@ -107,11 +107,25 @@ circle in the spectrum, and the Gaussian, the baseline and the dotted line at
 the peak position (together with its shaded band of one standard deviation)
 in the profile. Near one of them the cursor becomes a hand, and a click (left
 or right) hides it; a click on its legend entry (written fainter while the part
-is hidden) hides it or shows it again. These are
+is hidden) hides it or shows it again. This works with the toolbar's Pan or
+Zoom tool switched on as well: a drag then pans or zooms, while a click
+without moving hides or shows the part. These are
 ordinary Matplotlib lines, so their color, style and width can also be
 changed in the toolbar's "Customize" dialog (until the figure is next
 redrawn). The circle has a half-transparent white outline, which keeps it
 visible on any color map.
+
+The mouse wheel over the spectrum or its color bar changes the color range:
+turning it away from you narrows the range by 1.1× per notch, around the
+middle of the current range, to a quarter of the range first shown at most;
+turning it towards you widens it again, at most back to that first range.
+Shift+wheel, or scrolling sideways (a tilting wheel, a touchpad), moves the
+range up or down by a tenth of its width per notch, only within the first range
+(so near one of its ends, widening grows the range away from that end).
+Turning the wheel towards you far enough therefore always brings back the
+first range. The labels of the color bar keep the same number of decimals all
+the while. The range stays while the same spectrum is redrawn (another menu
+choice) and is shown as such in Save 2D...; a new analysis starts afresh.
 
 The same choices can be made on the command line with `--integration N`
 (0 to 3), `--logscale xy|y|none` (which axes of the profile are logarithmic)

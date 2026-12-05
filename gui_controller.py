@@ -797,7 +797,7 @@ class Controller(object):
             name = self._result_context[0]
             if self.result_panel is None:
                 # The result window keeps one figure, which is redrawn every time.
-                self.result_panel = ResultPanel(plotting.new_figure())
+                self.result_panel = ResultPanel(plotting.new_figure(), self.view)
                 self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
             self.result_panel.draw(result, name, self.profile_scale, self.colormap,
                                    self.fit_color, self.show_grid, self.show_legend,

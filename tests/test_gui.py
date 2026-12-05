@@ -898,15 +898,41 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch):
     with pytest.raises(ValueError):
         results.set_visible("data", False)
 
-    # While a toolbar tool (zoom) is active the mouse belongs to it.
+    # While a toolbar tool (zoom, pan) is active, a drag belongs to the tool,
+    # but a click still hides or shows a part, and the hand still says so.
     results.set_visible("baseline", True)
     canvas.draw()
-    view._result_toolbar.zoom()
-    x, y = on_line("baseline")
-    result_mouse(canvas, "button_press_event", x, y, 1)
-    result_mouse(canvas, "button_release_event", x, y, 1)
-    assert "baseline" not in results.hidden
-    view._result_toolbar.zoom()
+    toolbar = view._result_toolbar
+    profile = results.figure.nanoperiod_axes[1]
+    # (Matplotlib takes a motion for a drag until it has seen a release.)
+    result_mouse(canvas, "button_release_event", 3, 3, 3)
+    for tool, cursor in ((toolbar.zoom, cursors.SELECT_REGION), (toolbar.pan, cursors.MOVE)):
+        tool()
+        x, y = on_line("baseline")
+        result_mouse(canvas, "motion_notify_event", x, y + 40)
+        result_mouse(canvas, "motion_notify_event", x, y)
+        assert shown[-1] == cursors.HAND
+        result_mouse(canvas, "motion_notify_event", x, y + 40)
+        assert shown[-1] == cursor                            # the tool's own cursor again
+        limits = profile.get_xlim(), profile.get_ylim()
+        result_mouse(canvas, "button_press_event", x, y, 1)
+        result_mouse(canvas, "button_release_event", x + 2, y - 2, 1)
+        assert "baseline" in results.hidden
+        assert profile.get_xlim() == pytest.approx(limits[0], rel=0.02)   # (pan: hardly moved)
+        x, y = on_legend("baseline")
+        result_mouse(canvas, "button_press_event", x, y, 3)
+        result_mouse(canvas, "button_release_event", x, y, 3)
+        assert "baseline" not in results.hidden
+        canvas.draw()
+        # A drag from a line is the tool's: nothing is hidden.
+        x, y = on_line("baseline")
+        result_mouse(canvas, "button_press_event", x, y, 1)
+        result_mouse(canvas, "motion_notify_event", x + 30, y + 30, 1)
+        result_mouse(canvas, "button_release_event", x + 30, y + 30, 1)
+        assert "baseline" not in results.hidden
+        toolbar.home()
+        tool()                                                # off again
+        canvas.draw()
 
 
 def test_circle_is_a_customizable_line_with_a_stroke(loaded):
@@ -1543,6 +1569,254 @@ def test_wheel_shows_a_large_image_quickly_first(program, tmp_path, qtbot):
     # ... and so is a double click, which is a single step.
     controller.zoom(None)
     assert not panel._previewing and panel._image.get_array().shape == (1500, 1900)
+
+
+# -- the color range of the spectrum ---------------------------------------------------
+def result_wheel(canvas, x, y, step, shift=False):
+    """Turn the wheel by *step* notches at the display point ``(x, y)`` of the
+    result canvas."""
+    options = {"modifiers": frozenset(["shift"])} if shift else {}
+    try:
+        event = MouseEvent("scroll_event", canvas, x, y, step=step, **options)
+    except TypeError:                                   # Matplotlib before 3.7
+        event = MouseEvent("scroll_event", canvas, x, y, step=step,
+                           key="shift" if shift else None)
+    canvas.callbacks.process("scroll_event", event)
+
+
+@pytest.fixture
+def spectrum(loaded):
+    """The result window after one analysis: ``(controller, results, canvas, places)``
+    with *places* the display points in the middle of the spectrum, of its
+    color bar and of the profile."""
+    controller, view, panel = loaded
+    view._analyze.click()
+    results, canvas = controller.result_panel, view._result_canvas
+    canvas.draw()
+    image, bar = results.figure.nanoperiod_spectrum
+    places = [tuple(ax.bbox.get_points().mean(axis=0))
+              for ax in (image.axes, bar.ax, results.figure.nanoperiod_axes[1])]
+    return controller, results, canvas, places
+
+
+def test_wheel_narrows_and_widens_the_color_range(spectrum):
+    from gui_result_panel import RANGE_ZOOM, RANGE_NARROWEST
+    controller, results, canvas, (on_map, on_bar, on_profile) = spectrum
+    low, high = widest = results.color_range
+    width, middle = high - low, 0.5 * (low + high)
+
+    def shown():
+        low, high = results.color_range
+        return high - low, 0.5 * (low + high)
+
+    result_wheel(canvas, *on_map, step=1)                       # away from the user: narrower
+    assert shown() == pytest.approx((width / RANGE_ZOOM, middle))
+    result_wheel(canvas, *on_bar, step=2)                       # the color bar does the same
+    assert shown() == pytest.approx((width / RANGE_ZOOM ** 3, middle))
+    result_wheel(canvas, *on_profile, step=5)                   # the profile does nothing
+    assert shown() == pytest.approx((width / RANGE_ZOOM ** 3, middle))
+    result_wheel(canvas, *on_map, step=40)                      # no narrower than a quarter
+    assert shown() == pytest.approx((RANGE_NARROWEST * width, middle))
+    result_wheel(canvas, *on_map, step=-1)
+    assert shown() == pytest.approx((RANGE_NARROWEST * width * RANGE_ZOOM, middle))
+    result_wheel(canvas, *on_bar, step=-40)                     # no wider than at first, exactly
+    assert results.color_range == widest
+    # Fractions of a notch (touch pads) add up; the other way starts afresh.
+    result_wheel(canvas, *on_map, step=0.5)
+    assert results.color_range == widest
+    result_wheel(canvas, *on_map, step=0.5)
+    assert shown() == pytest.approx((width / RANGE_ZOOM, middle))
+    result_wheel(canvas, *on_map, step=0.6)
+    result_wheel(canvas, *on_map, step=-0.6)
+    assert shown() == pytest.approx((width / RANGE_ZOOM, middle))
+
+
+def test_shift_wheel_moves_the_color_range(spectrum):
+    from gui_result_panel import RANGE_ZOOM, RANGE_SHIFT
+    controller, results, canvas, (on_map, on_bar, on_profile) = spectrum
+    widest_low, widest_high = results.color_range
+    result_wheel(canvas, *on_map, step=5)
+    low, high = results.color_range
+    width = high - low
+    result_wheel(canvas, *on_map, step=1, shift=True)            # up by a tenth of the range
+    assert results.color_range == pytest.approx((low + RANGE_SHIFT * width, high + RANGE_SHIFT * width))
+    result_wheel(canvas, *on_bar, step=-2, shift=True)           # down
+    assert results.color_range == pytest.approx((low - RANGE_SHIFT * width, high - RANGE_SHIFT * width))
+    result_wheel(canvas, *on_profile, step=1, shift=True)
+    assert results.color_range == pytest.approx((low - RANGE_SHIFT * width, high - RANGE_SHIFT * width))
+    result_wheel(canvas, *on_map, step=50, shift=True)           # not past the top of the widest range
+    assert results.color_range == pytest.approx((widest_high - width, widest_high))
+    # At the top the range cannot widen around its middle: it grows downwards.
+    result_wheel(canvas, *on_map, step=-1)
+    assert results.color_range == pytest.approx((widest_high - width * RANGE_ZOOM, widest_high))
+    result_wheel(canvas, *on_map, step=-50, shift=True)          # nor past the bottom
+    assert results.color_range[0] == pytest.approx(widest_low)
+    # Pressing or releasing Shift starts the count of a notch afresh.
+    before = results.color_range
+    result_wheel(canvas, *on_map, step=0.5)
+    result_wheel(canvas, *on_map, step=0.5, shift=True)
+    assert results.color_range == before
+
+
+def test_color_range_stays_for_the_same_spectrum(spectrum, qtbot):
+    controller, results, canvas, (on_map, _, _) = spectrum
+    widest = results.color_range
+    result_wheel(canvas, *on_map, step=3)
+    result_wheel(canvas, *on_map, step=1, shift=True)
+    chosen = results.color_range
+    controller.set_colormap("gray")                              # a menu redraws the figure
+    controller.set_result_physical_unit(False)
+    from spectrum import WEIGHTINGS
+    controller.set_weighting(next(w for w in WEIGHTINGS if w != controller.weighting))
+    assert results.color_range == pytest.approx(chosen)
+    controller.view._analyze.click()                             # a new spectrum: its own range
+    assert results.color_range == pytest.approx(widest)
+
+
+def test_qt_wheel_changes_the_color_range(spectrum):
+    """Real Qt wheel events: upright ones, and sideways ones (a tilted wheel,
+    a touch pad, Shift+wheel on macOS), which move the range like Shift+wheel."""
+    from gui_qt import QtCore, QtGui, QtWidgets, qt
+    from gui_result_panel import RANGE_ZOOM, RANGE_SHIFT
+    controller, results, canvas, (on_map, _, _) = spectrum
+    ratio = canvas.device_pixel_ratio or 1.0
+    where = QtCore.QPointF(on_map[0] / ratio, (canvas.figure.bbox.height - on_map[1]) / ratio)
+
+    def turn(x, y, shift=False):
+        modifiers = qt.qt_enum("KeyboardModifier", "ShiftModifier" if shift else "NoModifier")
+        event = QtGui.QWheelEvent(where, QtCore.QPointF(canvas.mapToGlobal(where.toPoint())),
+                                  QtCore.QPoint(0, 0), QtCore.QPoint(x, y),
+                                  qt.qt_enum("MouseButton", "NoButton"), modifiers,
+                                  qt.qt_enum("ScrollPhase", "NoScrollPhase"), False)
+        QtWidgets.QApplication.sendEvent(canvas, event)
+
+    low, high = results.color_range
+    turn(0, 120)
+    assert results.color_range[1] - results.color_range[0] == pytest.approx((high - low) / RANGE_ZOOM)
+    for _ in range(5):
+        turn(0, 120)                                             # room to move in
+    low, high = results.color_range
+    # Shift+wheel, a sideways scroll, Shift with a sideways scroll, a mostly
+    # sideways one: all move the range.
+    for delta, shift, notches in (((0, 120), True, 1), ((120, 0), False, 1),
+                                  ((-120, 0), True, -1), ((-240, 30), False, -2)):
+        turn(*delta, shift=shift)
+        step = notches * RANGE_SHIFT * (high - low)
+        assert results.color_range == pytest.approx((low + step, high + step)), delta
+        low, high = results.color_range
+
+
+def test_spectrum_title_never_runs_into_its_legend(spectrum, qtbot):
+    """The title of the spectrum moves above its legend whenever the two would
+    run into each other as drawn (a zoom with the toolbar, a narrow window,
+    a wide font), and comes back when they fit side by side."""
+    import plotting
+    controller, results, canvas, _ = spectrum
+    figure = results.figure
+    ax = figure.nanoperiod_axes[0]
+    window = controller.view._result_window
+
+    def drawn():
+        """Title and legend as on the screen: ``(overlap, raised)``."""
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        title = plotting._spectrum_title(ax).get_window_extent(renderer)
+        legend = ax.get_legend().get_window_extent(renderer)
+        assert title.width > 20                              # the real title
+        return (bool(title.x1 > legend.x0 and title.y0 < legend.y1),
+                bool(title.y0 >= legend.y1 - 1))
+
+    assert drawn() == (False, False)                          # side by side
+    (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+    for scale in (0.6, 0.45, 0.3, 0.15):                      # narrower and narrower
+        ax.set_xlim(scale * x0, scale * x1)
+        overlap, raised = drawn()
+        assert not overlap
+    assert raised
+    ax.set_xlim(x0, x1)
+    assert drawn() == (False, False)
+    # The tick labels of a zoomed-in view are longer, which a guess from the
+    # size of the figure alone cannot know.
+    ax.set_xlim(0.05 * x0, 0.05 * x1)
+    ax.set_ylim(0.05 * y0, 0.05 * y1)
+    assert drawn()[0] is False
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    # Narrow windows, at every width in between.
+    for width in range(1180, 560, -80):
+        window.resize(width, 640)
+        qtbot.wait(canvas.SETTLE_MS + 50)
+        assert drawn()[0] is False, width
+    # Without the legend the title stays on its line.
+    controller.set_show_legend(False)
+    canvas.draw()
+    assert getattr(figure, "nanoperiod_title_raised") is False
+
+
+def test_spectrum_tick_labels_never_run_into_each_other(spectrum, qtbot):
+    """However narrow the spectrum (a zoom with the toolbar, a narrow window),
+    its tick labels stand apart; the full view keeps its usual ticks."""
+    controller, results, canvas, _ = spectrum
+    ax = results.figure.nanoperiod_axes[0]
+    window = controller.view._result_window
+
+    def labels(axis):
+        """Display boxes of the tick labels inside the view, in order."""
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        low, high = sorted(axis.get_view_interval())
+        boxes = [tick.label1.get_window_extent(renderer) for tick in axis.get_major_ticks()
+                 if tick.label1.get_visible() and tick.label1.get_text()
+                 and low <= tick.get_loc() <= high]
+        assert boxes                                          # never none at all
+        return boxes
+
+    def apart(axis):
+        boxes = labels(axis)
+        if axis is ax.xaxis:
+            return all(a.x1 <= b.x0 for a, b in zip(boxes, boxes[1:]))
+        boxes.sort(key=lambda box: box.y0)
+        return all(a.y1 <= b.y0 for a, b in zip(boxes, boxes[1:]))
+
+    assert len(labels(ax.xaxis)) >= 4 and len(labels(ax.yaxis)) >= 4
+    (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+    for scale in (0.7, 0.5, 0.3, 0.2, 0.12, 0.07, 0.03):     # narrow strips, then small squares
+        ax.set_xlim(scale * x0, scale * x1)
+        assert apart(ax.xaxis) and apart(ax.yaxis), scale
+        ax.set_ylim(scale * y0, scale * y1)
+        assert apart(ax.xaxis) and apart(ax.yaxis), scale
+        ax.set_ylim(y0, y1)
+    ax.set_xlim(x0, x1)
+    for width in range(1180, 560, -60):
+        window.resize(width, 640)
+        qtbot.wait(canvas.SETTLE_MS + 50)
+        assert apart(ax.xaxis) and apart(ax.yaxis), width
+
+
+def test_color_bar_keeps_its_decimals(spectrum):
+    """However the range is narrowed, widened or moved, the labels of the color
+    bar keep the number of decimals the narrowest range needs."""
+    controller, results, canvas, (on_map, _, _) = spectrum
+    bar = results.figure.nanoperiod_spectrum[1]
+
+    def decimals():
+        canvas.draw()
+        texts = [t.get_text() for t in bar.ax.get_yticklabels() if t.get_text()]
+        assert len(texts) >= 2
+        return set(len(t.partition(".")[2]) for t in texts)
+
+    seen = decimals()
+    assert len(seen) == 1
+    for step, shift in [(1, False)] * 16 + [(1, True)] * 4 + [(-1, False)] * 16 + [(-1, True)] * 8:
+        result_wheel(canvas, *on_map, step=step, shift=shift)
+        assert decimals() == seen, results.color_range
+    # Narrowest: the ticks need these decimals (they are not all zeros there).
+    result_wheel(canvas, *on_map, step=20)
+    canvas.draw()
+    values = [float(t.get_text().replace(u"−", u"-")) for t in bar.ax.get_yticklabels()
+              if t.get_text()]
+    places = seen.pop()
+    assert any(abs(v * 10 ** (places - 1) - round(v * 10 ** (places - 1))) > 1e-6 for v in values)
 
 
 # -- layout of the main window, middle click -----------------------------------------

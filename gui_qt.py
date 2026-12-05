@@ -35,6 +35,7 @@ Alt (``&`` in :data:`gui_base.LABELS`).
 
 import os
 
+from matplotlib.backend_bases import MouseEvent
 from matplotlib.colors import to_hex
 
 import gui_qt_compat
@@ -298,6 +299,29 @@ class _LazyCanvas(qt.FigureCanvas):
             self._settle.stop()
             self._settled()
         return super(_LazyCanvas, self).draw(*args, **kwargs)
+
+    def wheelEvent(self, event):
+        # Matplotlib only reads the upright part of a wheel event and never
+        # hears of a sideways scroll (a tilted wheel, two fingers on a touch
+        # pad, and Shift+wheel on macOS, which turns it sideways).  Pass such
+        # a scroll on as an upright one marked ``sideways``: it moves the
+        # color range of the spectrum like Shift+wheel (gui_result_panel).
+        angle, pixels = event.angleDelta(), event.pixelDelta()
+        if abs(angle.x()) > abs(angle.y()) or abs(pixels.x()) > abs(pixels.y()):
+            # (Steps as Matplotlib counts them for an upright scroll.)
+            if pixels.isNull() or QtWidgets.QApplication.instance().platformName() == "xcb":
+                step = angle.x() / 120.0
+            else:
+                step = float(pixels.x())
+            if step:
+                position = event.position().toPoint() if hasattr(event, "position") \
+                    else event.pos()
+                x, y = self.mouseEventCoords(position)
+                scroll = MouseEvent("scroll_event", self, x, y, step=step, guiEvent=event)
+                scroll.sideways = True
+                self.callbacks.process("scroll_event", scroll)
+            return
+        super(_LazyCanvas, self).wheelEvent(event)
 
 
 class _ColorBar(QtWidgets.QWidget):

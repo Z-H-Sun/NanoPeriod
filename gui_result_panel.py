@@ -13,6 +13,10 @@ baseline or the dotted line at
 the peak position (profile)
 pointer on the legend entry of  the cursor becomes a hand; a click hides the
 one of these parts              part, or shows it again if it is hidden
+mouse wheel over the spectrum   narrow (away from the user) or widen the color
+or its color bar                range by :data:`RANGE_ZOOM` per notch
+Shift+wheel there, or a         move the color range up (away from the user)
+sideways scroll                 or down by :data:`RANGE_SHIFT` of its width
 ==============================  =============================================
 
 The dotted line at the peak position and the shaded band of one standard
@@ -27,20 +31,63 @@ What is hidden stays hidden when the figure is redrawn (another choice in a
 menu, another analysis), because the parts are known by name
 (:data:`plotting.FIT_PARTS`), not by the artists of one particular drawing.
 
-Nothing happens while a tool of Matplotlib's toolbar (zoom, pan) is active:
-the mouse then belongs to that tool.
+While a tool of Matplotlib's toolbar (zoom, pan) is active, a press and
+a drag belong to that tool.  The hand still shows where a click would hide
+or show a part, and a click (press and release less than
+:data:`CLICK_PIXELS` apart) still does, once the button is released: a
+zoom ignores so small a rectangle, and a pan moves the plot by at most
+that little.  The wheel works as without a tool.
+
+The color range
+---------------
+The range first drawn (see :func:`plotting.draw_spectrum`) is the widest:
+the wheel narrows it to :data:`RANGE_NARROWEST` of that at most and widens
+it back to it, and Shift+wheel moves it only within it.  So nothing is
+needed to go back: turning the wheel towards the user far enough always
+ends in the range first drawn.  The wheel narrows and widens around the
+middle of the current range; where that would cross an end of the widest
+range, the range is moved inside instead (the middle then moves too).
+Notches are counted as in the main window (:class:`gui_image_panel.ImagePanel`):
+fractions of a notch from touch pads add up, and turning the other way,
+switching between the two actions, or the pointer leaving the canvas
+starts the sum afresh.  A sideways scroll (a tilted wheel, a touch pad,
+Shift+wheel on macOS) moves the range like Shift+wheel, with or without
+Shift; the toolkit passes it on as an upright scroll event with the
+attribute ``sideways`` set (Matplotlib itself ignores sideways scrolls).
+The range stays when the same spectrum is redrawn (another choice in a
+menu, another weighting); a new spectrum starts with its own widest range.
+The labels of the color bar keep their number of decimals throughout: as
+many as the narrowest range needs (see :func:`plotting.steady_colorbar_ticks`).
 """
+
+import math
 
 import numpy as np
 from matplotlib.backend_tools import cursors
 from matplotlib.transforms import Bbox
 
 import plotting
+from gui_base import shift_from_event
 
-__all__ = ["ResultPanel", "PICK_PIXELS"]
+__all__ = ["ResultPanel", "PICK_PIXELS", "CLICK_PIXELS", "RANGE_ZOOM", "RANGE_NARROWEST", "RANGE_SHIFT"]
 
 #: How close (in screen pixels) the pointer must be to a line to grab it.
 PICK_PIXELS = 6
+
+#: How far (in display pixels, in each direction) the pointer may move
+#: between press and release for a click while a toolbar tool is active.
+#: Matplotlib's zoom ignores rectangles smaller than this.
+CLICK_PIXELS = 5
+
+#: One notch of the mouse wheel narrows or widens the color range of the
+#: spectrum by this factor.
+RANGE_ZOOM = 1.1
+
+#: The narrowest color range, as a fraction of the one first drawn.
+RANGE_NARROWEST = 0.25
+
+#: One notch of Shift+wheel moves the color range by this fraction of its width.
+RANGE_SHIFT = 0.1
 
 
 def _distance(line, x, y):
@@ -68,6 +115,9 @@ class ResultPanel(object):
     ----------
     figure : matplotlib.figure.Figure
         Preferably from :func:`plotting.new_figure`.
+    view : gui_base.View, optional
+        Asked whether Shift is held (:meth:`gui_base.View.shift_pressed`);
+        without it, Matplotlib's events tell.
 
     Attributes
     ----------
@@ -77,25 +127,55 @@ class ResultPanel(object):
         Names (:data:`plotting.FIT_PARTS`) of the parts that are hidden.
     """
 
-    def __init__(self, figure):
+    def __init__(self, figure, view=None):
         self.figure = figure
+        self.view = view
         self.canvas = None
         self.hidden = set()
         self._hand = False
+        self._click = None                  # a press on a part while a tool is active
+        self._redrawing = False             # drawing again from _on_draw
+        self._wheel = 0.0                   # fraction of a wheel notch not yet used
+        self._wheel_move = False            # whether that fraction moves the range
+        self._widest = None                 # the color range first drawn: (low, high)
+        self._spectrum = None               # the spectrum (array) it belongs to
 
     def attach(self, canvas):
         """Listen to the mouse on *canvas*, which shows the figure."""
         self.canvas = canvas
         for name, handler in (("motion_notify_event", self._on_motion),
                               ("button_press_event", self._on_press),
+                              ("button_release_event", self._on_release),
                               ("figure_leave_event", self._on_leave),
-                              ("resize_event", self._on_resize)):
+                              ("scroll_event", self._on_scroll),
+                              ("resize_event", self._on_resize),
+                              ("draw_event", self._on_draw)):
             canvas.mpl_connect(name, handler)
 
     def _on_resize(self, event):
-        """The figure has a new size: adapt the widths of the two plots, the
-        place of the spectrum's title and the legend of the profile."""
+        """The figure has a new size: adapt the widths of the two plots and
+        the legend of the profile (the title of the spectrum follows when
+        the figure has been drawn, see _on_draw)."""
         plotting.adapt_layout(self.figure)
+
+    def _on_draw(self, event):
+        """The figure has been drawn on the screen: if the title of the
+        spectrum and its legend have run into each other (or have room side
+        by side again), move the title and draw once more, at once, so that
+        the screen never shows the wrong state (see
+        :func:`plotting.fit_spectrum_title`).  Pictures being saved are drawn
+        with renderers of their own and are left alone: the screen has
+        already been put right."""
+        renderer = getattr(event, "renderer", None)
+        get_renderer = getattr(self.canvas, "get_renderer", None)
+        if self._redrawing or renderer is None or get_renderer is None                 or renderer is not get_renderer():
+            return
+        if plotting.fit_spectrum_title(self.figure, renderer):
+            self._redrawing = True
+            try:
+                self.canvas.draw()
+            finally:
+                self._redrawing = False
 
     # ------------------------------------------------------------------
     # Drawing
@@ -104,9 +184,24 @@ class ResultPanel(object):
              colormap=plotting.DEFAULT_COLORMAP, fit_color=plotting.SERIES_FIT,
              grid=True, legend=True, full_range=False):
         """Redraw the figure for *result* (see :func:`plotting.draw_result`);
-        parts that were hidden stay hidden."""
+        parts that were hidden stay hidden, and so does the color range if
+        the spectrum is the same."""
+        kept = None
+        if self._spectrum is not None and self._spectrum is getattr(result, "view", None):
+            kept = self._range_fractions()
         plotting.draw_result(self.figure, result, title, scale, colormap, fit_color, grid,
                              legend, full_range)
+        self._spectrum = getattr(result, "view", None)
+        image = self._image()
+        self._widest = tuple(float(value) for value in image.get_clim()) \
+            if image is not None else None
+        if self._widest is not None:
+            low, high = self._widest
+            plotting.steady_colorbar_ticks(self.figure.nanoperiod_spectrum[1],
+                                           RANGE_NARROWEST * (high - low))
+        if kept is not None and self._widest is not None:
+            low, high = self._widest
+            self._set_range(low + kept[0] * (high - low), (kept[1] - kept[0]) * (high - low))
         self._apply()
 
     def set_visible(self, name, visible):
@@ -126,6 +221,71 @@ class ResultPanel(object):
             for artist in artists:
                 artist.set_visible(name not in self.hidden)
         plotting.style_legends(self.figure)     # fainter entries for hidden parts
+
+    # ------------------------------------------------------------------
+    # The color range of the spectrum
+    # ------------------------------------------------------------------
+    def _image(self):
+        """The spectrum's image artist, or ``None`` before the first drawing."""
+        return getattr(self.figure, "nanoperiod_spectrum", (None, None))[0]
+
+    @property
+    def color_range(self):
+        """The color range of the spectrum, ``(low, high)`` in log10 power,
+        or ``None`` before the first drawing."""
+        image = self._image()
+        return tuple(float(value) for value in image.get_clim()) if image is not None else None
+
+    def _range_fractions(self):
+        """The current color range as fractions of the widest one."""
+        low, high = self.color_range
+        widest_low, widest_high = self._widest
+        width = widest_high - widest_low
+        return (low - widest_low) / width, (high - widest_low) / width
+
+    def _set_range(self, low, width):
+        """Show the color range from *low* over *width*, moved inside the
+        widest range where it would cross one of its ends.  Returns whether
+        the range has changed."""
+        widest_low, widest_high = self._widest
+        widest = widest_high - widest_low
+        width = min(max(width, RANGE_NARROWEST * widest), widest)
+        if width >= widest * (1.0 - 1e-9):
+            low, high = widest_low, widest_high     # exactly, not rounded off
+        else:
+            low = min(max(low, widest_low), widest_high - width)
+            high = low + width
+        if (low, high) == self.color_range:
+            return False
+        self._image().set_clim(low, high)
+        return True
+
+    def zoom_range(self, notches):
+        """Narrow the color range by :data:`RANGE_ZOOM` per notch (negative:
+        widen it) around its middle; returns whether it has changed."""
+        if self._widest is None:
+            return False
+        low, high = self.color_range
+        widest = self._widest[1] - self._widest[0]
+        width = min(max((high - low) / RANGE_ZOOM ** notches, RANGE_NARROWEST * widest), widest)
+        return self._set_range(0.5 * (low + high) - 0.5 * width, width)
+
+    def shift_range(self, notches):
+        """Move the color range up by :data:`RANGE_SHIFT` of its width per
+        notch (negative: down); returns whether it has changed."""
+        if self._widest is None:
+            return False
+        low, high = self.color_range
+        return self._set_range(low + notches * RANGE_SHIFT * (high - low), high - low)
+
+    def _over_spectrum(self, x, y):
+        """Whether the display point ``(x, y)`` is on the spectrum or its color bar."""
+        image, bar = getattr(self.figure, "nanoperiod_spectrum", (None, None))
+        if image is None:
+            return False
+        # (The color bar lies outside the spectrum's axes it belongs to, and
+        # Matplotlib does not report it as the axes under the pointer.)
+        return image.axes.bbox.contains(x, y) or bar.ax.bbox.contains(x, y)
 
     # ------------------------------------------------------------------
     # What is under the pointer
@@ -194,45 +354,107 @@ class ResultPanel(object):
         """True while a toolbar tool (zoom, pan) owns the mouse."""
         return self.canvas is None or self.canvas.widgetlock.locked()
 
-    def _set_hand(self, hand, force=False):
-        """Show the hand or the normal pointer.
+    def _tool_cursor(self, event):
+        """The cursor the active toolbar tool shows at *event*, as Matplotlib's
+        toolbar chooses it: its own over a plot, else the plain pointer."""
+        mode = str(getattr(getattr(self.canvas, "toolbar", None), "mode", "") or "")
+        if event.inaxes is not None and event.inaxes.get_navigate():
+            if mode == "pan/zoom":
+                return cursors.MOVE
+            if mode == "zoom rect":
+                return cursors.SELECT_REGION
+        return cursors.POINTER
+
+    def _set_hand(self, hand, force=False, otherwise=cursors.POINTER):
+        """Show the hand, or else the cursor *otherwise*.
 
         Normally the cursor is only touched when it changes.  *force* sets it
         regardless: Matplotlib shows a "busy" cursor while it redraws a
         figure and afterwards puts back the cursor its toolbar remembers,
-        the plain pointer, which silently replaces the hand.
+        which silently replaces the hand.
         """
         if hand == self._hand and not force:
             return
         self._hand = hand
-        cursor = cursors.HAND if hand else cursors.POINTER
+        cursor = cursors.HAND if hand else otherwise
         if hasattr(self.canvas, "set_cursor"):                  # Matplotlib 3.5 and later
             self.canvas.set_cursor(cursor)
         elif getattr(self.canvas, "toolbar", None) is not None:
             self.canvas.toolbar.set_cursor(cursor)
 
     def _on_motion(self, event):
+        if self.canvas is None:
+            return
         if self._busy():
-            self._hand = False                  # the tool chose its own cursor
+            if self._click is not None or getattr(event, "button", None) is not None:
+                return                          # the tool is dragging: its cursor
+            # The toolbar only sets its cursor when it thinks it has changed,
+            # so after the hand it has to be put back here.
+            hand = self.target_at(event.x, event.y) is not None
+            self._set_hand(hand, force=hand, otherwise=self._tool_cursor(event))
             return
         hand = self.target_at(event.x, event.y) is not None
         # Re-assert the hand on every move: a redraw may have taken it away.
         self._set_hand(hand, force=hand)
 
     def _on_press(self, event):
-        if self._busy() or event.button not in (1, 3):
+        if self.canvas is None or event.button not in (1, 3):
             return
         name = self.target_at(event.x, event.y)
         if name is None:
             return
+        if self._busy():
+            # The tool (pan, zoom) has the press too; toggle only if this
+            # turns out to be a click rather than a drag (see _on_release).
+            self._click = (event.x, event.y, name)
+            return
+        self._toggle(name, event)
+
+    def _on_release(self, event):
+        click, self._click = self._click, None
+        if click is None or self.canvas is None:
+            return
+        x, y, name = click
+        # Matplotlib's zoom ignores a rectangle less than 5 pixels wide or
+        # high, so a press and release this close together never zooms; a
+        # pan moves the plot by at most that little.
+        if abs(event.x - x) < CLICK_PIXELS and abs(event.y - y) < CLICK_PIXELS:
+            self._toggle(name, event)
+
+    def _toggle(self, name, event):
+        """Hide the part *name*, or show it again, after a click at *event*."""
         self.set_visible(name, name in self.hidden)
         # Redraw at once rather than when idle: the redraw resets the cursor
         # (see _set_hand), and it has to be put right after that, not before.
         self.canvas.draw()
         # A line that has just been hidden can no longer be clicked here; a
         # legend entry still can.
-        self._set_hand(self.target_at(event.x, event.y) is not None, force=True)
+        otherwise = self._tool_cursor(event) if self._busy() else cursors.POINTER
+        self._set_hand(self.target_at(event.x, event.y) is not None, force=True,
+                       otherwise=otherwise)
+
+    def _on_scroll(self, event):
+        """The mouse wheel: change the color range by whole notches (see the
+        module docstring)."""
+        step = float(getattr(event, "step", 0.0) or 0.0)
+        if step == 0.0 or self.canvas is None or not self._over_spectrum(event.x, event.y):
+            return
+        move = bool(getattr(event, "sideways", False) or
+                    (self.view.shift_pressed(event) if self.view is not None
+                     else shift_from_event(event)))
+        if self._wheel * step < 0 or move != self._wheel_move:
+            self._wheel = 0.0               # the other way, or the other action
+        self._wheel_move = move
+        self._wheel += step
+        # Whole notches, towards zero (as in the main window).
+        notches = int(self._wheel + math.copysign(1e-6, self._wheel))
+        if notches == 0:
+            return
+        self._wheel -= notches
+        if (self.shift_range if move else self.zoom_range)(notches):
+            self.canvas.draw_idle()
 
     def _on_leave(self, event):
-        if not self._busy():
+        self._wheel = 0.0
+        if self.canvas is not None and not self._busy():
             self._set_hand(False)

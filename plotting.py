@@ -47,7 +47,8 @@ import numpy as np
 from matplotlib import cm, font_manager, patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.textpath import TextToPath
+from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocator
 from matplotlib.transforms import Bbox
 
 import units
@@ -59,7 +60,8 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
-           "font_families", "current_font", "use_font"]
+           "font_families", "current_font", "use_font", "steady_colorbar_ticks",
+           "fit_spectrum_title"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -109,8 +111,10 @@ SPECTRUM_EXTRA_INCHES = 0.5
 TITLE_PAD = 6.0
 LEGEND_LINE = 15.0
 #: Width in inches that "Power spectrum" and the legend of the circle need
-#: side by side; in a narrower plot the title moves one line up.
+#: side by side, for a first guess (see fit_spectrum_title); and the least
+#: gap between the two, in points.
 TITLE_AND_LEGEND_INCHES = 2.75
+TITLE_LEGEND_GAP = 6.0
 #: The legend of the profile: its rough size in inches (width, height) and its
 #: spacing, normally and in a plot too small for that (less than LEGEND_ROOM
 #: times the legend in either direction).
@@ -271,6 +275,139 @@ def _log_spacing_ticks(q_min, q_max, count=6):
 # ---------------------------------------------------------------------------
 # Left: the 2-D power spectrum
 # ---------------------------------------------------------------------------
+#: Least gap between two tick labels of the spectrum, in units of their font size.
+TICK_LABEL_GAP = 0.8
+
+
+class _FittingLocator(MaxNLocator):
+    """Ticks every 1, 2, 4 or 5 times a power of ten (not 2.5, whose labels
+    need a digit more), as many as *most* but no more than their labels can
+    stand side by side without running into each other (with
+    :data:`TICK_LABEL_GAP` between them); in a very narrow view every 2nd,
+    5th, 10th, ... of the fewest ticks, down to a single one.
+
+    The labels are measured as they will be written (the axis's formatter,
+    its font) against the length of the axis as it is drawn.  The ticks are
+    chosen while the figure is drawn, after the layout has been settled, so
+    this holds for any size of the figure and any part of the spectrum
+    zoomed into (a narrow one has long labels in little room), without
+    drawing anything twice.
+    """
+
+    def __init__(self, most=5):
+        super(_FittingLocator, self).__init__(nbins=most, steps=[1, 2, 4, 5, 10])
+        self.most = most
+
+    def tick_values(self, vmin, vmax):
+        axis = self.axis
+        if axis is None or getattr(axis, "axes", None) is None or vmin == vmax:
+            return super(_FittingLocator, self).tick_values(vmin, vmax)
+        try:
+            length = axis.axes.bbox.width if axis.axis_name == "x" else axis.axes.bbox.height
+            ticks_shown = axis.get_major_ticks(1)
+            font = ticks_shown[0].label1.get_fontproperties() if ticks_shown else None
+        except (AttributeError, IndexError, RuntimeError):
+            font = None
+        if font is None or not length > 0:
+            return super(_FittingLocator, self).tick_values(vmin, vmax)
+        low, high = min(vmin, vmax), max(vmin, vmax)
+        pixels_per_unit = length / (high - low)
+        to_pixels = axis.figure.dpi / 72.0
+        gap = TICK_LABEL_GAP * font.get_size_in_points() * to_pixels
+        slack = 1e-9 * (high - low)
+        key = font.get_fontconfig_pattern() if hasattr(font, "get_fontconfig_pattern")             else repr(font)
+
+        def fits(ticks):
+            """Whether the labels of the ticks inside the view stand apart."""
+            shown = [t for t in ticks if low - slack <= t <= high + slack]
+            if len(shown) < 2:
+                return True
+            labels = axis.major.formatter.format_ticks(shown)
+            sizes = []
+            for label in labels:
+                width, height = _label_size(label, font, key)
+                sizes.append((width if axis.axis_name == "x" else height) * to_pixels)
+            room = (shown[1] - shown[0]) * pixels_per_unit
+            return all(0.5 * (a + b) + gap <= room for a, b in zip(sizes, sizes[1:]))
+
+        try:
+            for bins in range(self.most, 0, -1):
+                self.set_params(nbins=bins)
+                ticks = super(_FittingLocator, self).tick_values(vmin, vmax)
+                if fits(ticks):
+                    return ticks
+        finally:
+            self.set_params(nbins=self.most)
+        # Even the fewest ticks Matplotlib offers do not fit (a very narrow
+        # view): take every 2nd, 5th, 10th, ... step, down to a single tick.
+        step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else high - low
+        for factor in (2, 5, 10, 20, 50, 100):
+            wide = step * factor
+            first = math.ceil((low - slack) / wide) * wide
+            candidate = np.arange(first, high + slack, wide)
+            candidate[np.abs(candidate) < 1e-9 * wide] = 0.0         # no "-0.00"
+            if fits(candidate):
+                return candidate
+        return candidate[:1]
+
+
+_TEXT_TO_PATH = TextToPath()
+_LABEL_SIZES = {}
+
+
+def _label_size(label, font, key):
+    """Width and height (points) of a tick label in *font* (described by
+    *key*); remembered, since the same labels come up in every drawing."""
+    size = _LABEL_SIZES.get((label, key))
+    if size is None:
+        if len(_LABEL_SIZES) > 2000:
+            _LABEL_SIZES.clear()
+        width, height, _ = _TEXT_TO_PATH.get_text_width_height_descent(
+            label, font, label.count(u"$") >= 2)
+        size = _LABEL_SIZES[(label, key)] = (width, height)
+    return size
+
+
+class _SteadyFormatter(Formatter):
+    """Tick labels with a fixed number of decimals: as many as the ticks of
+    a range *narrowest* wide need with *locator*."""
+
+    def __init__(self, locator, narrowest):
+        self.locator = locator
+        self.narrowest = float(narrowest)
+
+    def digits(self):
+        """The number of decimals (asked anew each time: how many ticks fit
+        depends on the length of the color bar on the screen)."""
+        ticks = self.locator.tick_values(0.0, self.narrowest)
+        step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else self.narrowest
+        if not step > 0:
+            return 0
+        return max(0, -int(math.floor(math.log10(step) + 1e-9)))
+
+    def __call__(self, x, pos=None):
+        text = u"%.*f" % (self.digits(), x)
+        if text.lstrip(u"-").strip(u"0.") == u"":
+            text = text.lstrip(u"-")                    # no "-0.0"
+        if matplotlib.rcParams["axes.unicode_minus"]:
+            text = text.replace(u"-", u"−")
+        return text
+
+
+def steady_colorbar_ticks(bar, narrowest):
+    """Keep the number of decimals in the labels of a color bar (*bar*)
+    while its range changes, down to a range *narrowest* wide.
+
+    Matplotlib chooses the ticks anew for every range, and with them the
+    decimals: they may go from one to two and back to one while the range
+    only narrows, since a step of 0.25 sometimes fits best.  Here the steps
+    are 1, 2 or 5 times a power of ten, so that narrowing never asks for
+    fewer decimals, and every label has the decimals of the narrowest range.
+    """
+    locator = MaxNLocator(nbins="auto", steps=[1, 2, 5, 10])
+    bar.locator = locator
+    bar.formatter = _SteadyFormatter(locator, narrowest)
+    bar.update_ticks()
 def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     """Draw the central part of the 2-D power spectrum into *ax*.
 
@@ -327,8 +464,10 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
                        frameon=False, fontsize=9, handlelength=2.2)
     for text in legend.get_texts():
         text.set_color(INK_SECONDARY)
-    ax.xaxis.set_major_locator(MaxNLocator(5))
-    ax.yaxis.set_major_locator(MaxNLocator(5))
+    # As many ticks as their labels leave room for (a zoomed-in part has long
+    # labels in little room).
+    ax.xaxis.set_major_locator(_FittingLocator(5))
+    ax.yaxis.set_major_locator(_FittingLocator(5))
     ax.set_xlabel(u"$k_x$ (%s)" % per_length)
     ax.set_ylabel(u"$k_y$ (%s)" % per_length)
     ax.set_title(u"Power spectrum", loc="left", color=INK, fontsize=11)
@@ -543,10 +682,11 @@ def adapt_layout(figure):
       leave that column mostly empty, with the spectrum in its middle;
       instead the spectrum gets what it needs, at most its usual share, and
       the profile takes the rest.
-    * The title of the spectrum stands on the line of its legend if both fit
-      side by side, and one line higher if they would run into each other.
     * The legend of the profile goes to the corner where it covers the least
       of the curves, and is set more tightly in a small plot.
+
+    (The title of the spectrum is placed by :func:`fit_spectrum_title`, after
+    drawing, since it depends on the sizes of texts as drawn.)
 
     The sizes of texts and plots are estimates (no renderer is needed), which
     is good enough for these decisions.
@@ -559,15 +699,79 @@ def adapt_layout(figure):
                 MAX_SPECTRUM_SHARE)
     grid.set_width_ratios([share, 1.0 - share])
     spectrum_axes, profile_axes = figure.nanoperiod_axes
-    # The picture of the spectrum is about as wide as the figure is high or
-    # as its column allows, less the room for labels, titles and color bar.
-    picture = min(height - 1.25, share * width - 1.45)
-    higher = picture < TITLE_AND_LEGEND_INCHES and getattr(figure, "nanoperiod_show_legend", True)
-    spectrum_axes.set_title(u"Power spectrum", loc="left", color=INK, fontsize=11,
-                            pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
+    figure.nanoperiod_share = share
     profile_axes.nanoperiod_place_legend(max((1.0 - share) * width - 1.0, 0.1),
                                          max(height - 1.35, 0.1))
     style_legends(figure)
+
+
+def _spectrum_title(ax):
+    """The title of the spectrum: Matplotlib's left title of its axes."""
+    return getattr(ax, "_left_title", ax.title)
+
+
+def _raise_spectrum_title(figure, higher):
+    """Put the title of the spectrum on the line of its legend, or one line
+    higher (*higher*)."""
+    figure.nanoperiod_axes[0].set_title(u"Power spectrum", loc="left", color=INK, fontsize=11,
+                                        pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
+    figure.nanoperiod_title_raised = bool(higher)
+
+
+def _guess_spectrum_title(figure):
+    """A first guess, before anything has been drawn, whether the title of
+    the spectrum and its legend fit side by side: from the size of the
+    figure and the proportions of the spectrum.  The guess cannot know the
+    width of the tick labels or of the texts in the font in use;
+    :func:`fit_spectrum_title` measures them once the figure is drawn."""
+    width, height = figure.get_size_inches()
+    if width <= 0 or height <= 0:
+        return
+    ax = figure.nanoperiod_axes[0]
+    share = getattr(figure, "nanoperiod_share", MAX_SPECTRUM_SHARE)
+    room_width, room_height = share * width - 1.45, height - 1.25
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    proportion = abs(y1 - y0) / abs(x1 - x0) if x1 != x0 else 1.0     # height / width
+    picture = min(room_width, room_height / proportion) if proportion > 0 else room_width
+    _raise_spectrum_title(figure, picture < TITLE_AND_LEGEND_INCHES
+                          and getattr(figure, "nanoperiod_show_legend", True))
+
+
+def fit_spectrum_title(figure, renderer=None):
+    """After the figure has been drawn: put the title of the spectrum one
+    line higher if it and the legend above the spectrum have run into each
+    other (or come closer than :data:`TITLE_LEGEND_GAP`), and back on the
+    legend's line if they fit side by side.
+
+    The two are measured as they were drawn, so the decision holds for any
+    size of the figure, any font, any width of the tick labels, and any part
+    of the spectrum zoomed into (which keeps its proportions and so may be
+    narrower than its column).  Only the horizontal extents count, and these
+    do not depend on the line the title is on.
+
+    Returns
+    -------
+    bool
+        Whether the title has moved; the figure must then be drawn again.
+    """
+    axes = getattr(figure, "nanoperiod_axes", None)
+    if axes is None:
+        return False
+    ax = axes[0]
+    legend = ax.get_legend()
+    higher = False
+    if legend is not None and legend.get_visible():
+        try:
+            title = _spectrum_title(ax).get_window_extent(renderer)
+            box = legend.get_window_extent(renderer)
+        except (RuntimeError, TypeError, AttributeError):       # not drawn yet
+            return False
+        higher = title.x1 + TITLE_LEGEND_GAP * figure.dpi / 72.0 > box.x0
+    if higher == getattr(figure, "nanoperiod_title_raised", None):
+        return False
+    _raise_spectrum_title(figure, higher)
+    return True
 
 
 def new_figure(figsize=(11.5, 4.9)):
@@ -584,9 +788,16 @@ def new_figure(figsize=(11.5, 4.9)):
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
                   colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT, grid=True, legend=True,
                   full_range=False):
-    """Build a new figure showing *result* (see :func:`draw_result`)."""
-    return draw_result(new_figure(figsize), result, title, scale, colormap, fit_color, grid,
-                       legend, full_range)
+    """Build a new figure showing *result* (see :func:`draw_result`), with an
+    Agg canvas, drawn once to place the title of the spectrum
+    (:func:`fit_spectrum_title`)."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    figure = draw_result(new_figure(figsize), result, title, scale, colormap, fit_color, grid,
+                         legend, full_range)
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    fit_spectrum_title(figure, canvas.get_renderer())
+    return figure
 
 
 def font_families():
@@ -778,6 +989,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY)
     bar.ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
     bar.outline.set_edgecolor(AXIS)
+    figure.nanoperiod_spectrum = (image, bar)   # for changing the color range
     draw_profile(profile_axes, result, scale, fit_color, grid, full_range)
     figure.nanoperiod_show_legend = bool(legend)
     # The heading: at the left edge of the figure, on the line of the title of
@@ -803,4 +1015,12 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     text.set_in_layout(False)
     figure.nanoperiod_heading = text
     adapt_layout(figure)
+    # The title of the spectrum stands on the line of its legend if both fit
+    # side by side, and one line higher if they would run into each other:
+    # as last measured (fit_spectrum_title), or as guessed the first time.
+    raised = getattr(figure, "nanoperiod_title_raised", None)
+    if raised is None:
+        _guess_spectrum_title(figure)
+    else:
+        _raise_spectrum_title(figure, raised)
     return figure

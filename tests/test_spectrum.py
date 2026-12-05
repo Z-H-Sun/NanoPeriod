@@ -268,6 +268,10 @@ def test_layout_adapts_to_the_size_of_the_figure():
         figure.set_size_inches(*size)
         plotting.adapt_layout(figure)
         figure.canvas.draw()
+        # As the result window does after every drawing: measure, and draw
+        # again if the title had to move.
+        if plotting.fit_spectrum_title(figure, figure.canvas.get_renderer()):
+            figure.canvas.draw()
         renderer = figure.canvas.get_renderer()
         title = spectrum_axes._left_title.get_window_extent(renderer)   # "Power spectrum"
         key = spectrum_axes.get_legend().get_window_extent(renderer)
