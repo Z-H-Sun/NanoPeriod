@@ -36,6 +36,15 @@ def test_parse_length_rejects(text):
     assert units.parse_length(text) is None
 
 
+def test_pick_unit_can_be_plain_ascii():
+    assert units.pick_unit(1905.0) == (MICRO + "m", 1e3)
+    assert units.pick_unit(1905.0, ascii=True) == ("um", 1e3)
+    for value in (0.0, 28.0, 2.5e9, float("nan")):
+        label, factor = units.pick_unit(value)
+        assert units.pick_unit(value, ascii=True) == (label, factor)     # the same in ASCII
+        assert label in units.UNIT_TO_NM and units.UNIT_TO_NM[label] == factor
+
+
 def test_format_length_picks_a_handy_unit():
     assert units.format_length(28.39) == "28.39 nm"
     assert units.format_length(1905.0) == u"1.905 " + MICRO + "m"

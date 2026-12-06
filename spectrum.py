@@ -85,17 +85,20 @@ import numpy as np
 from scipy import ndimage, optimize, signal
 
 import units
-from compat import fft
+from compat import fft, rfft2, rfftfreq
 
 __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
-           "power_spectrum", "radial_profile", "find_peaks", "fit_peak", "analyze",
-           "write_table"]
+           "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
+           "analyze", "write_table", "write_spectrum", "FIT_CURVES"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
 #: Powers n of the frequency by which the profile may be multiplied before
 #: the fit: the curve fitted is ``k**n * I(k)``.
 WEIGHTINGS = (0, 1, 2, 3)
+#: The curve fitted for each weighting, as written to files (plain text;
+#: ``plotting.weighting_label`` gives the label of the plots).
+FIT_CURVES = ("I(k)", "kI(k)", "k^2I(k)", "k^3I(k)")
 #: Rings below this index are ignored when looking for peaks: they hold the
 #: mean and the slowest brightness variations, and too few pixels.
 MIN_PEAK_BIN = 3
@@ -212,7 +215,8 @@ class PeakFit(object):
 # Step 1: power spectrum
 # ---------------------------------------------------------------------------
 def power_spectrum(region):
-    """Windowed power spectrum of an image region.
+    """Windowed power spectrum of an image region, the half of it that
+    holds everything (the power of a real image is the same at k and -k).
 
     Parameters
     ----------
@@ -221,37 +225,57 @@ def power_spectrum(region):
 
     Returns
     -------
-    ndarray of float32, shape (h, w)
-        Power in the layout of the FFT (zero frequency at index [0, 0]).
-        Single precision is ample here and halves the memory needed for
-        large regions.
+    ndarray of float32, shape (h, w // 2 + 1)
+        Power in the layout of the real FFT (``rfft2``): zero frequency at
+        index [0, 0], all ``k_y`` along the rows (``fftfreq(h)``) and the
+        ``k_x >= 0`` along the columns (``rfftfreq(w)``).  The width *w*
+        cannot be told from this shape alone (``w`` and ``w + 1`` may give
+        the same), so it goes along wherever the half goes;
+        :func:`whole_spectrum` makes the full spectrum of it.  Single
+        precision is ample here, and with the half the memory needed for a
+        large region is a quarter of a full spectrum in double precision.
     """
     region = np.asarray(region)
     if region.ndim != 2 or min(region.shape) < MIN_SIDE:
         raise AnalysisError("The region must be at least %d x %d pixels." % (MIN_SIDE, MIN_SIDE))
     height, width = region.shape
-    window = np.outer(np.hanning(height), np.hanning(width)).astype(np.float32)
-    data = region.astype(np.float32)
+    # The window is the product of two 1-D ones, so its sums follow from
+    # theirs; no full-size temporary arrays beyond what is needed.
+    rows, columns = np.hanning(height), np.hanning(width)
+    window = np.outer(rows.astype(np.float32), columns.astype(np.float32))
+    data = region.astype(np.float32, copy=False)
     if not np.isfinite(data).all():
         raise AnalysisError("The region contains invalid values.")
-    weight = float(window.sum(dtype=np.float64))
+    weight = float(rows.sum()) * float(columns.sum())
     mean = float((data * window).sum(dtype=np.float64)) / weight
-    transform = fft.fft2((data - np.float32(mean)) * window)
-    power = transform.real ** 2 + transform.imag ** 2
-    power /= float((window.astype(np.float64) ** 2).sum())
+    centered = data - np.float32(mean)
+    centered *= window
+    del window
+    transform = rfft2(centered)
+    del centered
+    power = transform.real ** 2
+    power += transform.imag ** 2
+    del transform
+    power /= float((rows ** 2).sum()) * float((columns ** 2).sum())
     return power.astype(np.float32, copy=False)
 
 
 # ---------------------------------------------------------------------------
 # Step 2: azimuthal average
 # ---------------------------------------------------------------------------
-def radial_profile(power):
+def radial_profile(power, width=None):
     """Average a power spectrum over rings of constant spatial frequency.
 
     Parameters
     ----------
-    power : ndarray, shape (h, w)
-        Power in FFT layout, as returned by :func:`power_spectrum`.
+    power : ndarray, shape (h, w // 2 + 1) or (h, w)
+        Half the power, as returned by :func:`power_spectrum`, with
+        *width*; or, without *width*, the full power in FFT layout.  Both
+        give the same rings: every column of the half but the first (and,
+        for an even *width*, the last) stands for itself and its mirror
+        image, and so counts twice.
+    width : int, optional
+        The width of the region (of the full spectrum).
 
     Returns
     -------
@@ -267,19 +291,69 @@ def radial_profile(power):
     Ring ``k`` collects the pixels whose radius rounds to ``k * dq`` with
     ``dq = 1 / min(h, w)``.  Ring 0 is the zero frequency.
     """
-    height, width = power.shape
+    height, columns = power.shape
     fy = fft.fftfreq(height).astype(np.float32)
-    fx = fft.fftfreq(width).astype(np.float32)
+    if width is None:
+        width = columns
+        fx = fft.fftfreq(width).astype(np.float32)
+        twice = None
+    else:
+        fx = rfftfreq(width).astype(np.float32)
+        if len(fx) != columns:
+            raise ValueError("A half spectrum of %d columns does not belong to a width of %d."
+                             % (columns, width))
+        twice = np.full(columns, 2.0)
+        twice[0] = 1.0
+        if width % 2 == 0:
+            twice[-1] = 1.0                     # the Nyquist column is its own mirror image
     radius = np.hypot(fy[:, None], fx[None, :])
     step = 1.0 / min(height, width)
     ring = np.rint(radius / np.float32(step)).astype(np.int32)
     inside = radius <= 0.5
     ring, radius, values = ring[inside], radius[inside], power[inside]
-    counts = np.bincount(ring)
+    if twice is None:
+        counts = np.bincount(ring)
+    else:
+        weight = np.broadcast_to(twice, power.shape)[inside]
+        counts = np.rint(np.bincount(ring, weights=weight)).astype(np.int64)
+        radius, values = radius * weight, values * weight
     filled = counts > 0
     frequency = np.bincount(ring, weights=radius)[filled] / counts[filled]
     profile = np.bincount(ring, weights=values)[filled] / counts[filled]
     return frequency, profile, counts[filled]
+
+
+def _centered(half, rows, columns):
+    """A block of the full spectrum around zero frequency, made from the
+    *half* of :func:`power_spectrum` with slices alone (the power at
+    ``(-ky, -kx)`` is that at ``(ky, kx)``).
+
+    *rows* and *columns* are the frequency indices ``(first, end)`` that
+    the block covers, ``first <= 0 < end``: rows ``k_y`` from ``first`` to
+    ``end - 1`` (in units of ``1/h``), columns ``k_x`` likewise (``1/w``);
+    zero frequency lands at ``[-rows[0], -columns[0]]``.  At most one
+    period (``end - first <= h``), and no ``|k_x|`` beyond the half.
+    """
+    height = half.shape[0]
+    (y0, y1), (x0, x1) = rows, columns
+    part = np.empty((y1 - y0, x1 - x0), half.dtype)
+    # k_x >= 0: straight from the half; its rows k_y < 0 sit at the end.
+    part[:-y0, -x0:] = half[height + y0:, :x1]
+    part[-y0:, -x0:] = half[:y1, :x1]
+    # k_x < 0: the mirror image of (-k_y, -k_x), so rows and columns run
+    # backward: k_y <= 0 from row -k_y, k_y > 0 from row h - k_y.
+    part[:1 - y0, :-x0] = half[-y0::-1, -x0:0:-1]
+    part[1 - y0:, :-x0] = half[height - 1:height - y1:-1, -x0:0:-1]
+    return part
+
+
+def whole_spectrum(half, width):
+    """The full power spectrum made from the *half* of :func:`power_spectrum`
+    (of a region *width* pixels wide): shape (h, w), zero frequency in the
+    middle (at ``[h // 2, w // 2]``, as after ``fftshift``)."""
+    height = half.shape[0]
+    return _centered(half, (-(height // 2), height - height // 2),
+                     (-(width // 2), width - width // 2))
 
 
 # ---------------------------------------------------------------------------
@@ -511,13 +585,17 @@ class SpectrumResult(object):
         Central part of the 2-D power spectrum, zero frequency in the middle
         (at ``view[m // 2, n // 2]``), for display.
     view_step : (float, float)
-        Frequency step of *view* along y and x, cycles per pixel.
+        Frequency step of *view* (and of the whole spectrum) along y and x,
+        cycles per pixel.
+    spectrum : ndarray, shape (h, w // 2 + 1), or None
+        Half the 2-D power spectrum (float32), as :func:`power_spectrum`
+        gives it; :meth:`whole` makes the full one.
     notes : list of str
         Remarks on the reliability of the result.
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
-                 view, view_step, notes, weighting=0):
+                 view, view_step, notes, weighting=0, spectrum=None):
         self.weighting = int(weighting)
         self.shape = (int(shape[0]), int(shape[1]))
         self.nm_per_pixel = nm_per_pixel
@@ -530,6 +608,33 @@ class SpectrumResult(object):
         self.view = view
         self.view_step = view_step
         self.notes = list(notes)
+        self.spectrum = spectrum
+        # The full spectrum while it is kept (see whole()); shared by the
+        # results derived from this one, which have the same spectrum.
+        self._kept = [None]
+
+    def whole(self, keep=False):
+        """The full 2-D power spectrum (see :func:`whole_spectrum`), or
+        ``None`` if the result does not have the spectrum.
+
+        It is made anew each time, unless it is kept: *keep* keeps it (also
+        for the results made from this one with :meth:`reweighted` and
+        :meth:`with_pixel_size`) until :meth:`forget_whole`.
+        """
+        whole = self._kept[0]
+        if whole is None and self.spectrum is not None:
+            whole = whole_spectrum(self.spectrum, self.shape[1])
+            if keep:
+                self._kept[0] = whole
+        return whole
+
+    def forget_whole(self):
+        """Stop keeping the full spectrum (see :meth:`whole`)."""
+        self._kept[0] = None
+
+    def _derived(self, other):
+        other._kept = self._kept
+        return other
 
     # -- weighting ---------------------------------------------------------
     @property
@@ -562,9 +667,9 @@ class SpectrumResult(object):
             return self
         fit = fit_peak(self.frequency, self.profile, self.peaks, self.primary, weighting)
         notes = _notes(self.frequency, fit, self.peaks, self.primary, self.nm_per_pixel)
-        return SpectrumResult(self.shape, self.nm_per_pixel, self.frequency, self.profile,
-                              self.counts, self.peaks, self.primary, fit, self.view,
-                              self.view_step, notes, weighting)
+        return self._derived(SpectrumResult(
+            self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
+            self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum))
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
@@ -573,9 +678,10 @@ class SpectrumResult(object):
         if nm_per_pixel == self.nm_per_pixel:
             return self
         notes = _notes(self.frequency, self.fit, self.peaks, self.primary, nm_per_pixel)
-        return SpectrumResult(self.shape, nm_per_pixel, self.frequency, self.profile,
-                              self.counts, self.peaks, self.primary, self.fit, self.view,
-                              self.view_step, notes, self.weighting)
+        return self._derived(SpectrumResult(
+            self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
+            self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
+            self.spectrum))
 
     # -- spacing -----------------------------------------------------------
     @property
@@ -615,9 +721,18 @@ class SpectrumResult(object):
         The unit is chosen so that the spacing is a handy number (nm, µm,
         ...); for an uncalibrated image it is ``("px", 1.0)``.
         """
+        return self._length_unit(False)
+
+    @property
+    def ascii_length_unit(self):
+        """:attr:`length_unit` with a plain ASCII label (``"um"`` for
+        micrometers), for files."""
+        return self._length_unit(True)
+
+    def _length_unit(self, ascii):
         if not self.is_calibrated:
             return "px", 1.0
-        label, nm_per_unit = units.pick_unit(self.spacing_px * self.nm_per_pixel)
+        label, nm_per_unit = units.pick_unit(self.spacing_px * self.nm_per_pixel, ascii)
         return label, self.nm_per_pixel / nm_per_unit
 
     @property
@@ -643,18 +758,19 @@ class SpectrumResult(object):
             100.0 * self.relative_sd)
 
 
-def _central_view(power, half_extent):
-    """Cut the low-frequency centre out of an FFT-layout spectrum.
+def _central_view(half, width, half_extent):
+    """Cut the low-frequency center out of the *half* spectrum of
+    :func:`power_spectrum` (of a region *width* pixels wide), straight from
+    the half (no full spectrum is made).
 
-    Returns the array with zero frequency at ``[m // 2, n // 2]`` covering
-    frequencies up to about *half_extent* (cycles/px) in both directions.
+    Returns a new array with zero frequency at ``[m // 2, n // 2]``,
+    covering frequencies up to about *half_extent* (cycles/px) in both
+    directions.
     """
-    height, width = power.shape
+    height = half.shape[0]
     ny = min(height // 2, max(8, int(math.ceil(half_extent * height))))
     nx = min(width // 2, max(8, int(math.ceil(half_extent * width))))
-    rows = np.r_[height - ny:height, 0:ny]
-    cols = np.r_[width - nx:width, 0:nx]
-    return power[np.ix_(rows, cols)]
+    return _centered(half, (-ny, ny), (-nx, nx))
 
 
 def _check_weighting(weighting):
@@ -710,7 +826,8 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     """
     weighting = _check_weighting(weighting)
     power = power_spectrum(region)
-    frequency, profile, counts = radial_profile(power)
+    width = region.shape[1]
+    frequency, profile, counts = radial_profile(power, width)
     peaks, primary = find_peaks(frequency, profile, counts)
     # The extent of the 2-D view is taken from the unweighted fit, so that it
     # does not depend on the weighting; a failure of that fit is no obstacle.
@@ -721,12 +838,13 @@ def analyze(region, nm_per_pixel=None, weighting=0):
         plain = fit
     notes = _notes(frequency, fit, peaks, primary, nm_per_pixel)
 
-    # Keep only the part of the 2-D spectrum that is worth looking at.
+    # Half the 2-D spectrum is kept (for "Full range" and for saving it),
+    # and the part worth looking at is shown.
     extent = min(0.5, max(3.0 * plain.center, plain.center + 6.0 * plain.sigma))
-    view = _central_view(power, extent)
-    view_step = (1.0 / power.shape[0], 1.0 / power.shape[1])
+    view = _central_view(power, width, extent)
+    view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
-                          primary, fit, view, view_step, notes, weighting)
+                          primary, fit, view, view_step, notes, weighting, power)
 
 
 # ---------------------------------------------------------------------------
@@ -744,7 +862,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     ``k``           spatial frequency, in 1/unit (the unit of the result)
     ``spacing``     ``1/k`` in that unit (empty for the zero frequency)
     ``I``           azimuthally averaged power, arbitrary units
-    ``k^n*I``       the weighted curve that was fitted (only if ``n > 0``)
+    ``k^nI(k)``     the weighted curve that was fitted (only if ``n > 0``)
     ``pixels``      number of Fourier pixels averaged in the ring
     ``fit``         the fitted Gaussian on its baseline, inside the fit
                     window (empty outside)
@@ -768,11 +886,10 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     correctly whatever encoding a program assumes.  The file is UTF-8, which
     only matters for a *title* or *remarks* with other characters.
     """
-    unit, per_pixel = result.length_unit
-    unit = unit.replace(u"\u00b5", u"u").replace(u"\u03bc", u"u")
+    unit, per_pixel = result.ascii_length_unit
     fit = result.fit
     weighting = result.weighting
-    curve = ("I(k)", "k*I(k)", "k^2*I(k)", "k^3*I(k)")[weighting]
+    curve = FIT_CURVES[weighting]
     number = lambda value: "%.8g" % value
 
     head = [u"NanoPeriod: azimuthally averaged power spectrum"]
@@ -783,7 +900,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     head.append(u"pixel size: %s nm/px" % number(result.nm_per_pixel)
                 if result.nm_per_pixel else u"pixel size: unknown (lengths in pixels)")
     head.append(u"unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
-    head.append(u"Gaussian on a linear baseline fitted to %s between k = %s and %s" % (
+    head.append(u"Gaussian on a linear baseline fitted to $%s$ between k = %s and %s" % (
         curve, number(result.frequency[fit.first] / per_pixel),
         number(result.frequency[fit.last] / per_pixel)))
     head.append(u"peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
@@ -811,3 +928,53 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
         lines.append(delimiter.join(row))
     with io.open(path, "w", encoding="utf-8", newline="") as stream:
         stream.write(u"\n".join(lines) + u"\n")
+
+
+
+def write_spectrum(result, path):
+    """Write the whole 2-D power spectrum of a result, with what it takes to
+    use it, as an uncompressed NumPy archive (``.npz``; ``numpy.load``
+    reads it back, without ``allow_pickle``).
+
+    ======================  ==================================================
+    ``power``               the full spectrum as analyzed (float32, shape
+                            (h, w) for a region of h x w pixels): linear
+                            power, arbitrary units, of the Hann-windowed
+                            region, unweighted, zero frequency at
+                            ``[h // 2, w // 2]``
+    ``k_extent``            ``(kx_min, kx_max, ky_min, ky_max)`` of *power*
+                            in cycles per pixel: the outer edges of the
+                            outer cells (row ``i`` is centered on ``k_y =
+                            (i - h // 2) / h``, column ``j`` on ``k_x =
+                            (j - w // 2) / w``); with ``origin="lower"`` it
+                            is Matplotlib's ``imshow(..., extent=...)``, so
+                            that each value sits at its frequency
+    ``pixel_size``          the pixel size in ``length_unit``, so that
+                            ``k_extent / pixel_size`` is in 1/``length_unit``
+    ``length_unit``         the unit the result is given in (``"nm"``,
+                            ``"um"``, ``"mm"``, ...); ``"px"`` with a
+                            ``pixel_size`` of 1 if the image is uncalibrated
+    ``k0``, ``sigma``       the peak position and standard deviation of the
+                            fitted Gaussian, cycles per pixel
+    ``gaussian_fitted_to``  the curve that the Gaussian was fitted to, one of
+                            :data:`FIT_CURVES` (e.g. ``"k^2I(k)"``)
+    ======================  ==================================================
+
+    Raises
+    ------
+    ValueError
+        If the result does not have the spectrum.
+    """
+    power = result.whole()
+    if power is None:
+        raise ValueError("This result does not have the whole spectrum.")
+    height, width = power.shape
+    # Zero frequency at [h // 2, w // 2]; the cells are centered on their
+    # frequencies (as in plotting.draw_spectrum).
+    extent = np.array([-(width // 2 + 0.5) / width, (width - width // 2 - 0.5) / width,
+                       -(height // 2 + 0.5) / height, (height - height // 2 - 0.5) / height])
+    unit, per_pixel = result.ascii_length_unit
+    with open(path, "wb") as stream:          # (np.savez would add ".npz" to another name)
+        np.savez(stream, power=power, k_extent=extent, pixel_size=float(per_pixel),
+                 length_unit=str(unit), k0=float(result.fit.center),
+                 sigma=float(result.fit.sigma), gaussian_fitted_to=FIT_CURVES[result.weighting])

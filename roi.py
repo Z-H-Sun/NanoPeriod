@@ -577,8 +577,9 @@ def extract(image, rect, order=3):
         For an upright region this is exactly ``image[y0:y1, x0:x1]`` (no
         interpolation); for one turned by a multiple of 90 degrees it is that
         slice turned accordingly, so that the region's top side is the first
-        row.  Any other rotated region is resampled on a grid with one
-        sample per pixel, aligned with the rectangle: row ``i`` and column
+        row.  Any other rotated region is resampled (in single precision,
+        float32, which halves the memory of a large region) on a grid with
+        one sample per pixel, aligned with the rectangle: row ``i`` and column
         ``j`` of the result sample the point at ``(j + 0.5, i + 0.5)`` pixels
         from the rectangle's nw corner along its own axes.  The cubic spline
         keeps the frequency content up to the Nyquist limit nearly unchanged,
@@ -617,7 +618,8 @@ def extract(image, rect, order=3):
     y_low = max(0, int(math.floor(y.min())) - margin)
     x_high = min(image.shape[1], int(math.ceil(x.max())) + margin)
     y_high = min(image.shape[0], int(math.ceil(y.max())) + margin)
-    patch = image[y_low:y_high, x_low:x_high].astype(np.float64)
+    patch = image[y_low:y_high, x_low:x_high].astype(np.float32)
     # Array index i corresponds to the pixel centre at coordinate i + 0.5.
     coordinates = np.array([y - 0.5 - y_low, x - 0.5 - x_low])
-    return ndimage.map_coordinates(patch, coordinates, order=order, mode="nearest")
+    return ndimage.map_coordinates(patch, coordinates, output=np.float32, order=order,
+                                   mode="nearest")

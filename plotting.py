@@ -411,11 +411,15 @@ def steady_colorbar_ticks(bar, narrowest):
     bar.update_ticks()
 
 
-def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
-    """Draw the central part of the 2-D power spectrum into *ax*.
+def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
+                  full_range=False):
+    """Draw the central part of the 2-D power spectrum into *ax*, or with
+    *full_range* the whole spectrum (all frequencies up to the Nyquist limit)
+    if the result has it; the result then keeps it (``result.whole(keep=
+    True)``) until ``result.forget_whole()``.
 
     *colormap* is a key of :data:`COLORMAPS` or the name of any Matplotlib
-    colour map.
+    colour map.  The color range is that of the central part either way.
 
     The orientation matches the image: the frequency axes point right and
     down, so a feature of the spectrum lies in the direction in which the
@@ -425,7 +429,9 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     """
     length, per_length, pixels_per_unit = _frequency_unit(result)
     view = result.view
-    rows, cols = view.shape
+    whole = result.whole(keep=True) if full_range and hasattr(result, "whole") else None
+    shown = whole if whole is not None else view
+    rows, cols = shown.shape
     step_y = result.view_step[0] * pixels_per_unit
     step_x = result.view_step[1] * pixels_per_unit
     # Zero frequency sits at index [rows // 2, cols // 2]; cells are centred.
@@ -433,7 +439,8 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     top, bottom = -(rows // 2 + 0.5) * step_y, (rows - rows // 2 - 0.5) * step_y
 
     fit = result.fit
-    log_power = np.log10(np.maximum(view, max(float(view.max()) * 1e-12, 1e-300)))
+    floor = max(float(view.max()) * 1e-12, 1e-300)
+    log_power = np.log10(np.maximum(view, floor))
     # Colour range: from the weak background up to a few times the ring's
     # mean power (single Fourier pixels scatter around the ring average).
     low = float(np.percentile(log_power, 20))
@@ -441,6 +448,8 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     # profile, so that the picture does not depend on the weighting of the fit.)
     high = math.log10(6.0 * max(result.peak.height, 1e-300))
     high = min(max(high, low + 0.5), float(log_power.max()))
+    if shown is not view:
+        log_power = np.log10(np.maximum(shown, np.float32(floor)))
     image = ax.imshow(log_power, cmap=_spectrum_cmap(colormap), vmin=low, vmax=high,
                       origin="upper",
                       extent=(left, right, bottom, top), interpolation="nearest",
@@ -1010,8 +1019,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     legend : bool
         Whether the legends of both plots are shown.
     full_range : bool
-        Show the whole profile (all frequencies, the whole range of the
-        curve) instead of the neighborhood of the peak.
+        Show the whole spectrum and the whole profile (all frequencies, the
+        whole range of the curve) instead of the neighborhood of the peak.
     scale : str
         Axis scales of the profile, a key of :data:`SCALES`.
     colormap : str
@@ -1027,7 +1036,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
     figure.nanoperiod_axes = (spectrum_axes, profile_axes)
-    image = draw_spectrum(spectrum_axes, result, colormap, fit_color)
+    image = draw_spectrum(spectrum_axes, result, colormap, fit_color, full_range)
     # The color bar is attached to the spectrum itself (not to its cell of the
     # layout), so it is exactly as high as the picture at any size of the figure.
     bar = figure.colorbar(image, cax=spectrum_axes.inset_axes(COLORBAR_BOX))

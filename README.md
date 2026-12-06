@@ -98,10 +98,51 @@ menus have no such letters.)
 | **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colors of the left plot and its color bar; display only. "Other..." opens a list of all color maps of Matplotlib with a color bar of the selected one (the `---` line stands for Default) |
 | | Fitted line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
 | **Graph** | **Show grid**, **Show legend** (options, on by default) | grid lines of the right plot; the legends of both plots. Without the legends a hidden line cannot be brought back (see below), which a message says when they are switched off |
-| | Full range (an option, off by default) | show the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
+| | Full range (an option, off by default) | show the whole 2D spectrum in the left plot, in the same colors, and the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
 | | Font... | choose the font family of all text in both plots (sizes and styles stay as they are) |
-| | Save 2D..., Save 1D... | save the left or the right plot alone, as it is shown: a PNG image with a transparent background at 300 or 96 DPI, or an SVG drawing with editable text or with the text converted to outlines |
-| | Save data... | save the azimuthal profile with the fit as a table, comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k), the weighted curve if one was fitted, the number of pixels per ring, fit and baseline inside the fit window; lines starting with `#` at the top describe the result (the image with its full path, the region, the fit) |
+| | Save 2D..., Save 1D... | save the numbers or a picture of the left or the right plot (see below) |
+
+Both Save entries offer the numbers first, then the plot as a picture.
+The numbers:
+
+- **Save 2D...**: the whole 2D power spectrum, however much of it is shown,
+  as an uncompressed NumPy archive (`.npz`, read back with `numpy.load`):
+
+  | Key | Content |
+  |---|---|
+  | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the Hann-windowed region, unweighted, shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
+  | `k_extent` | `(kx_min, kx_max, ky_min, ky_max)` of `power` in cycles per pixel: the outer edges of the outer cells, so that with `imshow(..., origin="lower", extent=...)` each value sits at its frequency (row 0 is the most negative k_y) |
+  | `pixel_size`, `length_unit` | the pixel size in the unit the result is given in (`"nm"`, `"um"`, `"mm"`, ...), so that `k_extent / pixel_size` is in 1/`length_unit`; for an uncalibrated image `1.0` and `"px"` |
+  | `k0`, `sigma` | peak position and standard deviation of the fitted Gaussian, cycles per pixel |
+  | `gaussian_fitted_to` | the curve of the fit: `"I(k)"`, `"kI(k)"`, `"k^2I(k)"` or `"k^3I(k)"` |
+
+  To plot it in 1/`length_unit` (`extent=d["k_extent"]` alone plots it in
+  1/px):
+
+  ```python
+  import numpy as np
+  import matplotlib.pyplot as plt
+
+  d = np.load("image_spectrum.npz")
+  plt.imshow(np.log(d["power"] + np.finfo(np.float32).eps), origin="lower",
+             extent=d["k_extent"] / d["pixel_size"])
+  plt.gca().invert_yaxis()            # k_y downward, as in NanoPeriod
+  plt.show()
+  ```
+
+  (The small `eps` keeps the logarithm finite where the power is zero.
+  Without the last but one line, k_y grows upward: the same spectrum,
+  mirrored top to bottom.)
+- **Save 1D...**: the azimuthal profile with the fit as a table,
+  comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k),
+  the weighted curve if one was fitted, the number of pixels per ring, fit
+  and baseline inside the fit window, in the unit shown. Lines starting with
+  `#` at the top describe the result (the image with its full path, the
+  region, the fit).
+
+The picture is the plot alone, as it is shown: a PNG image with a
+transparent background at 300 or 96 DPI, or an SVG drawing with editable
+text or with the text converted to outlines.
 
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at

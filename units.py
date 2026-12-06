@@ -27,9 +27,10 @@ UNIT_TO_NM = {
     "fm": 1e-6,
 }
 
-#: Units offered when a value is formatted for display, smallest first.
+#: Units offered when a value is formatted for display, smallest first, as
+#: (label, plain ASCII label as in :data:`UNIT_TO_NM`, nanometres per unit).
 #: Anything below 1 nm stays in nm, anything above 1000 mm in mm.
-_DISPLAY_UNITS = (("nm", 1.0), (u"µm", 1e3), ("mm", 1e6))
+_DISPLAY_UNITS = (("nm", "nm", 1.0), (u"µm", "um", 1e3), ("mm", "mm", 1e6))
 
 _MICRO = u"µμ"
 
@@ -97,23 +98,24 @@ def parse_length(text):
     return found[0]
 
 
-def pick_unit(value_nm):
+def pick_unit(value_nm, ascii=False):
     """Choose a display unit (nm, µm or mm) so that the number lies in
     ``[1, 1000)`` if possible.
 
     Returns
     -------
     (str, float)
-        Unit label and the number of nanometres per unit.
+        Unit label and the number of nanometres per unit.  With *ascii*
+        the label is plain ASCII, the key of :data:`UNIT_TO_NM` (``"um"``
+        instead of ``"µm"``), e.g. for files.
     """
     magnitude = abs(value_nm)
     chosen = _DISPLAY_UNITS[0]
-    for label, factor in _DISPLAY_UNITS:
-        if magnitude >= factor:
-            chosen = (label, factor)
-    if not magnitude or not math.isfinite(magnitude):
-        chosen = ("nm", 1.0)
-    return chosen
+    if magnitude and math.isfinite(magnitude):
+        for unit in _DISPLAY_UNITS:
+            if magnitude >= unit[2]:
+                chosen = unit
+    return chosen[1 if ascii else 0], chosen[2]
 
 
 def format_number(value, digits=4):

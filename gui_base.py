@@ -61,7 +61,6 @@ LABELS = {
     "font": u"&Font...",
     "save_spectrum": u"Save &2D...",
     "save_profile": u"Save &1D...",
-    "save_data": u"Save &data...",
     "ok": u"&OK",
     "cancel": u"&Cancel",
 }
@@ -187,10 +186,9 @@ class View(object):
                                 "Full range": ``set_show_grid(bool)``,
                                 ``set_show_legend(bool)``,
                                 ``set_full_range(bool)``; "Font...":
-                                ``choose_font()``; "Save 2D...",
-                                "Save 1D...", "Save data...":
-                                ``save_plot("spectrum")``,
-                                ``save_plot("profile")``, ``save_data()``
+                                ``choose_font()``; "Save 2D..." and
+                                "Save 1D...": ``save_plot("spectrum")``
+                                and ``save_plot("profile")``
     ==========================  ===========================================
 
     The entries of the three menus are :data:`WEIGHTING_CHOICES`,

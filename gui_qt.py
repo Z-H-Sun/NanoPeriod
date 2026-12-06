@@ -926,7 +926,7 @@ class QtView(View):
         self._fit_color_action = theme_menu.addAction(LABELS["fit_color"])
         self._fit_color_action.triggered.connect(
             lambda checked=False: controller.choose_fit_color())
-        # Graph: two options, and saving the plots and their numbers.
+        # Graph: three options, the font, and saving the plots or their numbers.
         graph_menu = bar.addMenu(LABELS["menu_graph"])
         self._graph_actions = {}
         for name, callback in (("show_grid", controller.set_show_grid),
@@ -939,8 +939,7 @@ class QtView(View):
         graph_menu.addSeparator()
         for entry in (("font", controller.choose_font), None,
                       ("save_spectrum", lambda: controller.save_plot("spectrum")),
-                      ("save_profile", lambda: controller.save_plot("profile")),
-                      ("save_data", controller.save_data)):
+                      ("save_profile", lambda: controller.save_plot("profile"))):
             if entry is None:
                 graph_menu.addSeparator()
                 continue

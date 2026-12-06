@@ -90,14 +90,24 @@ HINTS = {
 }
 HINT = HINTS["image"]
 NO_IMAGE_HINT = u"Open a micrograph to begin."
-#: The file types offered for saving a plot: description, extension, and the
-#: options of ``plotting.save_plot`` they stand for.
+#: The file types offered for saving a plot as a picture: description,
+#: extension, and the options of ``plotting.save_plot`` they stand for.
 PLOT_FORMATS = (
     (u"PNG image, 300 DPI", "png", {"dpi": 300}),
     (u"PNG image, 96 DPI", "png", {"dpi": 96}),
     (u"SVG, editable texts", "svg", {"outlines": False}),
     (u"SVG, text as outlines", "svg", {"outlines": True}),
 )
+#: The file types offered by "Save 2D..." and "Save 1D...": the numbers
+#: first (``spectrum.write_spectrum`` and ``spectrum.write_table``), then
+#: the pictures.
+SAVE_FORMATS = {
+    "spectrum": ((u"NumPy archive, whole spectrum", "npz", {}),) + PLOT_FORMATS,
+    "profile": ((u"Comma-separated values", "csv", {}),
+                (u"Tab-separated values", "tsv", {})) + PLOT_FORMATS,
+}
+#: The extensions of data files (the rest are pictures).
+DATA_EXTENSIONS = {"spectrum": (".npz",), "profile": (".csv", ".tsv", ".tab")}
 #: Shown when the legends of the result plots are switched off.
 LEGEND_OFF_WARNING = (u"The legend entries are also the switches for the fitted lines: a line "
                       u"that is hidden (by a click on it) can only be shown again by a click "
@@ -194,7 +204,7 @@ class Controller(object):
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
         self.show_grid = True               # grid lines in the profile
         self.show_legend = True             # legends of both plots
-        self.full_range = False             # the whole profile instead of the peak's neighborhood
+        self.full_range = False             # the whole spectrum and profile, not the peak's neighborhood
         self.font = None                    # font family of the result figure (None: default)
         self.result_physical_unit = True    # present results in nm (if calibrated) or in pixels
         self.physical_unit = False          # show sizes in nm (True) or in pixels
@@ -640,10 +650,16 @@ class Controller(object):
             self.view.show_error(u"Show Legend", LEGEND_OFF_WARNING, on_result=True)
 
     def set_full_range(self, enabled):
-        """Show the whole azimuthal profile (all frequencies up to the Nyquist
-        limit, the whole range of the curve) or, as usual, the neighborhood
-        of the peak."""
+        """Show the whole 2-D spectrum and the whole azimuthal profile (all
+        frequencies up to the Nyquist limit, the whole range of the curve)
+        or, as usual, the neighborhood of the peak.
+
+        The full spectrum is kept while it is shown; otherwise only half of
+        it is kept (the rest follows from symmetry), which halves the memory.
+        """
         self.full_range = bool(enabled)
+        if not self.full_range and self.result is not None:
+            self.result.forget_whole()
         self._show_result()
 
     def set_font(self, family):
@@ -688,56 +704,55 @@ class Controller(object):
         return os.path.join(folder, u"%s_%s.%s" % (stem, suffix, extension))
 
     def save_plot(self, which, path=None, dpi=None, outlines=False):
-        """Save one plot of the result on display, as it is shown: the
-        ``"spectrum"`` (menu "Save 2D...") or the ``"profile"`` ("Save
-        1D...").  Without *path* the user is asked for the file and for one
-        of :data:`PLOT_FORMATS`; with it, a ``.png`` image is written with
-        *dpi* (default 300) and a ``.svg`` drawing with its text as text or,
-        with *outlines*, as shapes.  Returns the path written, or ``None``."""
+        """Save the numbers or a picture of one plot of the result on
+        display: the ``"spectrum"`` (menu "Save 2D...") or the ``"profile"``
+        ("Save 1D...").
+
+        Without *path* the user is asked for the file and for one of its
+        :data:`SAVE_FORMATS`; with it, the extension decides:
+
+        * ``.npz`` (spectrum): the whole 2-D power spectrum, whatever part is
+          shown, with its axes, the pixel size and the fit
+          (``spectrum.write_spectrum``);
+        * ``.csv`` or ``.tsv`` (profile): the profile with the fit as a table,
+          comma- or tab-separated, in the unit the result is shown in
+          (``spectrum.write_table``);
+        * ``.png`` or ``.svg``: the plot as it is shown, a PNG image with
+          *dpi* (default 300) or an SVG drawing with its text as text or,
+          with *outlines*, as shapes (``plotting.save_plot``).
+
+        Returns the path written, or ``None``.
+        """
         if self.result is None or self.result_panel is None:
             return None
+        formats = SAVE_FORMATS[which]
+        title = u"Save Power Spectrum" if which == "spectrum" else u"Save Azimuthal Profile"
         if path is None:
             path, index = self.view.ask_save_path(
-                u"Save Power Spectrum" if which == "spectrum" else u"Save Azimuthal Profile",
-                self._save_suggestion(which, PLOT_FORMATS[0][1]),
-                [(description, extension) for description, extension, _ in PLOT_FORMATS])
+                title, self._save_suggestion(which, formats[0][1]),
+                [(description, extension) for description, extension, _ in formats])
             if not path:
                 return None
-            options = PLOT_FORMATS[index][2]
+            options = formats[index][2]
             dpi, outlines = options.get("dpi"), options.get("outlines", False)
+        picture = os.path.splitext(path)[1].lower() not in DATA_EXTENSIONS[which]
         self.view.set_cursor("wait")
         try:
-            plotting.save_plot(self.result_panel.figure, which, path, dpi, outlines)
+            if picture:
+                plotting.save_plot(self.result_panel.figure, which, path, dpi, outlines)
+            elif which == "spectrum":
+                spectrum.write_spectrum(self.result, path)
+            else:
+                tabs = os.path.splitext(path)[1].lower() in (".tsv", ".tab")
+                spectrum.write_table(self._shown_result(), path, u"\t" if tabs else u",",
+                                     title=self._result_context[4])    # the full path of the image
         except (ValueError, OSError) as error:
-            self.view.show_error(u"Save Plot", u"%s" % error, on_result=True)
+            self.view.show_error(title, u"%s" % error, on_result=True)
             return None
         finally:
             self.panel.restore_cursor()
-            if self.result_panel.canvas is not None:
+            if picture and self.result_panel.canvas is not None:
                 self.result_panel.canvas.draw_idle()        # saving changed the resolution
-        self._set_status(u"Saved %s" % path)
-        return path
-
-    def save_data(self, path=None):
-        """Save the azimuthal profile of the result on display, with the fit,
-        as a table (menu "Save data..."): comma-separated ``.csv`` or
-        tab-separated ``.tsv``, in the unit the result is shown in (see
-        ``spectrum.write_table``).  Returns the path written, or ``None``."""
-        if self.result is None:
-            return None
-        if path is None:
-            path = self.view.ask_save_path(
-                u"Save Azimuthal Profile Data", self._save_suggestion("profile", "csv"),
-                [(u"Comma-separated values", "csv"), (u"Tab-separated values", "tsv")])[0]
-        if not path:
-            return None
-        delimiter = u"\t" if os.path.splitext(path)[1].lower() in (".tsv", ".tab") else u","
-        try:
-            spectrum.write_table(self._shown_result(), path, delimiter,
-                                 title=self._result_context[4])    # the full path of the image
-        except (ValueError, OSError) as error:
-            self.view.show_error(u"Save Azimuthal Profile Data", u"%s" % error, on_result=True)
-            return None
         self._set_status(u"Saved %s" % path)
         return path
 

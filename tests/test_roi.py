@@ -307,7 +307,9 @@ def test_extract_rotated_samples_the_right_points():
     b = np.arange(60) + 0.5 - 30.0
     px = rect.cx + a[None, :] * ux + b[:, None] * vx
     py = rect.cy + a[None, :] * uy + b[:, None] * vy
-    assert np.allclose(region, 2.0 * px - 3.0 * py + 7.0, atol=1e-6)    # splines reproduce planes
+    # Splines reproduce planes (to single precision: the result is float32).
+    assert region.dtype == np.float32
+    assert np.allclose(region, 2.0 * px - 3.0 * py + 7.0, rtol=1e-6, atol=1e-3)
 
 
 def test_extract_quarter_turn_matches_numpy():

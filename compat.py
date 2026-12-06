@@ -9,9 +9,10 @@ so that the rest of the code base can stay free of version checks.
 Nothing in this module may import a GUI toolkit.
 """
 
+from numpy import fft as _numpy_fft
 from PIL import Image
 
-__all__ = ["fft", "RESAMPLE_BOX", "constrained_figure"]
+__all__ = ["fft", "rfft2", "rfftfreq", "RESAMPLE_BOX", "constrained_figure"]
 
 
 # ---------------------------------------------------------------------------
@@ -32,6 +33,11 @@ def _pick_fft_module():
 
 
 fft = _pick_fft_module()
+# The transform of real data (half the spectrum): from scipy.fft, where single
+# precision stays single, or else from NumPy (scipy.fftpack has no rfft2, and
+# its rfftfreq means something else).
+rfft2 = getattr(fft, "rfft2", None) or _numpy_fft.rfft2
+rfftfreq = _numpy_fft.rfftfreq
 
 
 # ---------------------------------------------------------------------------

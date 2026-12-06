@@ -17,7 +17,7 @@ def test_power_spectrum_normalisation():
     rng = np.random.RandomState(1)
     for shape in ((128, 128), (96, 200)):
         power = spectrum.power_spectrum(1000.0 + rng.normal(0.0, 5.0, shape))
-        assert power.shape == shape
+        assert power.shape == (shape[0], shape[1] // 2 + 1)       # half of it
         assert power.mean() == pytest.approx(25.0, rel=0.08)
         assert power[0, 0] < 1e-3
 
@@ -25,12 +25,55 @@ def test_power_spectrum_normalisation():
 def test_radial_profile_of_a_single_wave():
     y, x = np.mgrid[0:256, 0:256]
     wave = np.cos(2 * np.pi * (0.10 * x + 0.05 * y))         # |q| = 0.1118 cycles/px
-    frequency, profile, counts = spectrum.radial_profile(spectrum.power_spectrum(wave))
+    frequency, profile, counts = spectrum.radial_profile(spectrum.power_spectrum(wave), 256)
     assert frequency[0] == 0 and frequency[-1] <= 0.5
     assert np.all(np.diff(frequency) > 0)
     assert frequency[np.argmax(profile[3:]) + 3] == pytest.approx(np.hypot(0.10, 0.05), abs=0.004)
     assert counts.sum() == np.count_nonzero(
         np.hypot(*np.meshgrid(np.fft.fftfreq(256), np.fft.fftfreq(256))) <= 0.5)
+
+
+@pytest.mark.parametrize("shape", [(64, 64), (65, 64), (64, 65), (65, 67), (96, 200)])
+def test_half_spectrum_is_the_whole(shape):
+    """The half spectrum holds everything: mirrored, it is the power of the
+    full FFT, and it gives the same rings as the full spectrum, for even
+    and odd sizes."""
+    rng = np.random.RandomState(4)
+    region = 100.0 + rng.normal(size=shape)
+    half = spectrum.power_spectrum(region)
+    height, width = shape
+    whole = spectrum.whole_spectrum(half, width)
+    window = np.outer(np.hanning(height), np.hanning(width))
+    mean = (region * window).sum() / window.sum()
+    transform = np.fft.fft2((region - mean) * window)
+    full = np.fft.fftshift(np.abs(transform) ** 2 / (window ** 2).sum())
+    assert whole.shape == shape and whole.dtype == np.float32
+    assert np.abs(whole - full).max() < 1e-4 * full.max()          # (single precision)
+    assert whole[height // 2, width // 2] == half[0, 0]
+    # The same rings from the half (with its width) as from the full one.
+    unshifted = np.fft.ifftshift(whole)
+    for mine, theirs in zip(spectrum.radial_profile(half, width),
+                            spectrum.radial_profile(unshifted)):
+        assert np.allclose(mine, theirs, rtol=1e-6)
+    assert np.array_equal(spectrum.radial_profile(half, width)[2],
+                          spectrum.radial_profile(unshifted)[2])
+    with pytest.raises(ValueError):
+        spectrum.radial_profile(half, width + 2)
+
+
+def test_view_is_the_middle_of_the_whole():
+    image = synthetic.ring_texture((300, 413), 0.08, 0.008, seed=2)
+    result = spectrum.analyze(image)
+    whole = result.whole()
+    rows, cols = result.view.shape
+    height, width = result.shape
+    assert np.array_equal(whole[height // 2 - rows // 2:height // 2 + rows // 2,
+                                width // 2 - cols // 2:width // 2 + cols // 2], result.view)
+    assert result.whole() is not whole                     # made anew: not kept ...
+    kept = result.whole(keep=True)
+    assert result.whole() is kept and result.with_pixel_size(3.0).whole() is kept   # ... until kept
+    result.forget_whole()
+    assert result.whole() is not kept
 
 
 @pytest.mark.parametrize("q0, sigma", [(0.07, 0.006), (0.065, 0.012), (0.15, 0.010),

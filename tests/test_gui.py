@@ -740,7 +740,7 @@ def test_result_menus(loaded):
         == ["&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...", "", "&Fitted line..."]
     assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
         == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
-            "Save &2D...", "Save &1D...", "Save &data..."]
+            "Save &2D...", "Save &1D..."]
     # Every menu has its own letter for Alt, and so has every entry within a menu.
     for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
         texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
@@ -2039,9 +2039,10 @@ def test_save_plots(loaded, tmp_path):
 
     sizes = {}
     for which, action in (("spectrum", "save_spectrum"), ("profile", "save_profile")):
+        first = 1 if which == "spectrum" else 2           # the pictures come after the data types
         # PNG: 300 dpi, transparent background, only that plot.
         target = str(tmp_path / (which + ".png"))
-        choose(target)
+        choose(target, first)
         view._graph_actions[action].trigger()
         picture = Image.open(target)
         assert picture.mode == "RGBA" and picture.getpixel((2, 2))[3] == 0     # transparent
@@ -2055,19 +2056,19 @@ def test_save_plots(loaded, tmp_path):
         assert view._status.text() == u"Saved %s" % target
         # The second type: the same picture at 96 dpi.
         small = str(tmp_path / (which + "_96.png"))
-        choose(small, 1)
+        choose(small, first + 1)
         view._graph_actions[action].trigger()
         low = Image.open(small)
         assert low.info["dpi"][0] == pytest.approx(96, abs=1)
         assert low.size[0] == pytest.approx(picture.size[0] * 96 / 300.0, abs=2)
         # SVG with the text as outlines: no text elements at all.
         shapes = str(tmp_path / (which + "_outlines.svg"))
-        choose(shapes, 3)
+        choose(shapes, first + 3)
         view._graph_actions[action].trigger()
         assert "<text" not in open(shapes, encoding="utf-8").read()
         # SVG: the texts are text, not outlines.
         target = str(tmp_path / (which + ".svg"))
-        choose(target, 2)
+        choose(target, first + 2)
         view._graph_actions[action].trigger()
         drawing = open(target, encoding="utf-8").read()
         assert "<text" in drawing and "<svg" in drawing
@@ -2076,13 +2077,17 @@ def test_save_plots(loaded, tmp_path):
         assert title in drawing and "texture.tif" not in drawing               # not the heading
         assert other not in drawing                           # and nothing of the other plot
     assert sizes["spectrum"] != sizes["profile"]
-    # The dialog proposes a name next to the image and offers both types, PNG first.
+    # The dialog proposes a name next to the image and offers the numbers
+    # first, then the pictures.
+    pictures = [("PNG image, 300 DPI", "png"), ("PNG image, 96 DPI", "png"),
+                ("SVG, editable texts", "svg"), ("SVG, text as outlines", "svg")]
     title, suggestion, formats = asked[0]
-    assert title == "Save Power Spectrum" and suggestion.endswith("texture_spectrum.png")
+    assert title == "Save Power Spectrum" and suggestion.endswith("texture_spectrum.npz")
     assert os.path.dirname(suggestion) == os.path.dirname(controller.image.path)
-    assert formats == [("PNG image, 300 DPI", "png"), ("PNG image, 96 DPI", "png"),
-                       ("SVG, editable texts", "svg"), ("SVG, text as outlines", "svg")]
-    assert asked[4][0] == "Save Azimuthal Profile" and asked[4][1].endswith("texture_profile.png")
+    assert formats == [("NumPy archive, whole spectrum", "npz")] + pictures
+    title, suggestion, formats = asked[4]
+    assert title == "Save Azimuthal Profile" and suggestion.endswith("texture_profile.csv")
+    assert formats == [("Comma-separated values", "csv"), ("Tab-separated values", "tsv")] + pictures
     # The figure on screen is as before (the heading is back, the resolution too).
     figure = controller.result_panel.figure
     assert figure.nanoperiod_heading.get_visible() and figure.dpi == pytest.approx(100, rel=0.5)
@@ -2110,13 +2115,10 @@ def test_save_data(loaded, tmp_path):
     controller, view, panel = loaded
     view._analyze.click()
     result = controller.result
-    asked = []
     target = str(tmp_path / "numbers.csv")
-    view.ask_save_path = lambda title, suggestion, formats: (
-        asked.append((title, suggestion, formats)), (target, 0))[1]
-    view._graph_actions["save_data"].trigger()
-    assert asked[0][0] == "Save Azimuthal Profile Data" and asked[0][1].endswith("texture_profile.csv")
-    assert [extension for _, extension in asked[0][2]] == ["csv", "tsv"]
+    view.ask_save_path = lambda title, suggestion, formats: (target, 0)     # the first type
+    view._graph_actions["save_profile"].trigger()
+    assert view._status.text() == u"Saved %s" % target
     lines = open(target, encoding="ascii").read().split("\n")
     head = [line[2:] for line in lines if line.startswith("# ")]
     # (The image with its full path.)
@@ -2141,17 +2143,63 @@ def test_save_data(loaded, tmp_path):
     # Tab-separated, with a weighting and in pixels: one more column, other units.
     view._weighting_actions[2].trigger()
     view._result_physical.trigger()
-    tsv = controller.save_data(str(tmp_path / "numbers.tsv"))
+    tsv = controller.save_plot("profile", str(tmp_path / "numbers.tsv"))
     lines = open(tsv, encoding="ascii").read().split("\n")
     body = [line for line in lines if line and not line.startswith("#")]
-    assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "k^2*I(k) (a.u.)",
+    assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "k^2I(k) (a.u.)",
                                    "pixels", "fit (a.u.)", "baseline (a.u.)"]
-    assert any("fitted to k^2*I(k)" in line for line in lines)
+    assert any("fitted to $k^2I(k)$ between" in line for line in lines)
     assert any("unit of length: px" in line for line in lines)
     row = body[1 + controller.result.peak.index].split("\t")
     assert float(row[3]) == pytest.approx(float(row[2]) * (float(row[0])) ** 2, rel=1e-5)
     view.ask_save_path = lambda title, suggestion, formats: (u"", -1)
-    assert controller.save_data() is None                     # cancelled
+    assert controller.save_plot("profile") is None            # cancelled
+
+    # The whole 2-D spectrum, whatever part is shown, as it was analyzed,
+    # with its axes, the pixel size and the fit.
+    target = str(tmp_path / "spectrum.npz")
+    view.ask_save_path = lambda title, suggestion, formats: (target, 0)
+    view._graph_actions["save_spectrum"].trigger()
+    assert view._status.text() == u"Saved %s" % target
+    result = controller.result                    # (in pixels on screen; the file has the size)
+    saved = np.load(target)                       # (no pickled objects: allow_pickle stays off)
+    assert sorted(saved.files) == ["gaussian_fitted_to", "k0", "k_extent", "length_unit",
+                                   "pixel_size", "power", "sigma"]
+    power = saved["power"]
+    height, width = result.shape
+    assert power.shape == (height, width) and power.dtype == np.float32
+    assert np.array_equal(power, result.whole())
+    # The extent: minimum and maximum of k_x, then of k_y, at the outer edges
+    # of the outer cells; zero frequency in the middle of cell [h // 2, w // 2].
+    x_min, x_max, y_min, y_max = saved["k_extent"]
+    assert (x_max - x_min) == pytest.approx(1.0) and (y_max - y_min) == pytest.approx(1.0)
+    assert x_min + (width // 2 + 0.5) / width == pytest.approx(0.0, abs=1e-12)
+    assert y_min + (height // 2 + 0.5) / height == pytest.approx(0.0, abs=1e-12)
+    # The shown center is the middle of it.
+    rows, cols = result.view.shape
+    assert np.array_equal(power[height // 2 - rows // 2:height // 2 + rows // 2,
+                                width // 2 - cols // 2:width // 2 + cols // 2], result.view)
+    unit, per_pixel = result.length_unit
+    assert str(saved["length_unit"]) == unit == "nm" and float(saved["pixel_size"]) == per_pixel
+    assert float(saved["k0"]) == result.fit.center and float(saved["sigma"]) == result.fit.sigma
+    assert str(saved["gaussian_fitted_to"]) == "k^2I(k)"           # the weighting chosen above
+    saved.close()
+    # Not a type on offer: refused.  (Written directly, another name stays
+    # as it is, which np.savez alone would not do.)  An uncalibrated result
+    # has no pixel size.
+    errors = []
+    view.show_error = lambda title, message, on_result=False: errors.append(title)
+    assert controller.save_plot("spectrum", str(tmp_path / "plain.dat")) is None
+    assert errors == ["Save Power Spectrum"] and not (tmp_path / "plain.dat").exists()
+    import spectrum
+    spectrum.write_spectrum(result.with_pixel_size(None), str(tmp_path / "plain.dat"))
+    with np.load(str(tmp_path / "plain.dat")) as plain:
+        assert str(plain["length_unit"]) == "px" and float(plain["pixel_size"]) == 1.0
+        assert np.array_equal(plain["power"], power)
+    # Micrometers are written in plain ASCII, and the pixel size in them.
+    spectrum.write_spectrum(result.with_pixel_size(2000.0), str(tmp_path / "large.npz"))
+    with np.load(str(tmp_path / "large.npz")) as large:
+        assert str(large["length_unit"]) == "um" and float(large["pixel_size"]) == pytest.approx(2.0)
 
 
 def test_full_range(loaded):
@@ -2182,6 +2230,44 @@ def test_full_range(loaded):
     assert ax.get_xlim() == pytest.approx((k[1], k[-1])) and option.isChecked()
     option.trigger()
     assert not controller.full_range and figure.get_axes()[1].get_xlim()[1] < 0.9 * k[-1]
+
+
+def test_full_range_spectrum(loaded):
+    """"Full range" also shows the whole 2-D spectrum, in the same colors
+    (the color range, also one set with the wheel, stays).  The full
+    spectrum is kept while it is shown, and only then."""
+    controller, view, panel = loaded
+    view._analyze.click()
+    figure, canvas = view._result_canvas.figure, view._result_canvas
+    result = controller.result
+    spectrum_axes = figure.nanoperiod_axes[0]
+    nyquist_x = 0.5 / NM_PER_PIXEL
+    assert spectrum_axes.get_xlim()[1] < 0.9 * nyquist_x      # the center only
+    image = figure.nanoperiod_spectrum[0]
+    assert image.get_array().shape == result.view.shape
+    assert result._kept[0] is None                            # only the half is kept
+    controller.result_panel.zoom_range(1)                     # a narrower color range
+    narrowed = controller.result_panel.color_range
+
+    view._graph_actions["full_range"].trigger()
+    canvas.draw()
+    spectrum_axes = figure.nanoperiod_axes[0]
+    image = figure.nanoperiod_spectrum[0]
+    assert image.get_array().shape == result.shape
+    kept = result.whole()
+    assert kept is not None and kept is result.whole()        # kept, not made anew
+    assert spectrum_axes.get_xlim() == pytest.approx((-nyquist_x, nyquist_x), rel=0.01)
+    assert abs(spectrum_axes.get_ylim()[0]) == pytest.approx(0.5 / NM_PER_PIXEL, rel=0.01)
+    assert controller.result_panel.color_range == pytest.approx(narrowed)
+    view._weighting_actions[1].trigger()                      # still kept for the new fit
+    assert controller.result.whole() is kept
+    assert controller.result_panel.color_range == pytest.approx(narrowed)
+
+    view._graph_actions["full_range"].trigger()
+    image = figure.nanoperiod_spectrum[0]
+    assert image.get_array().shape == result.view.shape
+    assert controller.result_panel.color_range == pytest.approx(narrowed)
+    assert result._kept[0] is None and controller.result.whole() is not kept      # let go
 
 
 def test_font(loaded):
