@@ -87,7 +87,8 @@ resampled into an upright image before the Fourier transform.
 The result window shows the 2-D power spectrum (left) and its azimuthal
 average over the spatial frequency `k = 1/d` (right). The choices made in its
 menus are kept for the following analyses. (Buttons, options and menu entries
-have an underlined letter that works together with Alt.)
+have an underlined letter that works together with Alt; not on macOS, whose
+menus have no such letters.)
 
 | Menu | Choices | Effect |
 |---|---|---|
@@ -165,7 +166,7 @@ All modules live in the repository root.
 | `gui_base.py` | the contract between program logic and a GUI toolkit |
 | `gui_controller.py` | what the program does (toolkit-neutral) |
 | `gui_image_panel.py` | image display and region editing (pure Matplotlib) |
-| `gui_result_panel.py` | result figure: hiding and showing what the fit drew (pure Matplotlib) |
+| `gui_result_panel.py` | result figure: hiding and showing what the fit drew, the color range under the wheel (pure Matplotlib) |
 | `gui_qt.py` | the Qt backend |
 | `gui_qt_compat.py` | differences between Qt bindings |
 | `tools/build_glyph_data.py` | regenerates `_glyph_data.py` (developer tool) |
@@ -195,7 +196,9 @@ The suite uses synthetic micrographs with known properties and runs Qt
 off-screen, so it needs neither sample files nor a display. If the sample
 images are present in `artifacts/` (not part of the repository) they are
 tested as well. `PYTEST_QT_API=pyside6` runs the GUI tests with another
-binding.
+binding. Two tests start a Python process of their own (`tests/repaint_check.py`)
+at 125 % and 150 % screen scaling, which Qt only takes at its start, and
+check that the windows' partial repaints leave no light lines behind.
 
 On a machine without a display, check the interface with
 

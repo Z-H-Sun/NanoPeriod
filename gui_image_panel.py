@@ -95,7 +95,9 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
+from matplotlib.transforms import Bbox
 
+import gui_base
 import plotting
 import ruler
 from roi import CORNERS, SIDES, RoiInteraction, resize_direction
@@ -104,6 +106,17 @@ __all__ = ["ImagePanel"]
 
 #: Pick radius around corners, sides and line ends, in screen pixels.
 HANDLE_PIXELS = 9
+#: How far (points) the handles reach beyond the points the outlines are
+#: drawn through (corners and middles of the frame, ends of the line).  Only
+#: the part of the canvas around those points is repainted during a drag
+#: (ImagePanel._outline_box), so anything reaching farther would leave bits
+#: of itself behind on the screen.  The handles are squares centred on the
+#: points; the largest, the white mark at the start of the line, is 10.5 pt
+#: wide, so it reaches 5.25 pt, plus half its 1 pt edge: about 6 pt.  8 pt
+#: leaves room to spare, e.g. for larger handles, at a cost of a few
+#: microseconds per step.  (The width of the bold border is added separately,
+#: from HOT_BORDER_WIDTH.)
+OUTLINE_MARGIN_POINTS = 8.0
 #: Colours of the canvas surround and of the outlines.
 BACKGROUND = "#2e2e2e"
 HOT_COLOR = "#ffb000"               # under the pointer or being dragged
@@ -206,6 +219,7 @@ class ImagePanel(object):
         self._image = None
         self._overlay = []
         self._background = None
+        self._overlay_box = None            # where the outlines were last drawn (display)
         self._pointer = None                # last mouse position in display pixels
         self._shift = False
         self._cursor = None
@@ -315,6 +329,7 @@ class ImagePanel(object):
         self._hot_roi = self._hot_line = False
         self._context = None
         self._background = None                 # the remembered picture is of the old image
+        self._overlay_box = None
         self._place_overlay()
         self.canvas.draw_idle()
 
@@ -389,6 +404,7 @@ class ImagePanel(object):
         self._image = None
         self._overlay = []
         self._background = None
+        self._overlay_box = None
         self._gesture = self._button = None
         self._hot_roi = self._hot_line = False
         self._shape = self._data = self._interpolation = self._preview = None
@@ -581,9 +597,16 @@ class ImagePanel(object):
         self._place_overlay()
         for artist in self._overlay:
             self.ax.draw_artist(artist)
+        self._overlay_box = self._outline_box()
 
     def _refresh(self):
-        """Redraw only the outlines, on top of the remembered picture."""
+        """Redraw only the outlines, on top of the remembered picture.
+
+        Only the part of the canvas the outlines cover now or covered before
+        is handed to the screen: copying the whole picture to the window was
+        most of the time a drag took per step (on a large or high-DPI
+        canvas, several milliseconds).
+        """
         if self.interaction is None:
             return
         self._place_overlay()
@@ -593,7 +616,32 @@ class ImagePanel(object):
         self.canvas.restore_region(self._background)
         for artist in self._overlay:
             self.ax.draw_artist(artist)
-        self.canvas.blit(self.figure.bbox)
+        box, before = self._outline_box(), self._overlay_box
+        self._overlay_box = box
+        # (gui_base.blit widens the part to whole pixels at any scaling.)
+        gui_base.blit(self.canvas, Bbox.union([box, before])
+                      if box is not None and before is not None else None)
+
+    def _outline_box(self):
+        """The part of the canvas (display pixels) that the region's frame
+        and the measuring line cover, with their borders and handles, or
+        ``None`` if that cannot be told."""
+        points = [self._roi_border.get_xy()]
+        line = self._line_border.get_xydata()
+        if len(line):
+            points.append(line)
+        try:
+            points = self.ax.transData.transform(np.vstack(points))
+        except ValueError:
+            return None
+        points = points[np.isfinite(points).all(axis=1)]
+        if len(points) == 0:
+            return None
+        # Room for the widest border and the largest handle on either side
+        # (sizes in points), and a pixel for rounding.
+        margin = (OUTLINE_MARGIN_POINTS * self.figure.dpi / 72.0
+                  + HOT_BORDER_WIDTH * self._line_unit() + 2.0)
+        return Bbox([points.min(axis=0) - margin, points.max(axis=0) + margin])
 
     # ------------------------------------------------------------------
     # Helpers for the events

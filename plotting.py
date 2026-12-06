@@ -61,7 +61,7 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
-           "fit_spectrum_title"]
+           "fit_spectrum_title", "settle_layout"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -315,7 +315,8 @@ class _FittingLocator(MaxNLocator):
         to_pixels = axis.figure.dpi / 72.0
         gap = TICK_LABEL_GAP * font.get_size_in_points() * to_pixels
         slack = 1e-9 * (high - low)
-        key = font.get_fontconfig_pattern() if hasattr(font, "get_fontconfig_pattern")             else repr(font)
+        key = font.get_fontconfig_pattern() if hasattr(font, "get_fontconfig_pattern") \
+            else repr(font)
 
         def fits(ticks):
             """Whether the labels of the ticks inside the view stand apart."""
@@ -408,6 +409,8 @@ def steady_colorbar_ticks(bar, narrowest):
     bar.locator = locator
     bar.formatter = _SteadyFormatter(locator, narrowest)
     bar.update_ticks()
+
+
 def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT):
     """Draw the central part of the 2-D power spectrum into *ax*.
 
@@ -684,9 +687,12 @@ def adapt_layout(figure):
       the profile takes the rest.
     * The legend of the profile goes to the corner where it covers the least
       of the curves, and is set more tightly in a small plot.
-
-    (The title of the spectrum is placed by :func:`fit_spectrum_title`, after
-    drawing, since it depends on the sizes of texts as drawn.)
+    * The title of the spectrum stands on the line of its legend or one line
+      higher, as last measured by :func:`fit_spectrum_title` after a drawing
+      (which depends on the sizes of texts as drawn), or as guessed the first
+      time.
+    * Then the figure is laid out once and the layout kept
+      (:func:`settle_layout`).
 
     The sizes of texts and plots are estimates (no renderer is needed), which
     is good enough for these decisions.
@@ -703,6 +709,44 @@ def adapt_layout(figure):
     profile_axes.nanoperiod_place_legend(max((1.0 - share) * width - 1.0, 0.1),
                                          max(height - 1.35, 0.1))
     style_legends(figure)
+    raised = getattr(figure, "nanoperiod_title_raised", None)
+    if raised is None:
+        _guess_spectrum_title(figure)
+    else:
+        _raise_spectrum_title(figure, raised)
+    settle_layout(figure)
+
+
+def settle_layout(figure):
+    """Lay a result figure out once (one round of Matplotlib's constrained
+    layout) and keep that layout for all following drawings.
+
+    Left on, constrained layout runs again in every drawing.  It measures
+    the texts around each plot where they are and fits the plots into what
+    is left; but the spectrum must stay square, so Matplotlib then shrinks it
+    within the place it was given, which moves its tick labels, and the next
+    drawing measures them anew.  Every drawing (a new color range, a color
+    chosen in the "Customize" dialog, a line hidden) thus moved the plots a
+    little more, by less each time, until the layout came to rest.  Run once
+    and then switched off, the layout may be a pixel or two from that rest,
+    but nothing moves until the next call: for a new figure, a new size of
+    it, or a title that moves to another line.
+    """
+    if hasattr(figure, "get_layout_engine"):                    # Matplotlib 3.6 and later
+        engine = getattr(figure, "nanoperiod_layout", None)
+        if engine is None:
+            engine = figure.get_layout_engine()
+            if engine is None or not type(engine).__name__.startswith("Constrained"):
+                return
+            figure.nanoperiod_layout = engine
+        engine.execute(figure)
+        figure.set_layout_engine("none")
+    else:
+        figure.set_constrained_layout(True)
+        figure.execute_constrained_layout()
+        figure.set_constrained_layout(False)
+    for ax in figure.axes:
+        ax.apply_aspect()
 
 
 def _spectrum_title(ax):
@@ -796,7 +840,8 @@ def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
                          legend, full_range)
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
-    fit_spectrum_title(figure, canvas.get_renderer())
+    if fit_spectrum_title(figure, canvas.get_renderer()):
+        settle_layout(figure)
     return figure
 
 
@@ -1015,12 +1060,4 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     text.set_in_layout(False)
     figure.nanoperiod_heading = text
     adapt_layout(figure)
-    # The title of the spectrum stands on the line of its legend if both fit
-    # side by side, and one line higher if they would run into each other:
-    # as last measured (fit_spectrum_title), or as guessed the first time.
-    raised = getattr(figure, "nanoperiod_title_raised", None)
-    if raised is None:
-        _guess_spectrum_title(figure)
-    else:
-        _raise_spectrum_title(figure, raised)
     return figure

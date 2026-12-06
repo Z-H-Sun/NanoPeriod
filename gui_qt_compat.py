@@ -52,6 +52,9 @@ BINDINGS = (
 
 _loaded = None
 
+#: Enumeration values already looked up by QtBinding.enum: (owner, group, name) -> value.
+_ENUMS = {}
+
 
 class QtUnavailable(ImportError):
     """No usable Qt binding (with a matching Matplotlib backend) was found."""
@@ -94,12 +97,19 @@ class QtBinding(object):
 
         ``enum(Qt, "CursorShape", "CrossCursor")`` returns
         ``Qt.CursorShape.CrossCursor`` where enumerations are scoped (Qt 6)
-        and ``Qt.CrossCursor`` otherwise.
+        and ``Qt.CrossCursor`` otherwise.  Each value is looked up once and
+        then remembered.
         """
-        scoped = getattr(owner, group, None)
-        if scoped is not None and hasattr(scoped, name):
-            return getattr(scoped, name)
-        return getattr(owner, name)
+        key = (owner, group, name)
+        value = _ENUMS.get(key)
+        if value is None:
+            scoped = getattr(owner, group, None)
+            if scoped is not None and hasattr(scoped, name):
+                value = getattr(scoped, name)
+            else:
+                value = getattr(owner, name)
+            _ENUMS[key] = value
+        return value
 
     def qt_enum(self, group, name):
         """Shorthand for an enumeration of the ``Qt`` namespace."""
@@ -182,25 +192,37 @@ class QtBinding(object):
 
     def shift_held(self, qt_event):
         """True if Shift was down when *qt_event* (mouse or key) happened."""
-        return self._modifier_held(qt_event, "ShiftModifier")
+        return self._modifier_held(qt_event, self._modifier_bits()[0])
 
     def alt_held(self, qt_event):
         """True if Alt was down when *qt_event* (mouse or key) happened."""
-        return self._modifier_held(qt_event, "AltModifier")
+        return self._modifier_held(qt_event, self._modifier_bits()[1])
 
-    def _modifier_held(self, qt_event, name):
-        """Whether the keyboard modifier *name* (e.g. ``"ShiftModifier"``)
-        was down when *qt_event* happened, or ``None`` if the event cannot
-        tell."""
+    def _modifier_bits(self):
+        """The bits of Shift and Alt in a set of keyboard modifiers, as
+        plain integers (looked up once)."""
+        bits = getattr(self, "_bits", None)
+        if bits is None:
+            bits = self._bits = tuple(_flag_value(self.qt_enum("KeyboardModifier", name))
+                                      for name in ("ShiftModifier", "AltModifier"))
+        return bits
+
+    @staticmethod
+    def _modifier_held(qt_event, bit):
+        """Whether the keyboard modifier with the integer *bit* was down when
+        *qt_event* happened, or ``None`` if the event cannot tell."""
         try:
             modifiers = qt_event.modifiers()
         except (AttributeError, RuntimeError):
             return None
-        modifier = self.qt_enum("KeyboardModifier", name)
-        try:
-            return bool(modifiers & modifier)
-        except TypeError:
-            return bool(int(modifiers) & int(modifier))
+        return bool(_flag_value(modifiers) & bit)
+
+
+def _flag_value(flags):
+    """A set of Qt flags (or one flag) as a plain integer: ``.value`` of the
+    Python enumerations of PyQt6 and PySide6, ``int()`` of Qt 5's flags."""
+    value = getattr(flags, "value", None)
+    return value if isinstance(value, int) else int(flags)
 
 
 def _already_imported():

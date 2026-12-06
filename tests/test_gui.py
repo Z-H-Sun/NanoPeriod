@@ -8,6 +8,7 @@ to carry modifier keys during a move).
 """
 
 import os
+import sys
 import time
 
 import numpy as np
@@ -730,7 +731,8 @@ def test_result_menus(loaded):
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
     assert titles == ["Integration", "Scale", "Theme", "Graph"]
     assert [a.text() for a in window.menuBar().actions()[0].menu().actions()] \
-        == [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"]
+        == ([u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"] if sys.platform == "darwin"
+            else [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"])
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     # No line before "Other...", one after it; three full stops, not an ellipsis.
@@ -742,6 +744,8 @@ def test_result_menus(loaded):
     # Every menu has its own letter for Alt, and so has every entry within a menu.
     for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
         texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
+        if sys.platform == "darwin" and texts[0] == u"I(k)":
+            continue                                # no access keys there on macOS
         letters = [t[t.index("&") + 1].lower() for t in texts if t]
         assert len(letters) == len(set(letters)) == len([t for t in texts if t])
 
@@ -909,10 +913,18 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch):
     for tool, cursor in ((toolbar.zoom, cursors.SELECT_REGION), (toolbar.pan, cursors.MOVE)):
         tool()
         x, y = on_line("baseline")
-        result_mouse(canvas, "motion_notify_event", x, y + 40)
+        # A point on the profile, near the line but clear of every part
+        # (events come in whole pixels: a few pixels to spare).
+        box = profile.bbox
+        clear = [(px, py) for px in np.linspace(box.x0 + 10, box.x1 - 10, 15)
+                 for py in np.linspace(box.y0 + 10, box.y1 - 10, 15)
+                 if all(results.target_at(px + i, py + j) is None
+                        for i in (-3, 0, 3) for j in (-3, 0, 3))]
+        away = min(clear, key=lambda point: np.hypot(point[0] - x, point[1] - y))
+        result_mouse(canvas, "motion_notify_event", *away)
         result_mouse(canvas, "motion_notify_event", x, y)
         assert shown[-1] == cursors.HAND
-        result_mouse(canvas, "motion_notify_event", x, y + 40)
+        result_mouse(canvas, "motion_notify_event", *away)
         assert shown[-1] == cursor                            # the tool's own cursor again
         limits = profile.get_xlim(), profile.get_ylim()
         result_mouse(canvas, "button_press_event", x, y, 1)
@@ -1819,6 +1831,24 @@ def test_color_bar_keeps_its_decimals(spectrum):
     assert any(abs(v * 10 ** (places - 1) - round(v * 10 ** (places - 1))) > 1e-6 for v in values)
 
 
+@pytest.mark.parametrize("scale", ["1.25", "1.5"])
+def test_partial_repaints_leave_no_lines(frame_path, scale):
+    """Dragging a region and turning the wheel over the spectrum repaint only
+    parts of their canvases; at a scaling like 125 % those parts must still
+    match a full drawing exactly (no light lines along their edges).  Run in
+    a process of its own, since Qt takes the scaling only at its start."""
+    import subprocess
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repaint_check.py")
+    environment = dict(os.environ, PYTHONIOENCODING="utf-8")
+    environment.pop("QT_SCALE_FACTOR", None)
+    output = subprocess.run([sys.executable, script, scale, frame_path], env=environment,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            universal_newlines=True, timeout=300)
+    assert output.returncode == 0, output.stderr
+    counts = dict(line.split() for line in output.stdout.splitlines() if line.strip())
+    assert counts == {"main": "0", "result": "0"}, output.stdout
+
+
 # -- layout of the main window, middle click -----------------------------------------
 def test_main_window_layout(program, frame_path, qtbot):
     import os
@@ -2057,8 +2087,10 @@ def test_save_plots(loaded, tmp_path):
     figure = controller.result_panel.figure
     assert figure.nanoperiod_heading.get_visible() and figure.dpi == pytest.approx(100, rel=0.5)
     assert all(ax.get_visible() for ax in figure.get_axes())
+    # Saving leaves the layout as settled (plotting.settle_layout): no
+    # automatic layout is switched on again.
     engine = getattr(figure, "get_layout_engine", None)
-    assert engine is None or type(engine()).__name__ == "ConstrainedLayoutEngine"
+    assert engine is None or type(engine()).__name__ == "PlaceHolderLayoutEngine"
     # Cancelled, or a type that cannot be written: nothing is saved.
     choose(u"", -1)
     assert controller.save_plot("profile") is None

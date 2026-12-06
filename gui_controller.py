@@ -126,7 +126,6 @@ SOURCE_NAMES = {
 }
 
 
-
 class Controller(object):
     """Application logic.
 

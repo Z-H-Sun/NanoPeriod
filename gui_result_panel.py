@@ -64,8 +64,11 @@ import math
 
 import numpy as np
 from matplotlib.backend_tools import cursors
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from matplotlib.transforms import Bbox
 
+import gui_base
 import plotting
 from gui_base import shift_from_event
 
@@ -90,22 +93,36 @@ RANGE_NARROWEST = 0.25
 RANGE_SHIFT = 0.1
 
 
-def _distance(line, x, y):
-    """Distance in display pixels from the point ``(x, y)`` to a line artist."""
+def _segments(line):
+    """The segments of a line artist in display pixels, prepared for
+    :func:`_distance_to`: ``(start, step, length2)``, or ``None`` for a line
+    without points.  (A single point is a segment of length zero.)"""
     points = line.get_transform().transform(line.get_xydata())
     points = points[np.isfinite(points).all(axis=1)]
     if len(points) == 0:
-        return np.inf
+        return None
     if len(points) == 1:
-        return float(np.hypot(points[0, 0] - x, points[0, 1] - y))
+        points = np.vstack([points, points])
     start, step = points[:-1], points[1:] - points[:-1]
     length2 = (step ** 2).sum(axis=1)
+    return start, step, np.where(length2 > 0, length2, 1.0)
+
+
+def _distance_to(segments, x, y):
+    """Distance in display pixels from the point ``(x, y)`` to prepared
+    *segments* (see :func:`_segments`)."""
+    if segments is None:
+        return np.inf
+    start, step, length2 = segments
+    dx, dy = x - start[:, 0], y - start[:, 1]
     # Position of the nearest point on each segment, as a fraction of it.
-    along = ((x - start[:, 0]) * step[:, 0] + (y - start[:, 1]) * step[:, 1]) \
-        / np.where(length2 > 0, length2, 1.0)
-    along = np.clip(along, 0.0, 1.0)
-    nearest = start + along[:, None] * step
-    return float(np.hypot(nearest[:, 0] - x, nearest[:, 1] - y).min())
+    along = np.clip((dx * step[:, 0] + dy * step[:, 1]) / length2, 0.0, 1.0)
+    return float(np.hypot(dx - along * step[:, 0], dy - along * step[:, 1]).min())
+
+
+def _distance(line, x, y):
+    """Distance in display pixels from the point ``(x, y)`` to a line artist."""
+    return _distance_to(_segments(line), x, y)
 
 
 class ResultPanel(object):
@@ -135,6 +152,9 @@ class ResultPanel(object):
         self._hand = False
         self._click = None                  # a press on a part while a tool is active
         self._redrawing = False             # drawing again from _on_draw
+        self._targets = None                # what the pointer can hit, until the next drawing
+        self._background = None             # the figure without the color bar: (picture, size)
+        self._bar_box = None                # where the color bar was last drawn (display)
         self._wheel = 0.0                   # fraction of a wheel notch not yet used
         self._wheel_move = False            # whether that fraction moves the range
         self._widest = None                 # the color range first drawn: (low, high)
@@ -156,6 +176,7 @@ class ResultPanel(object):
         """The figure has a new size: adapt the widths of the two plots and
         the legend of the profile (the title of the spectrum follows when
         the figure has been drawn, see _on_draw)."""
+        self._targets = None
         plotting.adapt_layout(self.figure)
 
     def _on_draw(self, event):
@@ -165,17 +186,79 @@ class ResultPanel(object):
         the screen never shows the wrong state (see
         :func:`plotting.fit_spectrum_title`).  Pictures being saved are drawn
         with renderers of their own and are left alone: the screen has
-        already been put right."""
+        already been put right.
+
+        Then remember the picture, which lacks the color bar and the frame of
+        the spectrum (they are animated, see :meth:`_animate_spectrum`), and
+        draw these on top: a new color range only needs the spectrum and its
+        color bar drawn again over that picture (:meth:`_redraw_spectrum`).
+        """
+        self._targets = None                # positions may have changed
+        self._background = None
         renderer = getattr(event, "renderer", None)
         get_renderer = getattr(self.canvas, "get_renderer", None)
-        if self._redrawing or renderer is None or get_renderer is None                 or renderer is not get_renderer():
+        if renderer is None or get_renderer is None or renderer is not get_renderer() \
+                or self.canvas.is_saving():
             return
-        if plotting.fit_spectrum_title(self.figure, renderer):
+        if not self._redrawing and plotting.fit_spectrum_title(self.figure, renderer):
+            plotting.settle_layout(self.figure)     # room for the title on its new line
             self._redrawing = True
             try:
-                self.canvas.draw()
+                self.canvas.draw()          # which comes back here for the rest
             finally:
                 self._redrawing = False
+            return
+        if getattr(self.figure, "nanoperiod_spectrum", None) is None:
+            return
+        box = self.figure.bbox
+        self._background = (self.canvas.copy_from_bbox(box), (box.width, box.height))
+        self._draw_animated(renderer)
+
+    def _animate_spectrum(self):
+        """Leave the color bar and the frame of the spectrum out of ordinary
+        drawings; :meth:`_on_draw` adds them.  (Pictures that are saved get
+        them as usual: Matplotlib draws animated artists when saving.)"""
+        image, bar = self.figure.nanoperiod_spectrum
+        for spine in image.axes.spines.values():
+            spine.set_animated(True)
+        bar.ax.set_animated(True)
+
+    def _draw_animated(self, renderer):
+        """Draw the frame of the spectrum and the color bar (with its ticks
+        and label) into the picture, and remember where the color bar went."""
+        image, bar = self.figure.nanoperiod_spectrum
+        for spine in image.axes.spines.values():
+            image.axes.draw_artist(spine)
+        self.figure.draw_artist(bar.ax)
+        self._bar_box = bar.ax.get_tightbbox(renderer)
+
+    def _redraw_spectrum(self):
+        """Show a new color range: put back the picture remembered after the
+        last drawing, draw the spectrum (with what lies on it), its frame and
+        its color bar again, and hand only that part to the screen.  A full
+        drawing of the figure takes some 0.15 s, too slow for the wheel.
+        Without a remembered picture of the right size, draw everything."""
+        background = self._background
+        box = self.figure.bbox
+        if background is None or background[1] != (box.width, box.height) \
+                or not getattr(self.canvas, "supports_blit", True):
+            self.canvas.draw_idle()
+            return
+        self.canvas.restore_region(background[0])
+        image, bar = self.figure.nanoperiod_spectrum
+        ax = image.axes
+        ax.draw_artist(image)
+        # What lies on the spectrum (the circle), in drawing order.
+        spines = set(ax.spines.values())
+        above = [artist for artist in ax.get_children()
+                 if artist is not image and artist is not ax.patch and artist not in spines
+                 and isinstance(artist, (Line2D, Patch)) and artist.get_visible()]
+        for artist in sorted(above, key=lambda artist: artist.get_zorder()):
+            ax.draw_artist(artist)
+        before = self._bar_box
+        self._draw_animated(self.canvas.get_renderer())
+        parts = [ax.bbox, self._bar_box] + ([before] if before is not None else [])
+        gui_base.blit(self.canvas, Bbox.union(parts))
 
     # ------------------------------------------------------------------
     # Drawing
@@ -191,6 +274,7 @@ class ResultPanel(object):
             kept = self._range_fractions()
         plotting.draw_result(self.figure, result, title, scale, colormap, fit_color, grid,
                              legend, full_range)
+        self._targets = None
         self._spectrum = getattr(result, "view", None)
         image = self._image()
         self._widest = tuple(float(value) for value in image.get_clim()) \
@@ -199,6 +283,7 @@ class ResultPanel(object):
             low, high = self._widest
             plotting.steady_colorbar_ticks(self.figure.nanoperiod_spectrum[1],
                                            RANGE_NARROWEST * (high - low))
+            self._animate_spectrum()
         if kept is not None and self._widest is not None:
             low, high = self._widest
             self._set_range(low + kept[0] * (high - low), (kept[1] - kept[0]) * (high - low))
@@ -212,6 +297,7 @@ class ResultPanel(object):
             self.hidden.discard(name)
         else:
             self.hidden.add(name)
+        self._targets = None
         self._apply()
         if self.canvas is not None:
             self.canvas.draw_idle()
@@ -334,18 +420,38 @@ class ResultPanel(object):
             the visible part whose line is nearest to it (within the pick
             radius).
         """
-        radius = self._pick_radius()
+        radius, targets = self._hit_targets()
         best, best_distance = None, radius
-        for name, ax, artists in plotting.fit_artists(self.figure):
-            line = artists[0]
-            box = self._legend_box(ax, line.get_label())
-            if box is not None and box.padded(0.5 * radius).contains(x, y):
+        for name, plot, segments, box in targets:
+            if box is not None and box.contains(x, y):
                 return name
-            if name not in self.hidden and ax.bbox.contains(x, y):
-                distance = _distance(line, x, y)
+            if name not in self.hidden and plot.contains(x, y):
+                distance = _distance_to(segments, x, y)
                 if distance <= best_distance:
                     best, best_distance = name, distance
         return best
+
+    def _hit_targets(self):
+        """The pick radius and, for every part of the fit, ``(name, box of
+        its plot, its line's segments, box of its legend entry padded by half
+        the radius or None)``, all in display pixels.
+
+        Measuring the legend texts and transforming the lines is most of the
+        work of :meth:`target_at`, and the pointer moves far more often than
+        the figure changes; so this is worked out once and kept until the
+        figure is drawn again (:meth:`_on_draw`), or a part is shown or
+        hidden, or the figure is redrawn for another result.
+        """
+        if self._targets is None:
+            radius = self._pick_radius()
+            targets = []
+            for name, ax, artists in plotting.fit_artists(self.figure):
+                line = artists[0]
+                box = self._legend_box(ax, line.get_label())
+                targets.append((name, ax.bbox.frozen(), _segments(line),
+                                box.padded(0.5 * radius) if box is not None else None))
+            self._targets = (radius, targets)
+        return self._targets
 
     # ------------------------------------------------------------------
     # Events
@@ -452,7 +558,7 @@ class ResultPanel(object):
             return
         self._wheel -= notches
         if (self.shift_range if move else self.zoom_range)(notches):
-            self.canvas.draw_idle()
+            self._redraw_spectrum()
 
     def _on_leave(self, event):
         self._wheel = 0.0

@@ -27,6 +27,7 @@ to the controller (``controller.open_dialog()``, ``controller.analyze()``,
 ...) and displays what the controller tells it to.
 """
 
+import sys
 from importlib import import_module
 
 __all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "LABELS", "View",
@@ -68,9 +69,13 @@ LABELS = {
 #: The single-choice menus of the result window, as ``(value, label)`` in the
 #: order shown.  The values are what the controller methods take.
 #: "Integration": the curve the Gaussian is fitted to, ``k**n I(k)``
-#: (``Controller.set_weighting``).
+#: (``Controller.set_weighting``).  The access key is the exponent, after a
+#: tab (shown at the right edge of the menu).  Not on macOS: it takes the
+#: text after a tab for a keyboard shortcut, cannot read this one (a box with
+#: a question mark), and its menus have no access keys anyway.
 WEIGHTING_CHOICES = ((0, u"I(k)\t[&0]"), (1, u"kI(k)\t[&1]"), (2, u"k\u00b2I(k)\t[&2]"),
-                     (3, u"k\u00b3I(k)\t[&3]"))
+                     (3, u"k\u00b3I(k)\t[&3]")) if sys.platform != "darwin" else \
+                    ((0, "I(k)"), (1, "kI(k)"), (2, u"k\u00b2I(k)"), (3, u"k\u00b3I(k)"))
 #: "Scale": power axis - frequency axis of the profile
 #: (``Controller.set_profile_scale``).
 SCALE_CHOICES = (("log-log", u"Log-lo&g"), ("log-linear", u"&Log-linear"),
@@ -113,6 +118,43 @@ def _modifier_from_event(event, name):
         return name in modifiers
     key = getattr(event, "key", None) or ""
     return name in key.split("+")
+
+
+def blit(canvas, box):
+    """Hand the part *box* (display pixels) of a Matplotlib canvas to the
+    screen, or all of it where that part cannot be shown exactly.
+
+    A toolkit repaints a rectangle of *logical* pixels, and Matplotlib copies
+    the matching part of its picture in *physical* pixels.  At a scaling such
+    as 125 % a logical rectangle 10 pixels wide is 12.5 physical pixels, the
+    copied picture comes out a fraction of a pixel too small, and the edge of
+    the rectangle that the toolkit cleared stays visible as a light line.
+    So the rectangle is widened to a grid of logical pixels that are whole
+    physical pixels as well (4 logical = 5 physical pixels at 125 %, 2 = 3
+    at 150 %); at a scaling with no such grid of at most 8 pixels, all of
+    the canvas is repainted.
+    """
+    figure = canvas.figure
+    ratio = float(getattr(canvas, "device_pixel_ratio", None)
+                  or getattr(canvas, "_dpi_ratio", None) or 1.0)
+    grid = next((n for n in range(1, 9) if abs(n * ratio - round(n * ratio)) < 1e-6), None)
+    whole = figure.bbox
+    if box is None or grid is None:
+        canvas.blit(whole)
+        return
+    # In logical pixels, from the top left, as the toolkit counts.
+    width, height = round(whole.width / ratio), round(whole.height / ratio)
+    left = max(0, int(box.x0 / ratio) // grid * grid)
+    top = max(0, int(height - box.y1 / ratio) // grid * grid)
+    right = min(width, -(-int(box.x1 / ratio + 1) // grid) * grid)
+    bottom = min(height, -(-int(height - box.y0 / ratio + 1) // grid) * grid)
+    if right <= left or bottom <= top:
+        return
+    # Back to display pixels for Matplotlib, which turns them into logical
+    # pixels by truncating: a hundredth of a pixel more keeps them whole.
+    from matplotlib.transforms import Bbox
+    canvas.blit(Bbox.from_bounds(left * ratio + 0.01, (height - bottom) * ratio + 0.01,
+                                 (right - left) * ratio + 0.01, (bottom - top) * ratio + 0.01))
 
 
 class View(object):
