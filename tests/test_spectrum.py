@@ -9,6 +9,7 @@ import plotting
 import roi
 import spectrum
 import synthetic
+from compat import legend_handles
 
 
 def test_power_spectrum_normalisation():
@@ -366,6 +367,33 @@ def test_layout_adapts_to_the_size_of_the_figure():
     lines["baseline"][0].set_visible(False)
     plotting.adapt_layout(figure)
     legend = figure.get_axes()[1].get_legend()
-    handles = getattr(legend, "legend_handles", None) or legend.legendHandles
+    handles = legend_handles(legend)
     assert all(handle.get_visible() for handle in handles) and len(handles) == 4
     assert not lines["baseline"][0].get_visible()
+
+
+def test_drawing_again_lays_out_like_a_new_figure():
+    """A result drawn into a figure that showed one before (a new analysis,
+    another option or font) is laid out as in a new figure, and still adapts
+    to a new size.  (Before Matplotlib 3.4 the plots were left out of the
+    layout, with a warning, and kept the proportions of the old one.)"""
+    import warnings
+    image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.0)
+
+    def positions(figure):
+        figure.canvas.draw()
+        return [value for ax in figure.nanoperiod_axes for value in ax.get_position().bounds]
+
+    fresh = plotting.result_figure(result, title="test image")
+    figure = plotting.result_figure(result.reweighted(1), title="test image")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plotting.draw_result(figure, result, title="test image")
+        assert positions(figure) == pytest.approx(positions(fresh), abs=2e-3)
+        for each in (fresh, figure):
+            each.set_size_inches(11.5, 3.0)
+            plotting.adapt_layout(each)
+        low = positions(figure)
+        assert low == pytest.approx(positions(fresh), abs=2e-3)
+    assert low[1] > 0.15 and low[1] + low[3] < 0.85               # room for the labels

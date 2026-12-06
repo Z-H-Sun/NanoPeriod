@@ -100,6 +100,7 @@ from matplotlib.transforms import Bbox
 import gui_base
 import plotting
 import ruler
+from compat import pixel_ratio
 from roi import CORNERS, SIDES, RoiInteraction, resize_direction
 
 __all__ = ["ImagePanel"]
@@ -668,9 +669,7 @@ class ImagePanel(object):
         Matplotlib works in screen (physical) pixels; on a high-DPI screen
         one logical pixel is several of them.
         """
-        ratio = getattr(self.canvas, "device_pixel_ratio", None) or \
-            getattr(self.canvas, "_dpi_ratio", None) or 1.0
-        return float(ratio)
+        return pixel_ratio(self.canvas)
 
     def _line_unit(self):
         """Width of the quiet outline in screen pixels: one logical pixel,

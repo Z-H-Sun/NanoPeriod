@@ -44,7 +44,7 @@ import os
 
 import matplotlib
 import numpy as np
-from matplotlib import cm, font_manager, patheffects
+from matplotlib import font_manager, patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.textpath import TextToPath
@@ -52,7 +52,7 @@ from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocato
 from matplotlib.transforms import Bbox
 
 import units
-from compat import constrained_figure
+from compat import constrained_figure, freeze_layout, get_colormap, registered_colormaps
 from spectrum import MIN_PEAK_BIN
 
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
@@ -172,12 +172,9 @@ def colormap_exists(name):
     (``"plasma"``, ``"magma_r"``, ...)."""
     if name in COLORMAPS:
         return True
-    registry = getattr(matplotlib, "colormaps", None)       # Matplotlib 3.5 and later
-    if registry is not None:
-        return name in registry
     try:
-        cm.get_cmap(name)
-    except (ValueError, TypeError):
+        get_colormap(name)
+    except ValueError:
         return False
     return True
 
@@ -192,9 +189,7 @@ def colormap_names():
         other colour maps registered with Matplotlib in alphabetical order,
         reversed variants (``..._r``) included.
     """
-    registry = getattr(matplotlib, "colormaps", None)       # Matplotlib 3.5 and later
-    known = list(registry) if registry is not None else list(getattr(cm, "cmap_d", {}))
-    others = sorted((name for name in known if name not in FEATURED_COLORMAPS),
+    others = sorted((name for name in registered_colormaps() if name not in FEATURED_COLORMAPS),
                     key=lambda name: (name.lower(), name))
     return list(FEATURED_COLORMAPS) + [None] + others
 
@@ -215,8 +210,7 @@ def colormap_colors(name, count=256):
     """
     target = _spectrum_cmap(name)
     if not callable(target):                                # a name, not a colour map
-        registry = getattr(matplotlib, "colormaps", None)
-        target = registry[target] if registry is not None else cm.get_cmap(target)
+        target = get_colormap(target)
     colors = np.asarray(target(np.linspace(0.0, 1.0, int(count))))[:, :3]
     return np.rint(255.0 * np.clip(colors, 0.0, 1.0)).astype(np.uint8)
 
@@ -750,7 +744,10 @@ def settle_layout(figure):
             figure.nanoperiod_layout = engine
         engine.execute(figure)
         figure.set_layout_engine("none")
-    else:
+    else:                                                       # earlier: a flag
+        if not (figure.get_constrained_layout() or getattr(figure, "nanoperiod_layout", None)):
+            return
+        figure.nanoperiod_layout = True                         # see draw_result
         figure.set_constrained_layout(True)
         figure.execute_constrained_layout()
         figure.set_constrained_layout(False)
@@ -963,7 +960,7 @@ def save_plot(figure, which, path, dpi=None, outlines=False):
     if heading is not None:
         others.append(heading)
     shown = [artist.get_visible() for artist in others]
-    resume = _freeze_layout(figure)
+    resume = freeze_layout(figure)
     for artist in others:
         artist.set_visible(False)
     try:
@@ -977,24 +974,6 @@ def save_plot(figure, which, path, dpi=None, outlines=False):
         for artist, visible in zip(others, shown):
             artist.set_visible(visible)
         resume()
-
-
-def _freeze_layout(figure):
-    """Switch the automatic layout of a figure off, keeping the positions the
-    axes have now; returns a function that switches it on again.  (Matplotlib
-    3.6 introduced layout engines; before, constrained layout was a flag.)"""
-    if hasattr(figure, "get_layout_engine"):
-        engine = figure.get_layout_engine()
-        if engine is None:
-            return lambda: None
-        # "none" leaves a placeholder that remembers how color bars were made,
-        # so that the engine can be put back.
-        figure.set_layout_engine("none")
-        return lambda: figure.set_layout_engine(engine)
-    if figure.get_constrained_layout():
-        figure.set_constrained_layout(False)
-        return lambda: figure.set_constrained_layout(True)
-    return lambda: None
 
 
 def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAULT_COLORMAP,
@@ -1032,6 +1011,11 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     matplotlib.figure.Figure
         The same *figure*.
     """
+    if getattr(figure, "nanoperiod_layout", None) is True:
+        # Before Matplotlib 3.4, plots take part in constrained layout only if
+        # they were made while it was on, and clearing the figure frees their
+        # places in it only while it is on.  settle_layout switched it off.
+        figure.set_constrained_layout(True)
     figure.clear()
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()

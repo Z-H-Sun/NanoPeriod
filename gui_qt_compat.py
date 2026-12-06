@@ -122,6 +122,28 @@ class QtBinding(object):
         run = getattr(target, "exec", None) or getattr(target, "exec_")
         return run()
 
+    def dialog_accepted(self, dialog):
+        """Whether a dialog that has been closed was accepted (its result is
+        an enumeration value in Qt 6 and a plain number before)."""
+        accepted = self.enum(self.QtWidgets.QDialog, "DialogCode", "Accepted")
+        return dialog.result() in (accepted, getattr(accepted, "value", accepted))
+
+    @staticmethod
+    def pixel_ratio(widget):
+        """Physical pixels per logical pixel of a widget, e.g. 1.25 at a
+        display scaling of 125 % (Qt 5's ``devicePixelRatio`` is a whole
+        number, its fractional ``devicePixelRatioF`` came with Qt 5.6;
+        Qt 6 has only the first, fractional)."""
+        return float(getattr(widget, "devicePixelRatioF", widget.devicePixelRatio)())
+
+    @staticmethod
+    def text_width(metrics, text):
+        """Advance width of *text* in a ``QFontMetrics``, logical pixels
+        (``horizontalAdvance`` since Qt 5.11; ``width`` before, removed in
+        Qt 6)."""
+        advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
+        return advance(text)
+
     def application(self, arguments):
         """Return the running ``QApplication`` or create one."""
         application = self.QtWidgets.QApplication.instance()

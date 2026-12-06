@@ -87,7 +87,7 @@ _ICON_SIZES = (16, 24, 32, 48, 64, 256)
 def _scaling(widget):
     """Display scaling (percent) of the monitor a widget is on, rounded to
     the nearest scaling for which images exist."""
-    ratio = float(getattr(widget, "devicePixelRatioF", widget.devicePixelRatio)())
+    ratio = qt.pixel_ratio(widget)
     return min(_CURSOR_SCALES, key=lambda percent: abs(percent - 100.0 * ratio))
 
 
@@ -608,8 +608,7 @@ class QtView(View):
                                     qt.enum(policy, "Policy", "Expanding"))
         # No wider than its text needs (a push button asks for much more).
         metrics = self._analyze.fontMetrics()
-        advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
-        self._analyze.setFixedWidth(advance(LABELS["analyze"].replace(u"&", u""))
+        self._analyze.setFixedWidth(qt.text_width(metrics, LABELS["analyze"].replace(u"&", u""))
                                     + ANALYZE_PADDING)
         info.addWidget(self._analyze, 0, 2, 2, 1)
 
@@ -841,8 +840,7 @@ class QtView(View):
         """Run a modal dialog; True if it was accepted.  (Tests replace this
         method to answer the dialog without a user.)"""
         qt.exec_(dialog)
-        accepted = qt.enum(QtWidgets.QDialog, "DialogCode", "Accepted")
-        return dialog.result() in (accepted, getattr(accepted, "value", accepted))
+        return qt.dialog_accepted(dialog)
 
     def ask_colormap(self, names, current, colors):
         dialog = _ColormapDialog(self._result_window or self.window, names, current, colors)

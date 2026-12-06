@@ -16,7 +16,12 @@ Prints one line per canvas, ``<name> <number of differing pixels>``.
 import os
 import sys
 
-os.environ["QT_SCALE_FACTOR"] = sys.argv[1]
+#: The scaling to check.  Qt 5's off-screen screen says it has 100 DPI, not
+#: 96, and Qt scales by that as well (125 % came out as 130 %, where no
+#: grid of whole pixels exists); a second run then asks for that much less
+#: (``REPAINT_CHECK_FACTOR``, see below).
+WANTED = float(sys.argv[1])
+os.environ["QT_SCALE_FACTOR"] = os.environ.get("REPAINT_CHECK_FACTOR", sys.argv[1])
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if os.name == "nt":
     os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
@@ -27,6 +32,7 @@ import numpy as np  # noqa: E402
 from matplotlib.backend_bases import MouseEvent  # noqa: E402
 
 import gui_base  # noqa: E402
+from compat import freeze_layout  # noqa: E402
 from gui_controller import Controller  # noqa: E402
 
 backend = gui_base.load_backend("qt")
@@ -59,11 +65,7 @@ def keep_repaints(canvas):
 def differing(canvas, screen):
     """Pixels where the persistent picture differs from a full drawing in
     the same layout (a new layout may move things by a pixel)."""
-    figure = canvas.figure
-    if hasattr(figure, "set_layout_engine"):
-        figure.set_layout_engine("none")
-    else:
-        figure.set_constrained_layout(False)
+    freeze_layout(canvas.figure)
     canvas.draw()
     full = array(canvas.grab().toImage())
     return int((np.abs(full - array(screen)).max(axis=2) > 8).sum())
@@ -72,6 +74,13 @@ def differing(canvas, screen):
 controller = Controller(backend)
 view = controller.view
 view.window.resize(1000, 760)
+screen_ratio = qt.pixel_ratio(view.window)
+if abs(screen_ratio - WANTED) > 1e-3 and "REPAINT_CHECK_FACTOR" not in os.environ:
+    import subprocess
+    factor = float(os.environ["QT_SCALE_FACTOR"]) * WANTED / screen_ratio
+    sys.stdout.flush()
+    sys.exit(subprocess.call([sys.executable] + sys.argv,
+                             env=dict(os.environ, REPAINT_CHECK_FACTOR=repr(factor))))
 view.window.show()
 controller.open_image(sys.argv[2])
 backend.process_events()

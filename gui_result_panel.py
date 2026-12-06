@@ -70,6 +70,7 @@ from matplotlib.transforms import Bbox
 
 import gui_base
 import plotting
+from compat import legend_handles, pixel_ratio
 from gui_base import shift_from_event
 
 __all__ = ["ResultPanel", "PICK_PIXELS", "CLICK_PIXELS", "RANGE_ZOOM", "RANGE_NARROWEST", "RANGE_SHIFT"]
@@ -379,9 +380,7 @@ class ResultPanel(object):
     def _pick_radius(self):
         # Matplotlib works in physical pixels; on a high-DPI screen one
         # logical pixel is several of them.
-        ratio = getattr(self.canvas, "device_pixel_ratio", None) or \
-            getattr(self.canvas, "_dpi_ratio", None) or 1.0
-        return PICK_PIXELS * float(ratio)
+        return PICK_PIXELS * pixel_ratio(self.canvas)
 
     @staticmethod
     def _legend_box(ax, label):
@@ -391,9 +390,7 @@ class ResultPanel(object):
         legend = ax.get_legend()
         if legend is None or not legend.get_visible():
             return None
-        handles = getattr(legend, "legend_handles", None)
-        if handles is None:
-            handles = getattr(legend, "legendHandles", [])
+        handles = legend_handles(legend)
         for index, text in enumerate(legend.get_texts()):
             if text.get_text() != label:
                 continue

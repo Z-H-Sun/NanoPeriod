@@ -19,6 +19,7 @@ pytest.importorskip("pytestqt")
 
 import gui_base  # noqa: E402
 import synthetic  # noqa: E402
+from compat import pixel_ratio  # noqa: E402
 from roi import RotatedRect  # noqa: E402
 
 Q0 = 0.08                                   # ring of the test texture, cycles/px
@@ -68,11 +69,29 @@ def loaded(program, frame_path):
 
 
 # -- helpers -----------------------------------------------------------------
+def show_result(view, qtbot):
+    """Analyze, and wait until the result window has its final size: its
+    canvas stretches the old picture while the size changes and draws again
+    only once it has settled (``gui_qt._LazyCanvas``), and a test that clicks
+    earlier may find the figure laid out anew under the pointer.  Returns
+    the result canvas."""
+    view._analyze.click()
+    canvas = view._result_canvas
+    canvas.draw()
+    # Settled: no stretched picture, no countdown, and no drawing pending
+    # (Matplotlib's own resize asks for one when idle).
+    qtbot.waitUntil(lambda: canvas._picture is None and not canvas._settle.isActive()
+                    and not getattr(canvas, "_draw_pending", False), timeout=5000)
+    qtbot.wait(50)
+    canvas.draw()
+    return canvas
+
+
 def widget_point(panel, x, y):
     """Position inside the canvas widget of an image point."""
     from gui_qt import QtCore
     dx, dy = panel.ax.transData.transform((x, y))
-    ratio = float(getattr(panel.canvas, "device_pixel_ratio", 1) or 1)
+    ratio = pixel_ratio(panel.canvas)
     return QtCore.QPoint(int(round(dx / ratio)),
                          int(round((panel.figure.bbox.height - dy) / ratio)))
 
@@ -826,15 +845,16 @@ def result_mouse(canvas, name, x, y, button=None):
     canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, **options))
 
 
-def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch):
+def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
     import plotting
     from matplotlib.backend_tools import cursors
     controller, view, panel = loaded
-    view._analyze.click()
-    results, canvas = controller.result_panel, view._result_canvas
-    canvas.draw()
+    canvas = show_result(view, qtbot)
+    results = controller.result_panel
     shown = []
-    monkeypatch.setattr(canvas, "set_cursor", shown.append)
+    # (Before Matplotlib 3.5 the canvas has no set_cursor; the result panel
+    # then uses this one rather than the toolbar's.)
+    monkeypatch.setattr(canvas, "set_cursor", shown.append, raising=False)
 
     def parts():
         return dict((name, (ax, artists)) for name, ax, artists
@@ -1048,7 +1068,7 @@ def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
         panel.canvas.draw()
         box = panel.figure.bbox
         # The picture has as many pixels as the widget (no column is lost to rounding).
-        ratio = float(getattr(panel.canvas, "device_pixel_ratio", 1) or 1)
+        ratio = pixel_ratio(panel.canvas)
         assert (int(box.width), int(box.height)) == (round(panel.canvas.width() * ratio),
                                                      round(panel.canvas.height() * ratio))
         # Where the image is painted: from the rounded lower corner, its size
@@ -1118,13 +1138,12 @@ def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
     assert sides == pytest.approx([160 * scale - 1, 100 * scale - 1] * 2, abs=1e-6)
 
 
-def test_hand_cursor_survives_the_redraw_after_a_click(loaded):
+def test_hand_cursor_survives_the_redraw_after_a_click(loaded, qtbot):
     """Matplotlib resets the cursor when it redraws; the hand must come back."""
     from gui_qt import qt
     controller, view, panel = loaded
-    view._analyze.click()
-    results, canvas = controller.result_panel, view._result_canvas
-    canvas.draw()
+    canvas = show_result(view, qtbot)
+    results = controller.result_panel
     hand = qt.qt_enum("CursorShape", "PointingHandCursor")
     legend = results.figure.get_axes()[1].get_legend()
     assert legend.get_texts()[2].get_text() == "Baseline"
@@ -1239,8 +1258,7 @@ def test_colormap_dialog(loaded):
                              plotting.colormap_colors)
     dialog.list.setCurrentRow(2)
     dialog.list.itemDoubleClicked.emit(dialog.list.item(2))
-    accepted = qt.enum(type(dialog).__mro__[1], "DialogCode", "Accepted")
-    assert dialog.result() in (accepted, getattr(accepted, "value", accepted))
+    assert qt.dialog_accepted(dialog)
     assert dialog.chosen() == "viridis"
     dialog.deleteLater()
 
@@ -1321,17 +1339,18 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
     Matplotlib draws once, when the size has settled."""
     from gui_qt import _LazyCanvas
     controller, view, panel = loaded
-    view._analyze.click()
-    canvas, window = view._result_canvas, view._result_window
+    canvas, window = show_result(view, qtbot), view._result_window   # just shown
     figure = canvas.figure
     assert isinstance(canvas, _LazyCanvas)
-    canvas.draw()
-    qtbot.wait(_LazyCanvas.SETTLE_MS + 150)                   # the window has just been shown
     assert canvas._picture is None
     draws = []
-    canvas.mpl_connect("draw_event", draws.append)
+    # Whether each drawing is the one the result panel adds at once when the
+    # title of the spectrum has to change its line (part of the same drawing).
+    # (A bound method of a list cannot be connected before Matplotlib 3.4.)
+    canvas.mpl_connect("draw_event",
+                       lambda event: draws.append(controller.result_panel._redrawing))
     before = tuple(figure.bbox.size)
-    ratio = float(getattr(canvas, "device_pixel_ratio", 1) or 1)
+    ratio = pixel_ratio(canvas)
 
     for size in ((1300, 700), (1000, 620), (1250, 680)):
         window.resize(*size)
@@ -1351,7 +1370,7 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
         assert shown.center().y() == pytest.approx(canvas.height() / 2.0, abs=2)
     assert draws == []
     qtbot.wait(_LazyCanvas.SETTLE_MS + 250)
-    assert canvas._picture is None and len(draws) == 1
+    assert canvas._picture is None and draws.count(False) == 1, draws
     assert tuple(figure.bbox.size) == pytest.approx(
         (canvas.width() * ratio, canvas.height() * ratio), abs=1)
 
@@ -1597,14 +1616,13 @@ def result_wheel(canvas, x, y, step, shift=False):
 
 
 @pytest.fixture
-def spectrum(loaded):
+def spectrum(loaded, qtbot):
     """The result window after one analysis: ``(controller, results, canvas, places)``
     with *places* the display points in the middle of the spectrum, of its
     color bar and of the profile."""
     controller, view, panel = loaded
-    view._analyze.click()
-    results, canvas = controller.result_panel, view._result_canvas
-    canvas.draw()
+    canvas = show_result(view, qtbot)
+    results = controller.result_panel
     image, bar = results.figure.nanoperiod_spectrum
     places = [tuple(ax.bbox.get_points().mean(axis=0))
               for ax in (image.axes, bar.ax, results.figure.nanoperiod_axes[1])]
@@ -1691,7 +1709,7 @@ def test_qt_wheel_changes_the_color_range(spectrum):
     from gui_qt import QtCore, QtGui, QtWidgets, qt
     from gui_result_panel import RANGE_ZOOM, RANGE_SHIFT
     controller, results, canvas, (on_map, _, _) = spectrum
-    ratio = canvas.device_pixel_ratio or 1.0
+    ratio = pixel_ratio(canvas)
     where = QtCore.QPointF(on_map[0] / ratio, (canvas.figure.bbox.height - on_map[1]) / ratio)
 
     def turn(x, y, shift=False):
@@ -1738,6 +1756,10 @@ def test_spectrum_title_never_runs_into_its_legend(spectrum, qtbot):
         return (bool(title.x1 > legend.x0 and title.y0 < legend.y1),
                 bool(title.y0 >= legend.y1 - 1))
 
+    # A window with room for both on one line in any font (off-screen, the
+    # canvas of a 640 px high window can be too low for that).
+    window.resize(1180, 760)
+    qtbot.waitUntil(lambda: canvas._picture is None, timeout=5000)
     assert drawn() == (False, False)                          # side by side
     (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
     for scale in (0.6, 0.45, 0.3, 0.15):                      # narrower and narrower
@@ -1760,6 +1782,7 @@ def test_spectrum_title_never_runs_into_its_legend(spectrum, qtbot):
         qtbot.wait(canvas.SETTLE_MS + 50)
         assert drawn()[0] is False, width
     # Without the legend the title stays on its line.
+    controller.view.show_error = lambda title, message, on_result=False: None   # (its warning)
     controller.set_show_legend(False)
     canvas.draw()
     assert getattr(figure, "nanoperiod_title_raised") is False
@@ -1883,9 +1906,8 @@ def test_main_window_layout(program, frame_path, qtbot):
     # No wider than its text needs.  (Compared with the text itself, not with
     # another button: with a wide fallback font both can come out equal.)
     metrics = view._analyze.fontMetrics()
-    advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
-    assert view._analyze.width() == advance(view._analyze.text().replace("&", "")) + \
-        gui_qt.ANALYZE_PADDING
+    assert view._analyze.width() == gui_qt.qt.text_width(
+        metrics, view._analyze.text().replace("&", "")) + gui_qt.ANALYZE_PADDING
     controller.calibrate_dialog()                             # does nothing, and does not fail
     assert "(middle click on the image)" in view._full.toolTip()
     view.window.resize(1000, 800)

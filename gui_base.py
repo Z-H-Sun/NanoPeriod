@@ -30,6 +30,8 @@ to the controller (``controller.open_dialog()``, ``controller.analyze()``,
 import sys
 from importlib import import_module
 
+from compat import pixel_ratio
+
 __all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "LABELS", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
 
@@ -134,8 +136,7 @@ def blit(canvas, box):
     the canvas is repainted.
     """
     figure = canvas.figure
-    ratio = float(getattr(canvas, "device_pixel_ratio", None)
-                  or getattr(canvas, "_dpi_ratio", None) or 1.0)
+    ratio = pixel_ratio(canvas)
     grid = next((n for n in range(1, 9) if abs(n * ratio - round(n * ratio)) < 1e-6), None)
     whole = figure.bbox
     if box is None or grid is None:

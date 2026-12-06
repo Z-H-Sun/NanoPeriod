@@ -120,6 +120,7 @@ pytest.importorskip("pytestqt")
 import gui_base  # noqa: E402
 import gui_image_panel  # noqa: E402
 import synthetic  # noqa: E402
+from compat import pixel_ratio  # noqa: E402
 from roi import RotatedRect  # noqa: E402
 
 NM_PER_PIXEL = 2.0
@@ -372,7 +373,7 @@ def test_real_right_button_events(program, qtbot):
 
     def point(x, y):
         dx, dy = panel.ax.transData.transform((x, y))
-        ratio = float(getattr(panel.canvas, "device_pixel_ratio", 1) or 1)
+        ratio = pixel_ratio(panel.canvas)
         return gui_qt.QtCore.QPoint(int(round(dx / ratio)),
                                     int(round((panel.figure.bbox.height - dy) / ratio)))
 
