@@ -65,6 +65,7 @@ import roi
 import ruler
 import spectrum
 import units
+from gui_calibration import CalibrationEditor
 from gui_image_panel import ImagePanel
 from gui_result_panel import ResultPanel
 from sem_image import ImageLoadError, SEMImage
@@ -188,7 +189,16 @@ class Controller(object):
     result_physical_unit : bool
         Present results in physical units (True, the default) or in pixels.
         ``result`` itself always carries the pixel size of the image.
+    calibration_memory : dict or None
+        What the calibration dialog was left with last (see
+        ``CalibrationEditor.memory``).
+    ask_when_undetected : bool
+        Whether an image that cannot be cropped (no panel found) or
+        calibrated by itself opens the calibration dialog at once, beginning
+        with :attr:`calibration_memory` for what is missing.
     """
+
+    ask_when_undetected = True
 
     def __init__(self, backend, user_nm_per_pixel=None):
         self.backend = backend
@@ -206,6 +216,12 @@ class Controller(object):
         # Of the result: file name, width and height of the region (px), whole micrograph?
         self._result_context = None
         self._analyzed = None               # (image, region in micrograph coordinates) of the result
+        self._detected = None               # the layout as detected, for the calibration dialog
+        #: What the calibration dialog was left with last (see
+        #: CalibrationEditor.memory), offered when a later image cannot be
+        #: cropped or calibrated by itself.
+        self.calibration_memory = None
+
         self._stale = None                  # what has changed since: "Image", "Region" or None
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
@@ -256,6 +272,7 @@ class Controller(object):
             self.view.show_error(u"Open Image", u"%s" % error)
             return False
         self.image, self.layout, self.calibration = image, layout, scale
+        self._detected = layout
         self.micrograph = image.gray[layout.content.slices]
         self.viewport = None
         self.result = None
@@ -266,6 +283,12 @@ class Controller(object):
         self.view.set_image_loaded(True)
         self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
         self._show_viewport()
+        # What could not be detected is asked for at once, beginning with
+        # what the dialog was left with for an earlier image.
+        missing = [part for part, failed in (("crop", not layout.has_panel),
+                                             ("scale", not scale.is_calibrated)) if failed]
+        if missing and self.ask_when_undetected:
+            self.calibrate_dialog(remembered=missing)
         return True
 
     def _load(self, path):
@@ -331,7 +354,7 @@ class Controller(object):
         """Drop the image, and show the main window as at the start, with
         *text* on the canvas.  (The result window keeps showing the last
         analysis; that does not need the image.)"""
-        self.image = self.layout = self.calibration = None
+        self.image = self.layout = self.calibration = self._detected = None
         self.micrograph = self.gray = self.viewport = None
         self._wheel_aspect = None
         self.physical_unit = False
@@ -549,9 +572,54 @@ class Controller(object):
         if self.gray is not None:
             self.panel.set_limits(*self._display_limits())
 
-    def calibrate_dialog(self):
-        """Check or change the pixel size in a dialog.  Reserved: the dialog
-        does not exist yet, and the view keeps its button disabled."""
+    def calibrate_dialog(self, remembered=()):
+        """Check or change where the annotation panel is cut off and the
+        pixel size, in the calibration dialog (see :mod:`gui_calibration`).
+
+        Parameters
+        ----------
+        remembered : sequence of str
+            Parts (``"crop"``, ``"scale"``) to begin with as the dialog was
+            left for an earlier image, instead of what is in use now.
+
+        Returns
+        -------
+        bool or None
+            Whether the dialog was accepted; ``None`` without an image.
+        """
+        if self.image is None:
+            return None
+        editor = CalibrationEditor(self.image, self.layout, self.calibration,
+                                   detected=self._detected, memory=self.calibration_memory,
+                                   remembered=remembered)
+        if not self.view.ask_calibration(editor):
+            return False
+        layout, scale = editor.result()
+        self.calibration_memory = editor.memory()
+        self._apply_calibration(layout, scale)
+        return True
+
+    def _apply_calibration(self, layout, scale):
+        """Use another crop and pixel size for the image on display.  A new
+        crop shows the whole new micrograph, selected; with the same crop
+        the view and the selection stay."""
+        old_content = self.layout.content
+        old_scale = self.calibration.nm_per_pixel
+        self.layout, self.calibration = layout, scale
+        changed = layout.content != old_content or scale.nm_per_pixel != old_scale
+        if changed and self._analyzed is not None:
+            self._analyzed = (None, self._analyzed[1])  # the result is of another image now
+        calibrated = scale.is_calibrated
+        self.physical_unit = calibrated if changed else (self.physical_unit and calibrated)
+        self.view.set_physical_unit(self.physical_unit, calibrated)
+        if layout.content != old_content:
+            self.micrograph = self.image.gray[layout.content.slices]
+            self.viewport = None
+            self._wheel_aspect = None
+            self._show_viewport()
+        else:
+            self._show_readout()
+        self._show_stale()
 
     def reset_roi(self):
         """Select everything that is displayed (the whole viewport) again."""

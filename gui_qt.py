@@ -38,6 +38,7 @@ import os
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.colors import to_hex
 
+import gui_image_panel
 import gui_qt_compat
 import plotting
 from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, WEIGHTING_CHOICES, Backend,
@@ -53,9 +54,12 @@ QtCore, QtGui, QtWidgets, Qt = qt.QtCore, qt.QtGui, qt.QtWidgets, qt.Qt
 # every value it has looked up).
 _RGBA8888 = qt.enum(QtGui.QImage, "Format", "Format_RGBA8888")
 _SMOOTH_PIXMAPS = qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform")
+_BASE_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Base")
+_WINDOW_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Window")
 _MID_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Mid")
 _RICH_TEXT = qt.qt_enum("TextFormat", "RichText")
 _EXPANDING = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
+_FIXED = qt.enum(QtWidgets.QSizePolicy, "Policy", "Fixed")
 _ACCEPT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "AcceptRole")
 _REJECT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "RejectRole")
 _WARNING_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Warning")
@@ -492,10 +496,11 @@ class _ColormapDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QDialogButtonBox()
         self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
         self.cancel = buttons.addButton(LABELS["cancel"], _REJECT_ROLE)
-        self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
+        self.cancel.setAutoDefault(False)       # only OK answers Enter
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        _make_default(self.ok)                  # Enter; Esc cancels any QDialog
 
         self.list.currentRowChanged.connect(self._show)
         self.list.itemDoubleClicked.connect(lambda item: self.accept())
@@ -561,10 +566,11 @@ class _FontDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QDialogButtonBox()
         self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
         self.cancel = buttons.addButton(LABELS["cancel"], _REJECT_ROLE)
-        self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
+        self.cancel.setAutoDefault(False)       # only OK answers Enter
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        _make_default(self.ok)                  # Enter; Esc cancels any QDialog
 
         self.combo.editTextChanged.connect(self._show)
         self.combo.setCurrentIndex(self._families.index(current) if current in self._families
@@ -611,6 +617,407 @@ class _FontDialog(QtWidgets.QDialog):
         self.sample.setFont(font)
 
 
+def _make_default(button):
+    """Make *button* the default button of its dialog (Enter).  Only once it
+    is inside the dialog: Qt remembers a dialog's main default button only
+    if the dialog is among the button's parents when it becomes the default,
+    and without that, the button stops being the default for good once it
+    has had the focus and lost it again."""
+    button.setDefault(False)
+    button.setDefault(True)
+
+
+def _cursor(shape, widget):
+    """The Qt cursor for one of the :data:`gui_base.CURSORS` over *widget*
+    (created on first use, cached by shape and scaling)."""
+    key = (shape, _scaling(widget))
+    if key not in _CURSORS:
+        if shape == "rotate":
+            try:
+                cursor = _rotate_cursor(key[1])
+            except Exception:                   # never let a cursor break the program
+                cursor = QtGui.QCursor(qt.qt_enum("CursorShape", "PointingHandCursor"))
+        else:
+            # System cursors are scaled by the system; they are cached
+            # under the same kind of key only for uniformity.
+            cursor = QtGui.QCursor(qt.qt_enum("CursorShape", _CURSOR_SHAPES[shape]))
+        _CURSORS[key] = cursor
+    return _CURSORS[key]
+
+
+def _image_canvas(figure, minimum, focus=True):
+    """A Matplotlib canvas for an image panel: expanding, and (with *focus*)
+    taking the keyboard focus whenever the mouse enters (Matplotlib only
+    receives key events while its widget has the focus, and Shift must be
+    noticed).  Without *focus* it never takes it, so that the focus and the
+    default button of a dialog stay where they are."""
+    canvas = qt.FigureCanvas(figure)
+    canvas.setMinimumSize(*minimum)
+    canvas.setSizePolicy(_EXPANDING, _EXPANDING)
+    # At a scaling such as 125 % Qt may give the widget a screen column (row)
+    # more than the picture covers (see ImagePanel._whole_pixels).  Matplotlib
+    # declares that its canvas paints all of itself, so that column would
+    # keep whatever was there before: let Qt fill the background first, in
+    # the figure's colour.
+    canvas.setAttribute(qt.qt_enum("WidgetAttribute", "WA_OpaquePaintEvent"), False)
+    palette = canvas.palette()
+    palette.setColor(_WINDOW_ROLE, QtGui.QColor(to_hex(figure.get_facecolor())))
+    canvas.setPalette(palette)
+    canvas.setAutoFillBackground(True)
+    if focus:
+        canvas.setFocusPolicy(qt.qt_enum("FocusPolicy", "StrongFocus"))
+        canvas.mpl_connect("figure_enter_event", lambda event: canvas.setFocus())
+    else:
+        canvas.setFocusPolicy(qt.qt_enum("FocusPolicy", "NoFocus"))
+    return canvas
+
+
+class _CanvasView(object):
+    """What an image panel asks of its view (see :class:`ImagePanel`), for a
+    canvas of the calibration dialog: the canvas goes into *layout*.  It
+    does not take the keyboard focus (see :class:`_CalibrationDialog`)."""
+
+    def __init__(self, view, layout, minimum):
+        self._view, self._layout, self._minimum = view, layout, minimum
+        self.canvas = None
+
+    def make_image_canvas(self, figure):
+        self.canvas = _image_canvas(figure, self._minimum, focus=False)
+        self._layout.addWidget(self.canvas, 1)
+        return self.canvas
+
+    def set_cursor(self, shape):
+        if self.canvas is not None:
+            self.canvas.setCursor(_cursor(shape, self.canvas))
+
+
+    def shift_pressed(self, event):
+        return self._view.shift_pressed(event)
+
+    def alt_pressed(self, event):
+        return self._view.alt_pressed(event)
+
+    def interface_font(self):
+        return self._view.interface_font()
+
+
+class _Separator(QtWidgets.QWidget):
+    """A horizontal line between groups of controls: etched (a dark and a
+    light line, one screen pixel each), or plain in one *color* (one screen
+    pixel, on a widget of one logical pixel with the *background*).
+
+    (A sunken ``QFrame`` line is one *logical* pixel of each; at a scaling
+    such as 125 % that is 1.25 screen pixels, rounded differently depending
+    on where the line falls, so that two of them in one dialog looked
+    different.)"""
+
+    HEIGHT = 6                              # logical pixels, the line in the middle
+    _LIGHT_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Light")
+
+    def __init__(self, color=None, background=None):
+        super(_Separator, self).__init__()
+        self._color = QtGui.QColor(color) if color is not None else None
+        self._background = QtGui.QColor(background) if background is not None else None
+        self.setFixedHeight(self.HEIGHT if color is None else 1)
+        self.setSizePolicy(_EXPANDING, _FIXED)
+
+    def paintEvent(self, event):
+        ratio = qt.pixel_ratio(self)
+        painter = QtGui.QPainter(self)
+        try:
+            if self._background is not None:
+                painter.fillRect(self.rect(), self._background)
+            painter.scale(1.0 / ratio, 1.0 / ratio)         # in screen pixels
+            width = int(round(self.width() * ratio))
+            if self._color is not None:
+                painter.fillRect(0, 0, width, 1, self._color)
+                return
+            row = int(round(0.5 * self.height() * ratio)) - 1
+            for offset, role in ((0, _MID_ROLE),
+                                 (1, self._LIGHT_ROLE)):
+                painter.fillRect(0, row + offset, width, 1, self.palette().color(role))
+        finally:
+            painter.end()
+
+
+class _Tip(QtWidgets.QLabel):
+    """A line or two of help under a picture, in its colors (bright on its
+    dark background), always exactly *lines* lines high: it never wraps.
+    With *elide*, a text too long for its width is cut short with "...", and
+    its width never pushes the layout; without, the whole text is always
+    shown, and the window is never narrower than that."""
+
+    PADDING = (8, 4, 8, 5)                  # left, top, right, bottom (logical pixels)
+
+    def __init__(self, text, lines, elide=True):
+        super(_Tip, self).__init__()
+        self._elide = elide
+        palette = self.palette()
+        palette.setColor(_WINDOW_ROLE, QtGui.QColor(PICTURE_BACKGROUND))
+        palette.setColor(qt.enum(QtGui.QPalette, "ColorRole", "WindowText"),
+                         QtGui.QColor(TIP_COLOR))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
+        self.setContentsMargins(*self.PADDING)
+        self.setWordWrap(False)
+        self.setTextFormat(qt.qt_enum("TextFormat", "PlainText"))
+        self.setSizePolicy(qt.enum(QtWidgets.QSizePolicy, "Policy", "Ignored") if elide
+                           else qt.enum(QtWidgets.QSizePolicy, "Policy", "Preferred"), _FIXED)
+        left, top, right, bottom = self.PADDING
+        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + top + bottom)
+        self._full = u""
+        self.show_text(text)
+
+    def show_text(self, text):
+        """Show *text* (cut short to the width if need be)."""
+        self._full = text
+        self._fit()
+
+    def text_shown(self):
+        """The whole text, also where it is cut short on the screen."""
+        return self._full
+
+    def resizeEvent(self, event):
+        super(_Tip, self).resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        if not self._elide:
+            self.setText(self._full)
+            return
+        left, top, right, bottom = self.PADDING
+        room = max(0, self.width() - left - right)
+        metrics = self.fontMetrics()
+        elide = qt.qt_enum("TextElideMode", "ElideRight")
+        self.setText(u"\n".join(metrics.elidedText(line, elide, room)
+                                 for line in self._full.split(u"\n")))
+
+
+def _picture_group(tip):
+    """A picture with its tip below it, as one dark group: the canvas (added
+    by the image panel to the layout that is returned), a plain line, and
+    the tip.  Returns ``(widget, layout for the canvas)``."""
+    group = QtWidgets.QWidget()
+    palette = group.palette()
+    palette.setColor(_WINDOW_ROLE, QtGui.QColor(PICTURE_BACKGROUND))
+    group.setPalette(palette)
+    group.setAutoFillBackground(True)
+    column = QtWidgets.QVBoxLayout(group)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(0)
+    canvas_place = QtWidgets.QVBoxLayout()
+    canvas_place.setContentsMargins(0, 0, 0, 0)
+    column.addLayout(canvas_place, 1)
+    column.addWidget(_Separator(TIP_LINE_COLOR, PICTURE_BACKGROUND))
+    column.addWidget(tip)
+    return group, canvas_place
+
+
+def _looks_read_only(box):
+    """Give a read-only text box the window's background, as the path of the main window has,
+    so that it does not look as if it could be typed in. Also sets the cursor."""
+    palette = box.palette()
+    palette.setColor(_BASE_ROLE, palette.color(_WINDOW_ROLE))
+    box.setPalette(palette)
+    box.setCursor(QtGui.QCursor(qt.qt_enum("CursorShape", "IBeamCursor")))
+
+
+#: The tips under the two pictures of the calibration dialog, and their
+#: colors: those of the pictures (gui_image_panel), with a plain line above.
+FRAME_TIP = (u"Drag: in the margin for the panel to crop; on the image for the scalebar region. "
+             u"Wheel: zoom.\nNote: zooming in may cut the region and the line. Zoom around the "
+             u"region to avoid that.")
+BAR_TIP = u"Drag along the scalebar to mark it. Wheel: zoom."
+PICTURE_BACKGROUND = gui_image_panel.BACKGROUND
+TIP_COLOR = gui_image_panel.HINT_COLOR
+TIP_LINE_COLOR = "#5a5a5a"
+
+
+class _CalibrationDialog(QtWidgets.QDialog):
+    """The calibration dialog (see :mod:`gui_calibration`): the whole frame
+    on the left, with a line of help below it; on the right the scalebar
+    region enlarged, the three text boxes, the pixel size of the metadata
+    (read-only) and the list of pixel sizes on offer, what the crop and the
+    pixel size will be, a line of feedback and the buttons.
+
+    The text boxes take numbers only: digits and one decimal point (always
+    a point, whatever the system's language), no sign, no exponent.  Only
+    OK is ever the default button (Enter): no other button takes that role
+    when it has the focus.  The two pictures never take the keyboard focus,
+    so that the focus stays in the text box it was in and OK stays the
+    default; Esc cancels a gesture in progress in them, else the dialog.
+    """
+
+    #: Initial size, and the smallest sizes of the two pictures.
+    SIZE = (1120, 640)
+    FRAME_MINIMUM = (420, 320)
+    BAR_MINIMUM = (300, 110)
+    #: Width of the right column.  (Its height: the info takes what it
+    #: needs, the enlarged region the rest.)
+    SIDE_WIDTH = 360
+
+    def __init__(self, parent, view, editor):
+        super(_CalibrationDialog, self).__init__(parent)
+        self.setWindowTitle(u"%s \u2013 NanoPeriod Image Calibration Editor" % editor.image.name)
+        self.editor = editor
+        layout = QtWidgets.QHBoxLayout(self)
+        frame_tip = _Tip(FRAME_TIP, 2, elide=False)
+        frame_group, frame_place = _picture_group(frame_tip)
+        layout.addWidget(frame_group, 1)
+        self.info = QtWidgets.QLabel()
+        self.info.setWordWrap(True)
+        self.info.setFixedWidth(self.SIDE_WIDTH)
+        self.info.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+        self.info.setTextInteractionFlags(qt.qt_enum("TextInteractionFlag",
+                                                     "TextSelectableByMouse"))
+        side = QtWidgets.QWidget()
+        side.setFixedWidth(self.SIDE_WIDTH)
+        right = QtWidgets.QVBoxLayout(side)
+        right.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(side)
+        self.bar_tip = _Tip(BAR_TIP, 1)
+        bar_group, bar_place = _picture_group(self.bar_tip)
+
+        # One grid for boxes, separators and list, so that both separators
+        # are laid out (and drawn) alike.
+        self.fields = {}
+        grid = QtWidgets.QGridLayout()
+        validator = QtGui.QDoubleValidator(0.0, 1e12, 9, self)
+        validator.setNotation(qt.enum(QtGui.QDoubleValidator, "Notation", "StandardNotation"))
+        locale = QtCore.QLocale.c()             # always a decimal point
+        locale.setNumberOptions(qt.enum(QtCore.QLocale, "NumberOption", "RejectGroupSeparator"))
+        validator.setLocale(locale)
+
+        def row(label, box):
+            caption = QtWidgets.QLabel(LABELS[label])
+            caption.setBuddy(box)               # Alt + the underlined letter
+            at = grid.rowCount()
+            grid.addWidget(caption, at, 0)
+            grid.addWidget(box, at, 1)
+
+        def whole_row(widget):
+            grid.addWidget(widget, grid.rowCount(), 0, 1, 2)
+
+        for name, label in (("px", "bar_px"), ("nm", "bar_nm"), ("pixel", "pixel_size")):
+            box = QtWidgets.QLineEdit()
+            box.setValidator(validator)
+            box.textEdited.connect(lambda text, name=name: self.editor.field_edited(name,
+                                                                                    str(text)))
+            row(label, box)
+            self.fields[name] = box
+
+        box.setToolTip(u"Pixel size (in nanometers) directly from user input "
+                       u"or calculated from scalebar") # last textbox
+        whole_row(_Separator())
+        metadata = QtWidgets.QLineEdit()
+        metadata.setReadOnly(True)
+        metadata.setToolTip(u"Pixel size from image metadata (readonly)")
+        _looks_read_only(metadata)
+        row("metadata", metadata)
+        self.fields["metadata"] = metadata
+        self.sources = QtWidgets.QComboBox()
+        self.sources.setSizeAdjustPolicy(qt.enum(QtWidgets.QComboBox, "SizeAdjustPolicy",
+                                                 "AdjustToMinimumContentsLengthWithIcon"))
+        self.sources.activated.connect(lambda index: self.editor.source_chosen(int(index)))
+        self.sources.setToolTip(u"Choose the source of the pixel size "
+                                u"for physical unit conversion")
+        caption = QtWidgets.QLabel(LABELS["use_source"])
+        caption.setBuddy(self.sources)
+        whole_row(caption)
+        whole_row(self.sources)
+        whole_row(_Separator())
+
+        # Auto on its own at the left, OK and Cancel where the system puts them.
+        buttons_row = QtWidgets.QHBoxLayout()
+        self.auto = QtWidgets.QPushButton(LABELS["auto"])
+        self.auto.setToolTip(u"Reset the image zoom and the crop border line, and\n"
+                             u"redo the scalebar measurement in the selected region")
+        buttons_row.addWidget(self.auto)
+        buttons = QtWidgets.QDialogButtonBox()
+        buttons_row.addWidget(buttons, 1)
+        self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
+        self.cancel = buttons.addButton(LABELS["cancel"], _REJECT_ROLE)
+        # Only OK answers Enter: buttons of a dialog become the default
+        # while they have the focus unless told otherwise.
+        for button in (self.auto, self.cancel):
+            button.setAutoDefault(False)
+        self.ok.setAutoDefault(True)
+        self.auto.clicked.connect(lambda checked=False: self.editor.auto())
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        frame_view = _CanvasView(view, frame_place, self.FRAME_MINIMUM)
+        bar_view = _CanvasView(view, bar_place, self.BAR_MINIMUM)
+        right.addWidget(bar_group, 1)
+        editor.attach(frame_view, bar_view, self)
+        # A message of the editor stands in the bar's tip until the mouse
+        # moves over that picture again.
+        bar_view.canvas.mpl_connect("motion_notify_event",
+                                    lambda event: self.bar_tip.show_text(BAR_TIP))
+        right.addLayout(grid)
+        right.addWidget(self.info)
+        right.addLayout(buttons_row)
+        _make_default(self.ok)                  # Enter; Esc cancels any QDialog
+        self.resize(*self.SIZE)
+        self.ok.setFocus()
+
+    # -- what the editor calls -------------------------------------------------
+    def set_text(self, name, text):
+        self.fields[name].setText(text)         # (no textEdited: that is the user's)
+        self.fields[name].setCursorPosition(0)
+
+    def set_message(self, text):
+        self.bar_tip.show_text(text or BAR_TIP)
+
+    def set_info(self, items):
+        # One line per (title, text); the title in bold.  (Rich text: the
+        # program's own texts never contain "<", ">" or "&".)
+        self.info.setText(u"<br>".join(
+            u"<b>%s</b> %s" % (title, text) if title else text
+            for title, text in items))
+
+    def set_sources(self, entries, index):
+        combo = self.sources
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems(list(entries))
+            combo.setCurrentIndex(index)
+        finally:
+            combo.blockSignals(False)
+        combo.setEnabled(bool(entries))
+        # The list itself as wide as its longest entry, even where the box
+        # has to cut it short.
+        view = combo.view()
+        view.setMinimumWidth(view.sizeHintForColumn(0) + 2 * view.frameWidth() + 4)
+
+    # -- keys ------------------------------------------------------------------
+    def keyPressEvent(self, event):
+        # The pictures do not take the focus, so Esc arrives here: it ends a
+        # gesture in progress in them first, and only then the dialog.
+        if event.key() == qt.qt_enum("Key", "Key_Escape") and self.editor.cancel_gesture():
+            event.accept()
+            return
+        super(_CalibrationDialog, self).keyPressEvent(event)
+
+    def accept(self):
+        problem = self.editor.check()
+        if problem is not None:
+            self.warn(problem)
+            self.fields["pixel"].setFocus()
+            self.fields["pixel"].selectAll()
+            return
+        super(_CalibrationDialog, self).accept()
+
+    def warn(self, message):
+        """Tell the user why OK was refused.  (Tests replace this method.)"""
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(_WARNING_ICON)
+        box.setWindowTitle(self.windowTitle())
+        box.setText(message)
+        qt.exec_(box)
+
+
 class QtView(View):
     """Qt implementation of :class:`gui_base.View`."""
 
@@ -652,12 +1059,7 @@ class QtView(View):
         # It looks like the other controls (the background of the window, not
         # the white of an input field) but its text can be selected: the
         # text cursor says so.
-        palette = self._path.palette()
-        role = QtGui.QPalette
-        palette.setColor(qt.enum(role, "ColorRole", "Base"),
-                         palette.color(qt.enum(role, "ColorRole", "Window")))
-        self._path.setPalette(palette)
-        self._path.setCursor(QtGui.QCursor(qt.qt_enum("CursorShape", "IBeamCursor")))
+        _looks_read_only(self._path)
         controls.addWidget(self._path, 1)
         self._open = self._button(controls, LABELS["open"], controller.open_dialog, "Ctrl+O",
                                   u"Open a micrograph (Ctrl+O); files can also be dropped here")
@@ -665,8 +1067,8 @@ class QtView(View):
                                   u"Select everything that is displayed as the region to analyze "
                                   u"(middle click on the image)")
         self._calibrate = self._button(controls, LABELS["calibrate"], controller.calibrate_dialog,
-                                       None, u"Check or change the pixel size (not available yet)")
-        self._calibrate.setEnabled(False)       # reserved for the calibration dialog
+                                       None, u"Check or change where the annotation panel is "
+                                       u"cut off and the pixel size")
         self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
         self._contrast.setToolTip(u"Show the image with automatic brightness and contrast\n"
                                   u"(display only; the analysis always uses the original data)")
@@ -699,7 +1101,7 @@ class QtView(View):
         font = self._analyze.font()
         font.setBold(True)
         self._analyze.setFont(font)
-        self._analyze.setSizePolicy(qt.enum(QtWidgets.QSizePolicy, "Policy", "Fixed"), _EXPANDING)
+        self._analyze.setSizePolicy(_FIXED, _EXPANDING)
         # No wider than its text needs (a push button asks for much more).
         metrics = self._analyze.fontMetrics()
         self._analyze.setFixedWidth(qt.text_width(metrics, LABELS["analyze"].replace(u"&", u""))
@@ -783,13 +1185,7 @@ class QtView(View):
 
     # -- canvases ------------------------------------------------------------
     def make_image_canvas(self, figure):
-        canvas = qt.FigureCanvas(figure)
-        canvas.setMinimumSize(420, 300)
-        canvas.setSizePolicy(_EXPANDING, _EXPANDING)
-        # Matplotlib only receives key events while its widget has the focus;
-        # take it whenever the mouse enters, so that Shift is noticed.
-        canvas.setFocusPolicy(qt.qt_enum("FocusPolicy", "StrongFocus"))
-        canvas.mpl_connect("figure_enter_event", lambda event: canvas.setFocus())
+        canvas = _image_canvas(figure, (420, 300))
         self._layout.insertWidget(self._image_row, canvas, 1)
         self.canvas = canvas
         return canvas
@@ -798,19 +1194,7 @@ class QtView(View):
         if self.canvas is None:
             return
         self._cursor_shape = shape
-        key = (shape, _scaling(self.canvas))
-        if key not in _CURSORS:
-            if shape == "rotate":
-                try:
-                    cursor = _rotate_cursor(key[1])
-                except Exception:               # never let a cursor break the program
-                    cursor = QtGui.QCursor(qt.qt_enum("CursorShape", "PointingHandCursor"))
-            else:
-                # System cursors are scaled by the system; they are cached
-                # under the same kind of key only for uniformity.
-                cursor = QtGui.QCursor(qt.qt_enum("CursorShape", _CURSOR_SHAPES[shape]))
-            _CURSORS[key] = cursor
-        self.canvas.setCursor(_CURSORS[key])
+        self.canvas.setCursor(_cursor(shape, self.canvas))
 
     def interface_font(self):
         # The family actually used for the widgets, not the one asked for.
@@ -874,7 +1258,7 @@ class QtView(View):
 
     # -- controls ------------------------------------------------------------
     def set_image_loaded(self, loaded):
-        for widget in (self._full, self._contrast, self._analyze):
+        for widget in (self._full, self._calibrate, self._contrast, self._analyze):
             widget.setEnabled(bool(loaded))
 
     def set_auto_contrast(self, enabled):
@@ -934,6 +1318,12 @@ class QtView(View):
         method to answer the dialog without a user.)"""
         qt.exec_(dialog)
         return qt.dialog_accepted(dialog)
+
+    def ask_calibration(self, editor):
+        dialog = _CalibrationDialog(self.window, self, editor)
+        accepted = self._exec_dialog(dialog)
+        dialog.deleteLater()
+        return bool(accepted)
 
     def ask_colormap(self, names, current, colors):
         dialog = _ColormapDialog(self._result_window or self.window, names, current, colors)

@@ -93,3 +93,13 @@ def lossy_sample(request):
     if not os.path.exists(path):
         pytest.skip("sample image %s is not available" % request.param)
     return (path,) + LOSSY_SAMPLES[request.param]
+
+
+@pytest.fixture(autouse=True)
+def _no_dialog_on_loading(monkeypatch):
+    """The program opens the calibration dialog by itself for an image it
+    cannot crop or calibrate; a modal dialog that nobody answers would hang
+    the run.  Tests of that switch it on again and answer the dialog."""
+    import gui_controller
+    monkeypatch.setattr(gui_controller.Controller, "ask_when_undetected", False)
+    yield

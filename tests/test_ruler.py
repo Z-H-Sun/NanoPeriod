@@ -192,8 +192,9 @@ def test_right_drag_measures_and_reports(program):
     assert view._line.text() == u"<b>Line</b>&nbsp; %.0f nm | %+.1f°" % (
         line.length * NM_PER_PIXEL, line.angle + 0.0)
     view._physical.click()                                    # pixels instead of nm
-    assert view._line.text() == u"<b>Line</b>&nbsp; %.0f px | %+.1f°" % (
-        line.length, line.angle + 0.0)
+    import units                                              # (three significant digits)
+    assert view._line.text() == u"<b>Line</b>&nbsp; %s px | %+.1f°" % (
+        units.format_significant(line.length), line.angle + 0.0)
     assert view._roi.text() == u"<b>Region</b>&nbsp; (420,300) px | +0.0°"
     view._physical.click()
     assert " nm | " in view._line.text() and " nm | " in view._roi.text()

@@ -723,10 +723,13 @@ def test_resizing_never_leaves_margins_on_all_sides(loaded, qtbot):
         spans = view_spans(panel, MICRO_SHAPE)
         assert max(spans) == pytest.approx(1.0, abs=1e-6), size
         assert min(spans) <= 1.0 + 1e-6
-        # Equal scale in both directions.
+        # Equal scale in both directions, within a screen pixel over the
+        # image (the image covers whole screen pixels each way).
         box = panel.figure.bbox
-        assert spans[0] * box.width / MICRO_SHAPE[1] == pytest.approx(
-            spans[1] * box.height / MICRO_SHAPE[0])
+        across, down = spans[0] * box.width, spans[1] * box.height
+        assert abs(across * MICRO_SHAPE[0] / MICRO_SHAPE[1] - down) <= 1.0
+        for extent in (across, down):
+            assert abs(extent - round(extent)) < 1e-4
 
 
 def test_large_image_is_simplified_while_resizing(program, tmp_path, qtbot):
@@ -2036,7 +2039,7 @@ def test_partial_repaints_leave_no_lines(frame_path, scale):
 def test_main_window_layout(program, frame_path, qtbot):
     import os
     controller, view, panel = program
-    # Before an image: an empty read-only path, and the reserved button is disabled.
+    # Before an image: an empty read-only path, and Calibrate is disabled.
     assert view._path.isReadOnly() and view._path.text() == "" and not view._calibrate.isEnabled()
     assert controller.open_image(frame_path)
     assert view._path.text() == os.path.abspath(frame_path) == view._path.toolTip()
@@ -2057,7 +2060,7 @@ def test_main_window_layout(program, frame_path, qtbot):
     view._path.setCursorPosition(0)
     assert picture.pixelColor(picture.width() - 6, picture.height() // 2) == \
         view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
-    assert not view._calibrate.isEnabled()                    # reserved for a later dialog
+    assert view._calibrate.isEnabled()                        # with an image: the dialog
     # Even the smallest window leaves the path a useful width.
     import gui_qt
     view.window.resize(100, 100)

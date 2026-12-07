@@ -65,6 +65,12 @@ LABELS = {
     "save_profile": u"Save &1D...",
     "ok": u"&OK",
     "cancel": u"&Cancel",
+    "auto": u"&Auto",
+    "bar_px": u"Scalebar length (&px)",
+    "bar_nm": u"Scalebar length (&nm)",
+    "pixel_size": u"Pixel &size (nm/px)",
+    "metadata": u"&Metadata (nm/px)",
+    "use_source": u"&Use pixel size from:",
 }
 
 #: The single-choice menus of the result window, as ``(value, label)`` in the
@@ -172,8 +178,8 @@ class View(object):
     "Physical unit" toggled     ``set_physical_unit(bool)``
     "Full viewport" button      ``reset_roi()`` (the image panel calls it for a
                                 middle click on the image as well)
-    "Calibrate..." button       ``calibrate_dialog()`` (reserved; the button is
-                                disabled until that dialog exists)
+    "Calibrate..." button       ``calibrate_dialog()`` (enabled while an image
+                                is shown)
     double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
     result menu "Integration"   ``set_weighting(int)``
@@ -333,6 +339,39 @@ class View(object):
             The path has the extension of that type (it is added if the user
             typed none; if the user typed the extension of another type,
             that type counts).  ``("", -1)`` if the dialog was cancelled.
+        """
+        raise NotImplementedError
+
+    def ask_calibration(self, editor):
+        """Show the calibration dialog for *editor* (a
+        :class:`gui_calibration.CalibrationEditor`) and wait until it is
+        closed.  True if it was accepted.
+
+        The dialog has two Matplotlib canvases and hands them to the editor
+        by ``editor.attach(frame_view, bar_view, fields)``: two objects that
+        serve as the views of the two image panels (``make_image_canvas``,
+        ``set_cursor``, ``shift_pressed``, ``alt_pressed``,
+        ``interface_font``), and one with
+        ``set_text(name, text)`` for the text boxes named in
+        :data:`gui_calibration.FIELDS` and for ``"metadata"``, a read-only
+        box below them (after a separator line); ``set_sources(entries,
+        index)`` for a drop-down list of pixel sizes (its texts, and the one
+        to show as chosen, -1 for none); ``set_info(items)`` for a few lines
+        about the crop and the pixel size (``(title, text)`` pairs, one per
+        line, the title in bold), and ``set_message(text)`` for a
+        line of feedback.
+
+        Text boxes take numbers only, with a decimal point; what the user
+        types is passed on by ``editor.field_edited(name, text)``, an entry
+        chosen from the list by ``editor.source_chosen(index)``.  Buttons:
+        ``LABELS["auto"]`` (``editor.auto()``), ``LABELS["ok"]`` (the only
+        default button; accepted only if ``editor.check()`` returns
+        ``None``, else that text is shown) and ``LABELS["cancel"]`` (Esc).  The two canvases must not take the keyboard
+        focus (it stays in the text box it is in, and OK the default); Esc
+        first ends a gesture in them (``editor.cancel_gesture()``).
+        Labels: ``LABELS["bar_px"]``, ``LABELS["bar_nm"]``,
+        ``LABELS["pixel_size"]``, ``LABELS["metadata"]`` and, for the list,
+        ``LABELS["use_source"]``.
         """
         raise NotImplementedError
 

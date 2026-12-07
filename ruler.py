@@ -127,11 +127,19 @@ class RulerInteraction(object):
     ----------
     shape : (int, int)
         ``(height, width)`` of the displayed image.
+    axis_aligned : bool
+        Keep the line horizontal or vertical always, as if Shift were held.
+    step : float or None
+        Put the ends on multiples of this many pixels (0.5: on pixel edges
+        and centers), and move a whole line by such steps.  ``None``: free.
 
     Attributes
     ----------
     line : Ruler or None
         The committed line.
+    limits : (float, float, float, float)
+        ``(x0, y0, x1, y1)``: what a gesture keeps the line inside; the whole
+        image unless changed (:meth:`set_limits`).
     preview : Ruler or None
         The line being dragged, or ``None`` when no gesture is active or the
         pointer has not moved yet.
@@ -140,8 +148,11 @@ class RulerInteraction(object):
         during a gesture.
     """
 
-    def __init__(self, shape):
+    def __init__(self, shape, axis_aligned=False, step=None):
         self.shape = (int(shape[0]), int(shape[1]))
+        self.axis_aligned = bool(axis_aligned)
+        self.step = float(step) if step else None
+        self.limits = (0.0, 0.0, float(self.shape[1]), float(self.shape[0]))
         self.line = None
         self.preview = None
         self.mode = None
@@ -166,6 +177,13 @@ class RulerInteraction(object):
     def part_at(self, x, y, tolerance):
         """Part of the committed line near a point (see :func:`hit_test`)."""
         return hit_test(self.line, x, y, tolerance)
+
+    def set_limits(self, limits=None):
+        """Keep the gestures inside ``(x0, y0, x1, y1)`` from now on, or
+        inside the whole image (``None``)."""
+        if limits is None:
+            limits = (0.0, 0.0, self.shape[1], self.shape[0])
+        self.limits = tuple(float(value) for value in limits)
 
     # -- programmatic changes ---------------------------------------------
     def remove(self):
@@ -200,7 +218,7 @@ class RulerInteraction(object):
             self._offset = (grabbed[0] - x, grabbed[1] - y)
         elif new:
             self.mode = "create"
-            self._fixed = self._clamp(x, y)
+            self._fixed = self._snap(*self._clamp(x, y))
             self._offset = (0.0, 0.0)
         else:
             return None
@@ -217,17 +235,17 @@ class RulerInteraction(object):
                 return self.current             # still a click, not yet a drag
             self._moved = True
         if self.mode == "translate":
-            self.preview = self._shifted(x - self._pressed[0], y - self._pressed[1])
+            self.preview = self._shifted(*self._snap(x - self._pressed[0], y - self._pressed[1]))
             return self.preview
         fx, fy = self._fixed
         x, y = x + self._offset[0], y + self._offset[1]
-        if shift:
+        if shift or self.axis_aligned:
             # Horizontal or vertical, whichever is closer to the pointer.
             if abs(x - fx) >= abs(y - fy):
                 y = fy
             else:
                 x = fx
-        x, y = self._clamp(x, y)
+        x, y = self._snap(*self._clamp(x, y))
         # The line keeps its direction: its start stays its start.
         self.preview = Ruler(x, y, fx, fy) if self._moving_start else Ruler(fx, fy, x, y)
         return self.preview
@@ -261,9 +279,17 @@ class RulerInteraction(object):
         line = self.line
         low_x, high_x = sorted((line.x0, line.x1))
         low_y, high_y = sorted((line.y0, line.y1))
-        dx = min(max(dx, -low_x), self.shape[1] - high_x)
-        dy = min(max(dy, -low_y), self.shape[0] - high_y)
+        x0, y0, x1, y1 = self.limits
+        dx = min(max(dx, x0 - low_x), x1 - high_x)
+        dy = min(max(dy, y0 - low_y), y1 - high_y)
         return Ruler(line.x0 + dx, line.y0 + dy, line.x1 + dx, line.y1 + dy)
 
     def _clamp(self, x, y):
-        return (min(max(x, 0.0), float(self.shape[1])), min(max(y, 0.0), float(self.shape[0])))
+        x0, y0, x1, y1 = self.limits
+        return (min(max(x, x0), x1), min(max(y, y0), y1))
+
+    def _snap(self, x, y):
+        """A point (or a displacement) put on the grid of :attr:`step`."""
+        if self.step is None:
+            return x, y
+        return (self.step * round(x / self.step), self.step * round(y / self.step))

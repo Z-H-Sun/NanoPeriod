@@ -62,7 +62,7 @@ from scipy import ndimage
 import glyphs
 from geometry import Rect
 
-__all__ = ["ScaleBar", "ink_mask", "find_bar_candidates", "find_scalebar"]
+__all__ = ["ScaleBar", "ink_mask", "find_bar_candidates", "find_scalebar", "find_scalebar_in"]
 
 _EIGHT_CONNECTED = np.ones((3, 3), dtype=bool)
 
@@ -75,6 +75,11 @@ MAX_BAR_FRACTION = 0.9
 MAX_CAP_FRACTION = 0.15
 #: Number of bar candidates whose label is examined.
 MAX_CANDIDATES = 6
+#: Looking for a label among words (see _label_clusters): a gap wider than
+#: this fraction of the line's height separates two words, and runs of up to
+#: MAX_WORDS words are tried.
+WORD_GAP = 0.3
+MAX_WORDS = 4
 
 
 class ScaleBar(object):
@@ -98,6 +103,9 @@ class ScaleBar(object):
         What the label says, if it could be read.
     label_rect : Rect or None
         Where the label was found.
+    ends : ((float, float), (float, float))
+        The two ends of the measured length in frame coordinates, whichever
+        way the panel was turned: the left (or upper) end first.
     quarter_turns : int
         How the panel was turned to find the bar, in quarter turns
         counter-clockwise (``np.rot90``): 0 or 2 for a bar along the panel
@@ -107,7 +115,8 @@ class ScaleBar(object):
         turning the panel again.
     """
 
-    def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None, quarter_turns=0):
+    def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None, quarter_turns=0,
+                 ends=None):
         self.x0 = float(x0)
         self.x1 = float(x1)
         self.y = float(y)
@@ -116,6 +125,9 @@ class ScaleBar(object):
         self.label = label
         self.label_rect = label_rect
         self.quarter_turns = int(quarter_turns)
+        if ends is None:
+            ends = ((self.x0, self.y), (self.x1, self.y))
+        self.ends = tuple(sorted((float(x), float(y)) for x, y in ends))
 
     @property
     def length_px(self):
@@ -306,7 +318,7 @@ def find_bar_candidates(ink, codes, rgb=None, tolerance=0, background=None):
 # ---------------------------------------------------------------------------
 # Label
 # ---------------------------------------------------------------------------
-def _label_clusters(text, zone, anchor):
+def _label_clusters(text, zone, anchor, words=False):
     """Pick possible labels out of a search zone.
 
     The text line nearest to the bar is split into *clusters*: groups of
@@ -323,6 +335,12 @@ def _label_clusters(text, zone, anchor):
     anchor : (x0, x1, placement)
         Horizontal extent of the bar, and where the zone lies relative to the
         bar: ``"above"``, ``"below"`` or ``"beside"``.
+    words : bool
+        Also offer, after the clusters, runs of whole words out of each
+        cluster above or below the bar, those over the bar first: a label
+        written into a longer line of text ("WD = 4.2 mm" over a bar gives
+        "4.2 mm").  (Words are separated by gaps wider than
+        :data:`WORD_GAP` of the line's height.)
 
     Returns
     -------
@@ -370,6 +388,27 @@ def _label_clusters(text, zone, anchor):
                                    abs(0.5 * (c[0] + c[1]) - centre)))
     else:
         ranked = sorted(clusters, key=lambda c: min(abs(c[0] - hi), abs(c[1] - lo)))[:1]
+
+    if words and placement in ("above", "below"):
+        runs = []
+        for left, right in ranked:
+            # The words of the cluster, and the runs of them over the bar.
+            parts = [[int(s), int(e)] for s, e in spans if s >= left and e <= right]
+            pieces = [parts[0]]
+            for start, stop in parts[1:]:
+                if start - pieces[-1][1] <= WORD_GAP * line_height:
+                    pieces[-1][1] = stop
+                else:
+                    pieces.append([start, stop])
+            for i in range(len(pieces)):
+                for j in range(i, min(len(pieces), i + MAX_WORDS)):
+                    run = [pieces[i][0], pieces[j][1]]
+                    if run != [left, right] and run[0] < hi and run[1] > lo:
+                        runs.append((run, j - i))
+        # Most overlap with the bar first, then fewer words, then centred.
+        runs.sort(key=lambda r: (-(min(r[0][1], hi) - max(r[0][0], lo)), r[1],
+                                 abs(0.5 * (r[0][0] + r[0][1]) - centre)))
+        ranked = list(ranked) + [run for run, _ in runs]
 
     found = []
     for left, right in ranked:
@@ -456,8 +495,64 @@ def find_scalebar(image, layout, classifier=None):
         one with a doubtful label, else the most bar-like shape without a
         label.  ``None`` if no panel contains anything bar-shaped.
     """
+    return _best_bar(image, layout.panels, classifier)
+
+
+class _Area(object):
+    """A part of the frame to be searched as if it were a panel."""
+
+    def __init__(self, rect, background, tolerance=0):
+        self.rect, self.background, self.tolerance = rect, int(background), int(tolerance)
+
+
+def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None):
+    """Locate and read a scale bar inside the rectangle *rect* of the frame
+    (a region the user selected).
+
+    The bar must lie inside *rect*; its label is looked for as in a panel
+    (the text nearest to the bar, above, below or beside it), inside *area*
+    (by default *rect* itself): e.g. the whole annotation panel, so that a
+    region around the bar alone is enough.  *area* is searched like a panel
+    whose background is its most frequent colour.  As the user pointed at
+    the bar, its label may also be a part of a longer line of text (see
+    *words* in :func:`_label_clusters`).
+
+    Parameters
+    ----------
+    image : sem_image.SEMImage
+    rect : Rect
+    tolerance : int
+        Noise of the background in 8-bit levels (see ``databar.DataBar``).
+    area : Rect, optional
+        Where the label may be; it should contain *rect*.
+
+    Returns
+    -------
+    ScaleBar or None
+        As :func:`find_scalebar`.
+    """
+    height, width = image.shape[:2]
+
+    def inside(r):
+        return Rect(max(0, r.x0), max(0, r.y0), min(width, r.x1), min(height, r.y1))
+
+    rect = inside(rect)
+    if rect.width < 2 or rect.height < 2:
+        return None
+    area = inside(area) if area is not None else rect
+    if area.width < 2 or area.height < 2:
+        area = rect
+    values, counts = np.unique(image.codes[area.slices], return_counts=True)
+    return _best_bar(image, [_Area(area, values[np.argmax(counts)], tolerance)], classifier,
+                     within=rect, words=True)
+
+
+def _best_bar(image, panels, classifier, within=None, words=False):
+    """The best bar of all *panels* (see :func:`find_scalebar`), of those
+    inside the frame rectangle *within* if given (*words*: see
+    :func:`_label_clusters`)."""
     best, best_rank = None, -1
-    for panel in layout.panels:
+    for panel in panels:
         # A wide panel is read as it is, else upside down; a tall one turned
         # by a quarter either way.  (The image may have been turned by a
         # multiple of 90 degrees; the bar's length does not change.)  The
@@ -465,7 +560,7 @@ def find_scalebar(image, layout, classifier=None):
         # along a wide one.
         turns = (0, 2, 1, 3) if panel.rect.width >= panel.rect.height else (1, 3, 0, 2)
         for quarter_turns in turns:
-            bar, rank = _read_panel(image, panel, quarter_turns, classifier)
+            bar, rank = _read_panel(image, panel, quarter_turns, classifier, within, words)
             if rank > best_rank:
                 best, best_rank = bar, rank
             if best_rank == 2:
@@ -473,10 +568,11 @@ def find_scalebar(image, layout, classifier=None):
     return best
 
 
-def _read_panel(image, panel, quarter_turns, classifier):
+def _read_panel(image, panel, quarter_turns, classifier, within=None, words=False):
     """Find and read the scale bar of one panel, turned by *quarter_turns*
     times 90 degrees counter-clockwise (``np.rot90``: the pixels are only
-    rearranged, nothing is resampled).
+    rearranged, nothing is resampled); only bars inside the frame rectangle
+    *within* if given (their labels may be anywhere in the panel).
 
     Returns
     -------
@@ -497,12 +593,18 @@ def _read_panel(image, panel, quarter_turns, classifier):
     candidates, labels, frames = find_bar_candidates(
         ink, codes, rgb, getattr(panel, "tolerance", 0), background)
     writing = ink & ~np.isin(labels, frames)
+    if within is not None:
+        def fits(candidate):
+            box = to_frame(Rect.from_slices(candidate["box"]))
+            return (box.x0 >= within.x0 and box.y0 >= within.y0 and box.x1 <= within.x1
+                    and box.y1 <= within.y1)
+        candidates = [c for c in candidates if fits(c)]
     best, best_rank = None, -1
     for candidate in candidates[:MAX_CANDIDATES]:
         text = writing & (labels != candidate["label"])
         reading, label_rect = None, None
         for zone, anchor in _search_zones(candidate["box"], ink.shape, candidate["y"]):
-            for mask, rect in _label_clusters(text, zone, anchor):
+            for mask, rect in _label_clusters(text, zone, anchor, words):
                 attempt = _read_label(mask, classifier)
                 if attempt is None:
                     continue
@@ -521,8 +623,11 @@ def _read_panel(image, panel, quarter_turns, classifier):
                              panel.rect.y0 + candidate["y"])
             else:
                 x0, x1, y = candidate["x0"], candidate["x1"], candidate["y"]
+            ends = [_point_back(candidate[key], candidate["y"], quarter_turns, shape)
+                    for key in ("x0", "x1")]
+            ends = [(panel.rect.x0 + px, panel.rect.y0 + py) for px, py in ends]
             best = ScaleBar(x0, x1, y, to_frame(Rect.from_slices(candidate["box"])),
-                            candidate["capped"], reading, label_rect, quarter_turns)
+                            candidate["capped"], reading, label_rect, quarter_turns, ends)
         if best_rank == 2:
             break
     return best, best_rank
@@ -560,6 +665,21 @@ def _read_label(mask, classifier):
                                     > (best.confident, best.similarity)):
             best = reading
     return best
+
+
+def _point_back(x, y, quarter_turns, shape):
+    """Where a point of a panel turned by ``np.rot90(panel, quarter_turns)``
+    lies in the panel as stored (continuous coordinates; see
+    :func:`_turned_back`)."""
+    height, width = shape
+    quarter_turns %= 4
+    if quarter_turns == 1:
+        return width - y, x
+    if quarter_turns == 2:
+        return width - x, height - y
+    if quarter_turns == 3:
+        return y, height - x
+    return x, y
 
 
 def _turned_back(rect, quarter_turns, shape):

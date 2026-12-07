@@ -22,7 +22,7 @@ import scalebar
 import units
 
 __all__ = ["SOURCE_USER", "SOURCE_METADATA", "SOURCE_SCALEBAR", "SOURCE_NONE",
-           "Calibration", "calibrate"]
+           "Calibration", "calibrate", "from_dialog"]
 
 SOURCE_USER = "user"
 SOURCE_METADATA = "metadata"
@@ -34,6 +34,10 @@ SOURCE_NONE = "none"
 CHECK = u"Scalebar:"
 WARNING = u"WARNING:"
 NOTE = u"Note:"
+
+#: Relative difference below which a pixel size from the calibration dialog
+#: (seven significant digits) counts as the same as another value.
+DIALOG_PRECISION = 1e-6
 
 
 class Calibration(object):
@@ -189,3 +193,62 @@ def calibrate(image, layout, user_nm_per_pixel=None):
     else:
         detail = u"no metadata and no annotation panel"
     return Calibration(None, SOURCE_NONE, detail, notes, bar)
+
+
+def from_dialog(image, nm_per_pixel, bar, previous=None):
+    """The calibration the user settled on in the calibration dialog.
+
+    Parameters
+    ----------
+    image : sem_image.SEMImage
+    nm_per_pixel : float or None
+        The pixel size in the dialog; ``None``: none (uncalibrated).
+    bar : scalebar.ScaleBar or None
+        The scale bar as marked in the dialog, for the cross-check.
+    previous : Calibration, optional
+        The calibration the dialog started from.  If the pixel size is still
+        its value, its source is kept (a metadata value stays one, at full
+        precision).  Else a value the metadata states (either of its
+        ``options``) counts as from the metadata, one that is the bar's
+        (label over length) as from the scale bar, and any other as the
+        user's.
+
+    Returns
+    -------
+    Calibration
+    """
+    if nm_per_pixel is None:
+        return Calibration(None, SOURCE_NONE, u"no pixel size entered", [], bar)
+    value = float(nm_per_pixel)
+    if not value > 0 or value == float("inf"):
+        raise ValueError("The pixel size must be a positive, finite number.")
+    found = metadata.pixel_size_from_metadata(image.texts, image.shape)
+
+    def same(other):
+        # (The dialog shows seven significant digits.)
+        return other is not None and abs(other / value - 1.0) <= DIALOG_PRECISION
+
+    stated = [option for option in (found.options if found is not None else [])
+              if same(option.nm_per_pixel)]
+    if previous is not None and previous.is_calibrated and same(previous.nm_per_pixel):
+        value, source, detail = previous.nm_per_pixel, previous.source, previous.detail
+    elif stated:
+        value, source, detail = stated[0].nm_per_pixel, SOURCE_METADATA, stated[0].detail
+    elif bar is not None and bar.label is not None and same(bar.nm_per_pixel):
+        value, source = bar.nm_per_pixel, SOURCE_SCALEBAR
+        detail = u"scalebar, %s" % _bar_text(bar)
+    else:
+        source, detail = SOURCE_USER, u"entered by the user"
+    notes = _metadata_notes(found) if source == SOURCE_METADATA and found is not None else []
+    if source == SOURCE_USER and found is not None and abs(found.nm_per_pixel / value - 1.0) > 0.01:
+        notes.append(_metadata_says(found))
+    if source == SOURCE_SCALEBAR:
+        # The bar is in use: compared with the metadata, if there is any,
+        # as the metadata is compared with the bar when that is in use.
+        note = _compare_with_bar(found.nm_per_pixel, bar, "metadata") if found else None
+    else:
+        what = "metadata" if source == SOURCE_METADATA else "entered pixel size"
+        note = _compare_with_bar(value, bar, what)
+    if note:
+        notes.append(note)
+    return Calibration(value, source, detail, notes, bar)

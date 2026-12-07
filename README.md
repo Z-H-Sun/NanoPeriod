@@ -53,7 +53,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | mouse wheel | zoom in or out by 10 % per notch around the pointer, between the whole micrograph and 8 pixels; the view never leaves the micrograph, and the region is kept as far as it lies in the new view |
 | Esc while dragging | cancel |
 | **Full viewport**, or a middle click on the image | select everything that is displayed again |
-| **Calibrate...** | reserved for the calibration dialog (disabled for now) |
+| **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only) |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
 | **Analyze** (Ctrl+Enter) | analyze the region; the result window opens |
@@ -85,6 +85,39 @@ changes the region.
 The region always stays inside the image: resizing stops at the border, and a
 region that is turned shrinks just enough to fit. A rotated region is
 resampled into an upright image before the Fourier transform.
+
+### Calibration dialog
+
+**Calibrate...** shows the whole image on the left and the scale bar region,
+enlarged, on the right, with three boxes: the length of the scale bar in
+pixels, what its label says in nm, and the pixel size that follows in nm/px.
+It begins with what was detected (or what was set last). Without a panel
+there is no region at first, and nothing is cut off.
+
+| Where | Action | Effect |
+|---|---|---|
+| left, in the margin around the image | click or drag | put the **border line** between micrograph and panel there: a horizontal line from the left and right margins, a vertical one from the top and bottom margins. Two small triangles in the margin show where it is; a red mark along the margin shows the side that is cut off. A line moved into the scale bar region cuts the region down, to nothing if it goes past it (the enlarged view then asks for a new region). |
+| left, on the image | drag, and drag the handles or the outline | the **scale bar region**, as in the main window, but upright only and without Shift for a square; it stays on the side of the border line where it was begun. That side is the panel; the other side is the micrograph. |
+| right | drag with either button | **mark the scale bar** with a line, always horizontal or vertical, its ends on half pixels; its length goes into the first box. Its ends and the line itself can be dragged, a double click removes it. |
+| either picture | mouse wheel; double click | zoom in or out around the pointer; a double click on the region's outline shows the region alone (left), elsewhere everything again. The region and the lines are constrained by what is in view: zooming in cuts them to it, and what is drawn, moved or resized while zoomed stays inside it. |
+| the boxes | type | numbers only, with a decimal point. A new length (pixels or nm) recomputes the pixel size of the bar; a pixel size typed directly empties the nm box, which no longer fits it. |
+| **Use pixel size from** | choose | which pixel size OK uses: the metadata's at full precision (Zeiss: the tag preamble), as printed in it ("Image Pixel Size"), or the pixel size box (the scale bar's, or "Entered" for a typed value); each with its difference from the preferred one, the first in the list. Only what the image offers is listed; with nothing listed the image stays uncalibrated. The list starts at the source in use. Typing a pixel size chooses it; marking the bar only updates its entry, for comparing before choosing it. |
+| **Auto** | | show both pictures whole again, put the border line where it was detected and look for the scale bar inside the region; its label may be anywhere on the side that is cut off, also a part of a longer line of text ("4.2 mm" in "WD = 4.2 mm"), and the region becomes the box around the bar and its label. What Auto found, or not, shows in place of the tip under the enlarged region until the mouse moves over it again (also turned or mirrored, see [How it works](#how-it-works)) |
+| **OK** (Enter), **Cancel** (Esc) | | use the crop and the pixel size, or leave everything as it was |
+
+Below the boxes, **Metadata** shows the pixel size the file states (read-only),
+and below the list the dialog says what the crop and the pixel size will be,
+with the notes on them (the scale bar compared with the pixel size, and what
+the metadata has to say).
+
+A pixel size that is still the detected one, or one the metadata states,
+keeps that source; one that is the marked bar's counts as from the scale bar;
+any other as the user's. A new crop shows the whole new micrograph, selected.
+
+What OK left is remembered: when a later image has no panel that can be
+found, or no pixel size, the dialog opens by itself as the image is loaded,
+beginning with the remembered border line or the remembered scale bar and
+pixel size for what is missing. Cancel keeps what was detected.
 
 The result window shows the 2-D power spectrum (left) and its azimuthal
 average over the spatial frequency `k = 1/d` (right). The choices made in its
@@ -209,6 +242,7 @@ All modules live in the repository root.
 | `gui_base.py` | the contract between program logic and a GUI toolkit |
 | `gui_controller.py` | what the program does (toolkit-neutral) |
 | `gui_image_panel.py` | image display and region editing (pure Matplotlib) |
+| `gui_calibration.py` | the calibration dialog: border line, scale bar region and bar line, and what the three boxes and the buttons do (pure Matplotlib) |
 | `gui_result_panel.py` | result figure: hiding and showing what the fit drew, the color range under the wheel (pure Matplotlib) |
 | `gui_qt.py` | the Qt backend |
 | `gui_qt_compat.py` | differences between Qt bindings |

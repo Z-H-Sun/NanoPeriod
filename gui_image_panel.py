@@ -99,16 +99,16 @@ import matplotlib
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Polygon
+from matplotlib.patches import Polygon, Rectangle
 from matplotlib.transforms import Bbox
 
 import gui_base
 import plotting
 import ruler
 from compat import pixel_ratio
-from roi import CORNERS, EDGE, SIDES, RoiInteraction, resize_direction
+from roi import CORNERS, EDGE, SIDES, RoiInteraction, RotatedRect, resize_direction
 
-__all__ = ["ImagePanel"]
+__all__ = ["ImagePanel", "clip_line"]
 
 #: Pick radius around the handles, the outline and the line, in screen pixels.
 HANDLE_PIXELS = 9
@@ -152,11 +152,41 @@ LARGE_PIXELS = 1000000
 PREVIEW_PIXELS = 500000
 #: ... until the size has not changed for this many milliseconds.
 SETTLE_MS = 250
+#: Sizes in pixels are truncated to whole ones (see ImagePanel._whole_pixels),
+#: but a size short of a whole pixel by less than this is rounding error of
+#: the conversion to inches and back (1020 coming back as 1019.9999).
+PIXEL_SLACK = 1e-3
+#: Zooming the view of the panel itself (:meth:`ImagePanel.zoom_view`, used
+#: by the calibration dialog; the main window's zoom is the program's): the
+#: factor per wheel notch, and the smallest view in pixels.
+VIEW_ZOOM_FACTOR = 1.1
+MIN_VIEW_PIXELS = 8
 #: The handle that tells the direction: middle of the region's top side,
 #: start of the line.
 MARK_COLOR = "#ffffff"
 
 EMPTY_HINT = u"Open a micrograph to begin"
+
+
+def clip_line(line, rect):
+    """The part of a :class:`ruler.Ruler` inside ``(x0, y0, x1, y1)``, with
+    its direction, or ``None`` if nothing of it is inside."""
+    x0, y0, x1, y1 = rect
+    low, high = 0.0, 1.0
+    dx, dy = line.x1 - line.x0, line.y1 - line.y0
+    for start, step, lower, upper in ((line.x0, dx, x0, x1), (line.y0, dy, y0, y1)):
+        if step == 0:
+            if not lower <= start <= upper:
+                return None
+            continue
+        a, b = (lower - start) / step, (upper - start) / step
+        low, high = max(low, min(a, b)), min(high, max(a, b))
+    if high - low <= 1e-9:
+        return None
+    if low == 0.0 and high == 1.0:
+        return line
+    return ruler.Ruler(line.x0 + low * dx, line.y0 + low * dy, line.x0 + high * dx,
+                       line.y0 + high * dy)
 
 
 class ImagePanel(object):
@@ -193,6 +223,23 @@ class ImagePanel(object):
         turned by whole notches (positive: away from the user) with the
         pointer at the image point ``(x, y)``.
 
+    The following options adapt the panel to other uses than the main
+    window's (the calibration dialog, :mod:`gui_calibration`):
+
+    regions, lines : bool
+        Whether a region and a line can be drawn at all.  (Without regions
+        the region is neither shown nor hit; without lines the line.)
+    line_buttons : tuple of int
+        The buttons that draw a new line (default: the right one; Alt + left
+        always does as well).
+    margin : float
+        Room left around the image, in logical pixels.
+    interpolation : str, optional
+        Matplotlib's interpolation for the image (default: Matplotlib's).
+    roi_options, ruler_options : dict, optional
+        Passed on to :class:`roi.RoiInteraction` and
+        :class:`ruler.RulerInteraction`.
+
     The mouse wheel
     ---------------
     One notch of a classic wheel arrives as one step.  Touch pads and
@@ -214,8 +261,16 @@ class ImagePanel(object):
     """
 
     def __init__(self, view, on_roi_changed=None, on_line_changed=None,
-                 on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None):
+                 on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None,
+                 regions=True, lines=True, line_buttons=(3,), margin=0.0, interpolation=None,
+                 roi_options=None, ruler_options=None):
         self.view = view
+        self.regions, self.lines = bool(regions), bool(lines)
+        self.line_buttons = tuple(line_buttons)
+        self.margin = float(margin)
+        self._interpolation_option = interpolation
+        self._roi_options = dict(roi_options or {})
+        self._ruler_options = dict(ruler_options or {})
         self.on_roi_changed = on_roi_changed
         self.on_line_changed = on_line_changed
         self.on_context_changed = on_context_changed
@@ -244,6 +299,9 @@ class ImagePanel(object):
         self._data = None                   # its grey levels ...
         self._interpolation = None          # ... and how Matplotlib smooths them
         self._preview = None                # thinned-out copy shown while resizing
+        #: The part of the image in view, ``(x0, y0, x1, y1)``, or ``None``
+        #: for all of it (see :meth:`set_view`).
+        self.view_rect = None
         self._previewing = False
         # Matplotlib's own timer works with every toolkit.
         self._settle_timer = self.canvas.new_timer(interval=SETTLE_MS)
@@ -289,11 +347,13 @@ class ImagePanel(object):
         limits : (float, float)
             Grey levels shown as black and as white.
         """
-        height, width = gray.shape
+        height, width = gray.shape[:2]
         self.ax.clear()
         self.ax.set_axis_off()
         self._image = self.ax.imshow(gray, cmap="gray", vmin=limits[0], vmax=limits[1],
                                      extent=(0, width, height, 0), zorder=0)
+        if self._interpolation_option is not None:
+            self._image.set_interpolation(self._interpolation_option)
         self._interpolation = self._image.get_interpolation()
         self._shape, self._data, self._previewing = (height, width), gray, False
         self._settle_timer.stop()
@@ -307,6 +367,7 @@ class ImagePanel(object):
         # The axes fill the canvas; the limits are fitted to its shape so
         # that the scale is the same in x and y (see _fit_view).
         self.ax.set_aspect("auto")
+        self.view_rect = None
         self._whole_pixels()
         self._fit_view()
 
@@ -336,8 +397,8 @@ class ImagePanel(object):
         self._overlay = [self._roi_border, self._roi_outline, self._roi_handles,
                          self._roi_mark, self._line_border, self._line_outline,
                          self._line_handles, self._line_mark]
-        self.interaction = RoiInteraction(gray.shape)
-        self.ruler = ruler.RulerInteraction(gray.shape)
+        self.interaction = RoiInteraction(gray.shape[:2], **self._roi_options)
+        self.ruler = ruler.RulerInteraction(gray.shape[:2], **self._ruler_options)
         self._gesture = self._button = None
         self._hot_roi = self._hot_line = False
         self._context = None
@@ -422,24 +483,150 @@ class ImagePanel(object):
         self._hot_roi = self._hot_line = False
         self._shape = self._data = self._interpolation = self._preview = None
         self._previewing = False
+        self.view_rect = None
         self._context = None
         self._show_hint(text)
         self.canvas.draw()
 
     def _fit_view(self):
         """Set the view limits so that the image is as large as possible:
-        centred, equal scale in x and y, touching the canvas on two opposite
-        sides (on all four if the shapes agree)."""
+        centred, (nearly) equal scale in x and y, touching the canvas on two
+        opposite sides (on all four if the shapes agree; within the margin,
+        if there is one).
+
+        The image covers a whole number of screen pixels each way and starts
+        on a pixel boundary, so that none of its edges falls between screen
+        pixels (where Matplotlib would blend its first or last row with the
+        surround, and a frame on that edge would miss it).  For that, x and
+        y may differ in scale by less than a screen pixel over the image."""
+        if self._shape is None:
+            return
+        x0, y0, x1, y1 = self.visible_rect()
+        width, height = x1 - x0, y1 - y0
+        box = self.figure.bbox
+        # (Whole pixels, see _whole_pixels.)
+        canvas_width = int(box.width + PIXEL_SLACK)
+        canvas_height = int(box.height + PIXEL_SLACK)
+        if canvas_width <= 0 or canvas_height <= 0:
+            return
+        room = 2.0 * self.margin * self._device_ratio()
+        if canvas_width <= room or canvas_height <= room:
+            return
+        # Image pixels per screen pixel, and the image's size on the screen
+        # in whole pixels (never more than there is room for).
+        scale = max(width / (canvas_width - room), height / (canvas_height - room))
+        across = max(1, min(int(round(width / scale)), int(canvas_width - room)))
+        down = max(1, min(int(round(height / scale)), int(canvas_height - room)))
+        # (A hair less than whole pixels: Matplotlib paints a size rounded
+        # up, and 902.0000000001 would come out as 903.)
+        scale_x, scale_y = width / (across - 1e-6), height / (down - 1e-6)
+        left = (canvas_width - across) // 2               # screen pixels before the image
+        below = (canvas_height - down) // 2               # ... and under it (y up)
+        self.ax.set_xlim(x0 - left * scale_x, x0 + (box.width - left) * scale_x)
+        self.ax.set_ylim(y1 + below * scale_y, y1 - (box.height - below) * scale_y)
+
+    # ------------------------------------------------------------------
+    # A view of a part of the image
+    # ------------------------------------------------------------------
+    def visible_rect(self, step=None):
+        """``(x0, y0, x1, y1)`` of what is in view: :attr:`view_rect`, or the
+        whole image; with *step*, rounded to the nearest multiples of it
+        (1: whole pixels).  (Nearest, not inwards: what lies on an edge of
+        the view must not be pulled in by a pixel at every zoom.)"""
+        if self.view_rect is not None:
+            x0, y0, x1, y1 = self.view_rect
+        else:
+            height, width = self._shape
+            x0, y0, x1, y1 = 0.0, 0.0, float(width), float(height)
+        if step:
+            x0, y0, x1, y1 = (step * math.floor(value / step + 0.5)
+                              for value in (x0, y0, x1, y1))
+        return x0, y0, x1, y1
+
+    def set_view(self, rect):
+        """Show only the part ``(x0, y0, x1, y1)`` of the image (``None``: all
+        of it), as large as the canvas allows; nothing of the image is shown
+        around it.  The region and the line are kept inside it from now on
+        (:meth:`_view_changed`)."""
         if self._shape is None:
             return
         height, width = self._shape
-        box = self.figure.bbox
-        if box.width <= 0 or box.height <= 0:
+        if rect is not None:
+            x0, y0, x1, y1 = (float(value) for value in rect)
+            rect = (max(0.0, x0), max(0.0, y0), min(float(width), x1), min(float(height), y1))
+            if all(abs(a - b) < 1e-6 for a, b in zip(rect, (0.0, 0.0, width, height))):
+                rect = None
+        self.view_rect = rect
+        x0, y0, x1, y1 = self.visible_rect()
+        self._image.set_clip_path(Rectangle((x0, y0), x1 - x0, y1 - y0,
+                                            transform=self.ax.transData))
+        self.interaction.set_limits(self.view_rect)
+        self.ruler.set_limits(self.view_rect)
+        self._fit_view()
+        self._view_changed()
+        self._background = None
+        self._overlay_box = None
+        self.canvas.draw_idle()
+
+    def zoom_view(self, notches, x, y):
+        """Zoom the view by whole wheel *notches* (positive: in) around the
+        image point ``(x, y)``, which keeps its place on the canvas: by
+        :data:`VIEW_ZOOM_FACTOR` per notch, between the whole image and
+        :data:`MIN_VIEW_PIXELS` in the shorter direction.  The view keeps
+        its proportions as long as it fits into the image."""
+        if self._shape is None:
             return
-        scale = max(width / box.width, height / box.height)     # image pixels per screen pixel
-        half_x, half_y = 0.5 * scale * box.width, 0.5 * scale * box.height
-        self.ax.set_xlim(0.5 * width - half_x, 0.5 * width + half_x)
-        self.ax.set_ylim(0.5 * height + half_y, 0.5 * height - half_y)
+        height, width = self._shape
+        x0, y0, x1, y1 = self.visible_rect()
+        factor = VIEW_ZOOM_FACTOR ** notches
+        shorter = min(x1 - x0, y1 - y0)
+        factor = min(factor, shorter / float(MIN_VIEW_PIXELS))
+        if factor <= 0:
+            return
+        new_width = min(float(width), (x1 - x0) / factor)
+        new_height = min(float(height), (y1 - y0) / factor)
+        x, y = min(max(x, x0), x1), min(max(y, y0), y1)
+        left = x - (x - x0) / (x1 - x0) * new_width
+        top = y - (y - y0) / (y1 - y0) * new_height
+        left = min(max(left, 0.0), width - new_width)
+        top = min(max(top, 0.0), height - new_height)
+        self.set_view((left, top, left + new_width, top + new_height))
+
+    def _view_changed(self):
+        """Called when the view has changed (see :meth:`set_view`): the
+        region and the line are constrained by it.  The region is cut to the
+        part in view (on whole pixels), the line likewise along its direction
+        (on its grid); one entirely out of view is replaced by the whole
+        view (the region) or removed (the line).  Subclasses may refine this."""
+        if self.regions and self._region_shown():
+            rect = self.interaction.roi
+            if rect.quarter_turns is not None:  # (only upright regions are cut)
+                x0, y0, x1, y1 = self.visible_rect(step=1.0)
+                bx0, by0, bx1, by1 = rect.bounds()
+                cut = (max(bx0, x0), max(by0, y0), min(bx1, x1), min(by1, y1))
+                if cut != (bx0, by0, bx1, by1):
+                    if cut[2] - cut[0] < 1 or cut[3] - cut[1] < 1:
+                        cut = (x0, y0, x1, y1)
+                    self.interaction.set_roi(RotatedRect.from_bounds(*cut))
+                    self._notify_roi(final=True)
+        line = self.ruler.line if self.lines else None
+        if line is not None:
+            clipped = clip_line(line, self.visible_rect(step=self.ruler.step))
+            if clipped != line:
+                self.ruler.cancel()
+                self.ruler.line = clipped
+                self._notify_line(final=True)
+
+    def gesture_limits(self, bounds=None):
+        """What a gesture is kept inside, ``(x0, y0, x1, y1)``: the part in
+        view, widened to *bounds* (those of the region or line being moved or
+        resized) should they reach out of it (they do not after zooming, see
+        :meth:`_view_changed`, but may in a subclass that keeps them)."""
+        x0, y0, x1, y1 = self.visible_rect()
+        if bounds is not None:
+            bx0, by0, bx1, by1 = bounds
+            x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
+        return x0, y0, x1, y1
 
     def _whole_pixels(self):
         """Make the picture as large as the canvas widget.
@@ -449,10 +636,18 @@ class ImagePanel(object):
         Matplotlib cuts down to 1019 when it allocates the picture.  The last
         column or row of the widget would then show nothing, and a frame
         drawn there would be missing.  Add the lost fraction back.
+
+        At a scaling such as 125 % the widget's size in screen pixels need
+        not be whole (633.75, say).  Matplotlib's Qt canvas shows only as many
+        whole pixels of the picture as fit in it (633), from its first pixel,
+        so the picture is made that large, truncated (the image is fitted to
+        what is shown, and a frame on its last column is seen); a column or
+        row the widget may have beyond it shows the canvas's background (see
+        ``gui_qt._image_canvas``).
         """
         box, dpi = self.figure.bbox, self.figure.dpi
-        width, height = round(box.width), round(box.height)
-        if int(box.width) != width or int(box.height) != height:
+        width, height = int(box.width + PIXEL_SLACK), int(box.height + PIXEL_SLACK)
+        if abs(box.width - width) > 1e-6 or abs(box.height - height) > 1e-6:
             self.figure.set_size_inches((width + 1e-7) / dpi, (height + 1e-7) / dpi,
                                         forward=False)
 
@@ -483,30 +678,7 @@ class ImagePanel(object):
     def _place_overlay(self):
         """Put the outline artists where the region and the line are, in the
         style that fits their state."""
-        # The width of the quiet line in points (Matplotlib's unit for line
-        # widths): figure.dpi already includes the screen's scaling, so
-        # 72 / dpi points are one screen pixel.
-        unit = self._line_unit() * 72.0 / self.figure.dpi
-
-        def style(border, outline, handles, mark, hot):
-            mark.set_visible(hot)
-            if hot:
-                border.set_linewidth(HOT_BORDER_WIDTH * unit)
-                outline.set_linewidth(HOT_WIDTH * unit)
-                outline.set_linestyle("solid")
-            else:
-                # One unit wide, alternately black and white: black dashes
-                # drawn over a white line.  (Dash lengths are in units of the
-                # line width, i.e. in logical pixels here.)
-                border.set_linewidth(unit)
-                outline.set_linewidth(unit)
-                # The frame starts half a unit inside the region's border;
-                # half a unit of offset puts the ends of the dashes back on
-                # that border's grid.
-                outline.set_linestyle((0.5, (QUIET_DASH, QUIET_DASH)))
-            handles.set_visible(hot)
-            return (HOT_BORDER, HOT_COLOR) if hot else (QUIET_BORDER, QUIET_COLOR)
-
+        style = self._style_outline
         border, color = style(self._roi_border, self._roi_outline, self._roi_handles,
                               self._roi_mark, self._hot_roi)
         self._roi_border.set_edgecolor(border)
@@ -520,6 +692,14 @@ class ImagePanel(object):
         points = np.vstack([corners, middles])
         self._roi_handles.set_data(points[:, 0], points[:, 1])
         self._roi_mark.set_data([middles[0, 0]], [middles[0, 1]])
+        # (The frame itself is shown again for a region that has an inside
+        # again; the handles and the mark follow the hot state above.)
+        shown = self._region_shown()
+        for artist in (self._roi_border, self._roi_outline):
+            artist.set_visible(shown)
+        if not shown:
+            for artist in (self._roi_handles, self._roi_mark):
+                artist.set_visible(False)
 
         border, color = style(self._line_border, self._line_outline, self._line_handles,
                               self._line_mark, self._hot_line)
@@ -530,6 +710,34 @@ class ImagePanel(object):
         for artist in (self._line_border, self._line_outline, self._line_handles):
             artist.set_data(xs, ys)
         self._line_mark.set_data(xs[:1], ys[:1])
+
+    def _style_outline(self, border, outline, handles, mark, hot):
+        """Give a pair of outline artists (a border and the line on it) the
+        quiet or the hot style, and show or hide their handles and mark
+        (either may be ``None``).  Returns the colors ``(border, line)``."""
+        # The width of the quiet line in points (Matplotlib's unit for line
+        # widths): figure.dpi already includes the screen's scaling, so
+        # 72 / dpi points are one screen pixel.
+        unit = self._line_unit() * 72.0 / self.figure.dpi
+        if mark is not None:
+            mark.set_visible(hot)
+        if hot:
+            border.set_linewidth(HOT_BORDER_WIDTH * unit)
+            outline.set_linewidth(HOT_WIDTH * unit)
+            outline.set_linestyle("solid")
+        else:
+            # One unit wide, alternately black and white: black dashes
+            # drawn over a white line.  (Dash lengths are in units of the
+            # line width, i.e. in logical pixels here.)
+            border.set_linewidth(unit)
+            outline.set_linewidth(unit)
+            # The frame starts half a unit inside the region's border;
+            # half a unit of offset puts the ends of the dashes back on
+            # that border's grid.
+            outline.set_linestyle((0.5, (QUIET_DASH, QUIET_DASH)))
+        if handles is not None:
+            handles.set_visible(hot)
+        return (HOT_BORDER, HOT_COLOR) if hot else (QUIET_BORDER, QUIET_COLOR)
 
     def _frame(self, rect, hot=False):
         """Where the frame of a region is drawn: its corners (nw, ne, se, sw)
@@ -639,10 +847,13 @@ class ImagePanel(object):
         """The part of the canvas (display pixels) that the region's frame
         and the measuring line cover, with their borders and handles, or
         ``None`` if that cannot be told."""
-        points = [self._roi_border.get_xy()]
+        points = [self._roi_border.get_xy()] if self._region_shown() else []
         line = self._line_border.get_xydata()
         if len(line):
             points.append(line)
+        points.extend(self._extra_outline_points())
+        if not points:
+            return None
         try:
             points = self.ax.transData.transform(np.vstack(points))
         except ValueError:
@@ -726,7 +937,7 @@ class ImagePanel(object):
                 self._set_cursor("resize_" + ("ew", "nwse", "ns", "nesw")[octant])
             elif on_line or action == "translate":
                 self._set_cursor("move")
-            elif action == "create":
+            elif action in ("create", None):
                 self._set_cursor("cross")
             elif action == "rotate":
                 self._set_cursor("rotate")
@@ -762,10 +973,32 @@ class ImagePanel(object):
             The line takes it at an end, and on the line itself unless a
             handle of the region is there too (see the module docstring).
         """
-        part = self.ruler.part_at(x, y, tolerance)
-        action, handle = self.interaction.action_at(x, y, self._shift, tolerance)
+        part = self.ruler.part_at(x, y, tolerance) if self.lines else None
+        if self._region_shown():
+            action, handle = self.interaction.action_at(x, y, self._shift, tolerance)
+        else:                               # nothing to grab: a press draws a new one
+            action, handle = ("create" if self.regions else None), None
         on_handle = handle is not None and handle != EDGE
         return part in ruler.ENDS or (part == "body" and not on_handle), part, action, handle
+
+    def _region_shown(self):
+        """Whether there is a region to draw and to grab: regions are on, and
+        the region has an inside (the calibration dialog has empty ones)."""
+        region = self.interaction.current if self.interaction is not None else None
+        return self.regions and region is not None and min(region.width, region.height) >= 0.5
+
+    def _extra_outline_points(self):
+        """Image points of further outline artists a subclass draws (arrays
+        of shape (n, 2)), so that :meth:`_outline_box` covers them too."""
+        return []
+
+    def _limit_region(self, x, y, action):
+        """Called just before a gesture of the region starts at the image
+        point ``(x, y)`` (*action* as from :meth:`roi.RoiInteraction.action_at`),
+        to set ``interaction.limits``: :meth:`gesture_limits` (the whole
+        image without a view of a part)."""
+        bounds = None if action == "create" else self.interaction.roi.bounds()
+        self.interaction.set_limits(self.gesture_limits(bounds))
 
     def _notify_roi(self, final):
         if self.on_roi_changed is not None:
@@ -821,16 +1054,25 @@ class ImagePanel(object):
         self._update_hover()                # cursor and highlight show what this press starts
         # Alt + left button stands for the right button: a right drag is
         # awkward on many touchpads.
-        line_button = event.button == 3 or (event.button == 1 and self.view.alt_pressed(event))
+        line_button = self.lines and (event.button in self.line_buttons or (
+            event.button == 1 and self.view.alt_pressed(event)))
         if line_button or on_line:
             # Right button: a new line (or the old one, or an end of it).
             # Left button on the line: move it, or the end that is there.
+            line = self.ruler.line
+            moving = line is not None and self.ruler.part_at(x, y, tolerance) is not None
+            self.ruler.set_limits(self.gesture_limits(
+                (min(line.x0, line.x1), min(line.y0, line.y1), max(line.x0, line.x1),
+                 max(line.y0, line.y1)) if moving else None))
             if self.ruler.press(x, y, tolerance, new=line_button) is None:
                 return
             self._gesture = "ruler"
-        else:
+        elif self.regions:
+            self._limit_region(x, y, self.interaction.action_at(x, y, self._shift, tolerance)[0])
             self.interaction.press(x, y, self._shift, tolerance)
             self._gesture = "roi"
+        else:
+            return
         self._button = event.button
         # No highlight while dragging: the bold line would hide the image
         # just where the user is aiming.
@@ -866,6 +1108,24 @@ class ImagePanel(object):
         else:
             self._notify_line(final=True)
 
+    def cancel_gesture(self):
+        """Cancel the gesture in progress (as Esc does), keeping what was
+        there before it.  True if there was one.  (Also for a view whose
+        canvas does not take the keyboard focus, which passes Esc on.)"""
+        if self.interaction is None or self._gesture is None:
+            return False
+        gesture, self._gesture, self._button = self._gesture, None, None
+        self.interaction.cancel()
+        self.ruler.cancel()
+        self._hot_roi = self._hot_line = False
+        self._refresh()
+        self._update_hover()
+        if gesture == "roi":
+            self._notify_roi(final=True)
+        else:
+            self._notify_line(final=True)
+        return True
+
     def _on_key(self, event):
         """Shift changes what a click on a side would do and constrains what
         is being dragged (square region, horizontal or vertical line); Esc
@@ -873,17 +1133,7 @@ class ImagePanel(object):
         if self.interaction is None:
             return
         key = event.key or ""
-        if key == "escape" and self._gesture is not None:
-            gesture, self._gesture, self._button = self._gesture, None, None
-            self.interaction.cancel()
-            self.ruler.cancel()
-            self._hot_roi = self._hot_line = False
-            self._refresh()
-            self._update_hover()
-            if gesture == "roi":
-                self._notify_roi(final=True)
-            else:
-                self._notify_line(final=True)
+        if key == "escape" and self.cancel_gesture():
             return
         if "shift" not in key.split("+"):
             return

@@ -328,13 +328,15 @@ def resize_direction(rect, handle):
 # ---------------------------------------------------------------------------
 # Keeping a rectangle inside the image
 # ---------------------------------------------------------------------------
-def _allowed_fraction(start, end, shape):
+def _allowed_fraction(start, end, shape, limits=None):
     """Largest ``t`` in [0, 1] such that points moving linearly from *start*
-    to *end* (arrays of shape (n, 2)) all stay inside the image."""
+    to *end* (arrays of shape (n, 2)) all stay inside the image, or inside
+    *limits* ``(x0, y0, x1, y1)`` if given."""
+    x0, y0, x1, y1 = limits if limits is not None else (0.0, 0.0, shape[1], shape[0])
     limit = 1.0
-    for axis, upper in ((0, float(shape[1])), (1, float(shape[0]))):
+    for axis, lower, upper in ((0, float(x0), float(x1)), (1, float(y0), float(y1))):
         p0, p1 = start[:, axis], end[:, axis]
-        for bound, outside in ((upper, p1 > upper + _EPS), (0.0, p1 < -_EPS)):
+        for bound, outside in ((upper, p1 > upper + _EPS), (lower, p1 < lower - _EPS)):
             if outside.any():
                 step = (p1 - p0)[outside]
                 room = (bound - p0)[outside]
@@ -368,11 +370,20 @@ class RoiInteraction(object):
     min_size : float
         A gesture that ends with a region smaller than this (in either
         direction) is discarded and the previous region is kept.
+    rotation : bool
+        Whether Shift + drag of a side handle rotates the region (otherwise
+        it resizes, as without Shift).
+    square : bool
+        Whether Shift constrains a new or resized region to a square.
 
     Attributes
     ----------
     roi : RotatedRect
         The committed region.
+    limits : (float, float, float, float)
+        ``(x0, y0, x1, y1)``: what a gesture keeps the region inside.  The
+        whole image unless changed (:meth:`set_limits`); a view may narrow
+        it before a gesture begins.
     preview : RotatedRect or None
         The region being dragged, or ``None`` when no gesture is active.
     mode : str or None
@@ -386,9 +397,12 @@ class RoiInteraction(object):
     the selection.
     """
 
-    def __init__(self, shape, roi=None, min_size=8.0):
+    def __init__(self, shape, roi=None, min_size=8.0, rotation=True, square=True):
         self.shape = (int(shape[0]), int(shape[1]))
         self.min_size = float(min_size)
+        self.rotation = bool(rotation)
+        self.square = bool(square)
+        self.limits = (0.0, 0.0, float(self.shape[1]), float(self.shape[0]))
         self.roi = roi.copy() if roi is not None else RotatedRect.full(self.shape)
         self.preview = None
         self.mode = None
@@ -422,12 +436,23 @@ class RoiInteraction(object):
             handles.  (On a corner Shift does not change the gesture; it
             constrains the resize to a square while it is held.)
         """
+        if min(self.roi.width, self.roi.height) < 0.5:
+            return "create", None               # an empty region has nothing to grab
         handle = hit_test(self.roi, x, y, tolerance)
         if handle is None:
             return "create", None
         if handle == EDGE:
             return "translate", handle
-        return ("rotate" if shift and handle in SIDES else "resize"), handle
+        rotate = shift and self.rotation and handle in SIDES
+        return ("rotate" if rotate else "resize"), handle
+
+    def set_limits(self, limits=None):
+        """Keep the gestures inside ``(x0, y0, x1, y1)`` from now on, or
+        inside the whole image (``None``).  A region that is already there
+        stays as it is."""
+        if limits is None:
+            limits = (0.0, 0.0, self.shape[1], self.shape[0])
+        self.limits = tuple(float(value) for value in limits)
 
     # -- programmatic changes ---------------------------------------------
     def reset(self):
@@ -474,7 +499,7 @@ class RoiInteraction(object):
             self.preview = self._create(x, y, shift)
         elif self.mode == "resize":
             self.preview = self._resize(x + self._anchor[0], y + self._anchor[1],
-                                        square=shift and self._handle in CORNERS)
+                                        square=shift and self.square and self._handle in CORNERS)
         elif self.mode == "rotate":
             self.preview = self._rotate(x, y)
         elif self.mode == "translate":
@@ -508,17 +533,19 @@ class RoiInteraction(object):
 
     # -- the four gestures -------------------------------------------------
     def _clamp(self, x, y):
-        return (min(max(x, 0.0), float(self.shape[1])), min(max(y, 0.0), float(self.shape[0])))
+        x0, y0, x1, y1 = self.limits
+        return (min(max(x, x0), x1), min(max(y, y0), y1))
 
     def _create(self, x, y, shift):
         ax, ay = self._anchor
         x, y = self._clamp(x, y)
         dx, dy = x - ax, y - ay
-        if shift:
+        if shift and self.square:
             # Square: the larger of the two extents, limited by the room that
             # is left between the anchor and the image border.
-            room_x = (self.shape[1] - ax) if dx >= 0 else ax
-            room_y = (self.shape[0] - ay) if dy >= 0 else ay
+            x0, y0, x1, y1 = self.limits
+            room_x = (x1 - ax) if dx >= 0 else ax - x0
+            room_y = (y1 - ay) if dy >= 0 else ay - y0
             side = min(max(abs(dx), abs(dy)), room_x, room_y)
             dx = side if dx >= 0 else -side
             dy = side if dy >= 0 else -side
@@ -549,17 +576,19 @@ class RoiInteraction(object):
             # Grow it out of the fixed corner only as far as the image allows.
             t = _allowed_fraction(build(fixed_a, fixed_b).corners(),
                                   build(fixed_a + extent_a, fixed_b + extent_b).corners(),
-                                  self.shape)
+                                  self.shape, self.limits)
             return build(fixed_a + t * extent_a, fixed_b + t * extent_b)
 
         # Move one coordinate at a time, each as far as the image allows.
         # The corners depend linearly on each coordinate, so the limit is exact.
         a, b = sign_a * half_w, sign_b * half_h
         if sign_a != 0:
-            t = _allowed_fraction(build(a, b).corners(), build(target_a, b).corners(), self.shape)
+            t = _allowed_fraction(build(a, b).corners(), build(target_a, b).corners(), self.shape,
+                                  self.limits)
             a += t * (target_a - a)
         if sign_b != 0:
-            t = _allowed_fraction(build(a, b).corners(), build(a, target_b).corners(), self.shape)
+            t = _allowed_fraction(build(a, b).corners(), build(a, target_b).corners(), self.shape,
+                                  self.limits)
             b += t * (target_b - b)
         return build(a, b)
 
@@ -582,8 +611,9 @@ class RoiInteraction(object):
             # on release cannot change its size.
             dx, dy = float(round(dx)), float(round(dy))
         x0, y0, x1, y1 = start.bounds()
-        dx = min(max(dx, -x0), self.shape[1] - x1)
-        dy = min(max(dy, -y0), self.shape[0] - y1)
+        low_x, low_y, high_x, high_y = self.limits
+        dx = min(max(dx, low_x - x0), high_x - x1)
+        dy = min(max(dy, low_y - y0), high_y - y1)
         return RotatedRect(start.cx + dx, start.cy + dy, start.width, start.height, start.angle)
 
 
