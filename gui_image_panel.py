@@ -20,6 +20,7 @@ right drag, or Alt + left drag  draw a measuring line (see :mod:`ruler`),
                                 replacing the existing one
 left or right drag on an end    move that end of the line
 of the line
+left or right drag on the line  move the whole line
 double click on the line        remove it (either button)
 double click on the outline     ask the program to zoom into the region
 of the region                   (``on_zoom(rect)``; either button)
@@ -33,6 +34,10 @@ Shift                          square region / rotation (see :mod:`roi`);
                                 horizontal or vertical line
 Esc                             cancel the gesture in progress
 ==============================  =============================================
+
+Where the line and the region overlap, the press goes to the more specific
+target: an end of the line first, then a handle of the region, then the line
+itself, and the outline of the region last.
 
 Appearance
 ----------
@@ -101,11 +106,11 @@ import gui_base
 import plotting
 import ruler
 from compat import pixel_ratio
-from roi import CORNERS, SIDES, RoiInteraction, resize_direction
+from roi import CORNERS, EDGE, SIDES, RoiInteraction, resize_direction
 
 __all__ = ["ImagePanel"]
 
-#: Pick radius around corners, sides and line ends, in screen pixels.
+#: Pick radius around the handles, the outline and the line, in screen pixels.
 HANDLE_PIXELS = 9
 #: The square handles on corners, sides and line ends: size and width of
 #: their edge, in points.
@@ -172,9 +177,10 @@ class ImagePanel(object):
         :class:`ruler.Ruler` or ``None`` when there is no line.
     on_context_changed : callable, optional
         ``on_context_changed(context)`` is called when the pointer moves onto
-        something else.  *context* is ``"side"`` or ``"corner"`` (of the
-        region), ``"line_end"``, ``"line"``, ``"image"`` (anywhere else over
-        the canvas) or ``None`` (pointer outside, or no image).
+        something else.  *context* is ``"side"`` or ``"corner"`` (a handle
+        of the region), ``"edge"`` (its outline elsewhere), ``"line_end"``,
+        ``"line"``, ``"image"`` (anywhere else over the canvas) or ``None``
+        (pointer outside, or no image).
     on_zoom : callable, optional
         ``on_zoom(rect)`` is called when the outline of the region is
         double-clicked, with the region; ``on_zoom(None)`` when another place
@@ -709,17 +715,17 @@ class ImagePanel(object):
             self._set_cursor("arrow")
         else:
             x, y = self._pointer_point()
-            tolerance = self._tolerance()
-            part = self.ruler.part_at(x, y, tolerance)
-            action, handle = self.interaction.action_at(x, y, self._shift, tolerance)
-            hot_line = part is not None
-            # An end of the line takes the click, so the region stays quiet there.
-            hot_roi = handle is not None and part not in ruler.ENDS
+            on_line, part, action, handle = self._target(x, y, self._tolerance())
+            # Only what takes the click is highlighted.
+            hot_line = on_line
+            hot_roi = handle is not None and not on_line
             if part in ruler.ENDS:
                 line = self.ruler.line
                 octant = int(round(math.degrees(math.atan2(line.y1 - line.y0,
                                                            line.x1 - line.x0)) / 45.0)) % 4
                 self._set_cursor("resize_" + ("ew", "nwse", "ns", "nesw")[octant])
+            elif on_line or action == "translate":
+                self._set_cursor("move")
             elif action == "create":
                 self._set_cursor("cross")
             elif action == "rotate":
@@ -728,10 +734,14 @@ class ImagePanel(object):
                 self._set_cursor("resize_" + resize_direction(self.interaction.roi, handle))
             if part in ruler.ENDS:
                 context = "line_end"
+            elif on_line:
+                context = "line"
+            elif handle == EDGE:
+                context = "edge"
             elif handle is not None:
                 context = "corner" if handle in CORNERS else "side"
             else:
-                context = "line" if part is not None else "image"
+                context = "image"
         if (hot_roi, hot_line) != (self._hot_roi, self._hot_line):
             self._hot_roi, self._hot_line = hot_roi, hot_line
             self._refresh()
@@ -739,6 +749,23 @@ class ImagePanel(object):
             self._context = context
             if self.on_context_changed is not None:
                 self.on_context_changed(context)
+
+    def _target(self, x, y, tolerance):
+        """What a left press at the image point ``(x, y)`` would grab.
+
+        Returns
+        -------
+        (bool, str or None, str, str or None)
+            Whether the line takes the press, the part of the line there
+            (:meth:`ruler.RulerInteraction.part_at`), and the action and
+            handle of the region there (:meth:`roi.RoiInteraction.action_at`).
+            The line takes it at an end, and on the line itself unless a
+            handle of the region is there too (see the module docstring).
+        """
+        part = self.ruler.part_at(x, y, tolerance)
+        action, handle = self.interaction.action_at(x, y, self._shift, tolerance)
+        on_handle = handle is not None and handle != EDGE
+        return part in ruler.ENDS or (part == "body" and not on_handle), part, action, handle
 
     def _notify_roi(self, final):
         if self.on_roi_changed is not None:
@@ -776,9 +803,9 @@ class ImagePanel(object):
         self._shift = self.view.shift_pressed(event)
         x, y = self._image_point(event)
         tolerance = self._tolerance()
-        part = self.ruler.part_at(x, y, tolerance)
+        on_line, _, _, handle = self._target(x, y, tolerance)
         if getattr(event, "dblclick", False):
-            if part is not None:
+            if on_line:
                 self.remove_line()
                 self._update_hover()
                 return
@@ -786,7 +813,7 @@ class ImagePanel(object):
             # the whole micrograph.  The program decides what to show.
             self.interaction.cancel()
             self.ruler.cancel()
-            on_outline = self.interaction.action_at(x, y, False, tolerance)[1] is not None
+            on_outline = handle is not None
             if self.on_zoom is not None:
                 self.on_zoom(self.interaction.roi if on_outline else None)
             self._update_hover()
@@ -795,9 +822,9 @@ class ImagePanel(object):
         # Alt + left button stands for the right button: a right drag is
         # awkward on many touchpads.
         line_button = event.button == 3 or (event.button == 1 and self.view.alt_pressed(event))
-        if line_button or part in ruler.ENDS:
-            # Right button: a new line (or an end of the old one).  Left
-            # button on an end of the line: move that end.
+        if line_button or on_line:
+            # Right button: a new line (or the old one, or an end of it).
+            # Left button on the line: move it, or the end that is there.
             if self.ruler.press(x, y, tolerance, new=line_button) is None:
                 return
             self._gesture = "ruler"

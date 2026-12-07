@@ -6,7 +6,8 @@ This module is free of any GUI code.  It contains
 :class:`RotatedRect`
     the geometry of the region;
 :func:`hit_test`
-    which part of the outline (a corner, a side, or nothing) is near a point;
+    which part of the outline (a corner or side handle, the rest of the
+    outline, or nothing) is near a point;
 :class:`RoiInteraction`
     the complete mouse logic.  A view feeds it pointer positions *in image
     coordinates* together with the state of the Shift key, and draws whatever
@@ -19,11 +20,15 @@ Gestures
 =================================  ===========================================
 drag on the image                  draw a new upright rectangle
 ... with Shift held                constrain it to a square
-drag a corner                      resize; the opposite corner stays put
+drag a corner handle               resize; the opposite corner stays put
 ... with Shift held                constrain it to a square
-drag a side                        move that side; the opposite side stays put
-Shift + drag a side                rotate about the centre
+drag a side handle                 move that side; the opposite side stays put
+Shift + drag a side handle         rotate about the centre
+drag the outline elsewhere         move the region (within the image)
 =================================  ===========================================
+
+The handles are the corners and the middles of the sides; only they resize
+or rotate the region.  The rest of the outline moves it as a whole.
 
 Shift therefore means one thing wherever a corner is dragged, whether a new
 region is drawn or an existing one resized: *make it a square*.  The square
@@ -41,7 +46,7 @@ button goes down.
 
 The region is kept inside the image at all times, because the analysis needs
 real data for every pixel of it: a new rectangle is clamped to the image,
-resizing stops where the rectangle would leave it, and a rotating rectangle
+resizing and moving stop where the rectangle would leave it, and a rotating rectangle
 shrinks about its centre just enough to stay inside (it regains its size when
 turned back).
 
@@ -58,8 +63,8 @@ import math
 import numpy as np
 from scipy import ndimage
 
-__all__ = ["RotatedRect", "HANDLES", "CORNERS", "SIDES", "hit_test", "resize_direction",
-           "RoiInteraction", "extract"]
+__all__ = ["RotatedRect", "HANDLES", "CORNERS", "SIDES", "EDGE", "hit_test",
+           "resize_direction", "RoiInteraction", "extract"]
 
 #: Handles: corners and sides, named like compass points for an upright
 #: rectangle (north is up).  Value: the sign of the handle along the width
@@ -70,6 +75,8 @@ HANDLES = {
 }
 CORNERS = ("nw", "ne", "se", "sw")
 SIDES = ("n", "e", "s", "w")
+#: What :func:`hit_test` returns for the outline away from the handles.
+EDGE = "edge"
 
 #: Rotation snaps to the image axes within this many degrees.
 SNAP_DEGREES = 0.5
@@ -268,7 +275,8 @@ def _segment_distance(px, py, ax, ay, bx, by):
 
 
 def hit_test(rect, x, y, tolerance):
-    """Which handle of *rect* is within *tolerance* of the point ``(x, y)``?
+    """Which part of the outline of *rect* is within *tolerance* of the
+    point ``(x, y)``?
 
     Parameters
     ----------
@@ -282,23 +290,25 @@ def hit_test(rect, x, y, tolerance):
     -------
     str or None
         A corner name if the point is near a corner, else a side name if it
-        is near a side, else ``None``.  Corners take precedence.
+        is near the middle of that side (the handles), else :data:`EDGE` if
+        it is near the outline elsewhere, else ``None``.  Corners take
+        precedence over sides.
     """
-    points = dict((name, rect.handle_point(name)) for name in CORNERS)
-    best, best_distance = None, tolerance
-    for name in CORNERS:
-        distance = math.hypot(x - points[name][0], y - points[name][1])
-        if distance <= best_distance:
-            best, best_distance = name, distance
-    if best is not None:
-        return best
+    points = dict((name, rect.handle_point(name)) for name in HANDLES)
+    for group in (CORNERS, SIDES):
+        best, best_distance = None, tolerance
+        for name in group:
+            distance = math.hypot(x - points[name][0], y - points[name][1])
+            if distance <= best_distance:
+                best, best_distance = name, distance
+        if best is not None:
+            return best
     ends = {"n": ("nw", "ne"), "e": ("ne", "se"), "s": ("se", "sw"), "w": ("sw", "nw")}
     for name in SIDES:
         (ax, ay), (bx, by) = points[ends[name][0]], points[ends[name][1]]
-        distance = _segment_distance(x, y, ax, ay, bx, by)
-        if distance <= best_distance:
-            best, best_distance = name, distance
-    return best
+        if _segment_distance(x, y, ax, ay, bx, by) <= tolerance:
+            return EDGE
+    return None
 
 
 def resize_direction(rect, handle):
@@ -308,7 +318,7 @@ def resize_direction(rect, handle):
     of the double-headed arrow cursor that fits the handle best, taking the
     rotation of the rectangle into account.
     """
-    sign_a, sign_b = HANDLES[handle]
+    sign_a, sign_b = HANDLES[handle]            # (not for EDGE)
     (ux, uy), (vx, vy) = rect.axes()
     dx, dy = sign_a * ux + sign_b * vx, sign_a * uy + sign_b * vy
     octant = int(round(math.degrees(math.atan2(dy, dx)) / 45.0)) % 4
@@ -366,7 +376,7 @@ class RoiInteraction(object):
     preview : RotatedRect or None
         The region being dragged, or ``None`` when no gesture is active.
     mode : str or None
-        ``"create"``, ``"resize"`` or ``"rotate"`` during a gesture.
+        ``"create"``, ``"resize"``, ``"rotate"`` or ``"translate"`` during a gesture.
 
     Notes
     -----
@@ -406,14 +416,17 @@ class RoiInteraction(object):
         Returns
         -------
         (str, str or None)
-            ``("create", None)`` away from the outline, ``("rotate", side)`` on
-            a side with Shift held, and ``("resize", handle)`` otherwise.
-            (On a corner Shift does not change the gesture; it constrains the
-            resize to a square while it is held.)
+            ``("create", None)`` away from the outline, ``("translate", EDGE)`` on
+            the outline away from the handles, ``("rotate", side)`` on a side
+            handle with Shift held, and ``("resize", handle)`` on the other
+            handles.  (On a corner Shift does not change the gesture; it
+            constrains the resize to a square while it is held.)
         """
         handle = hit_test(self.roi, x, y, tolerance)
         if handle is None:
             return "create", None
+        if handle == EDGE:
+            return "translate", handle
         return ("rotate" if shift and handle in SIDES else "resize"), handle
 
     # -- programmatic changes ---------------------------------------------
@@ -442,6 +455,8 @@ class RoiInteraction(object):
             # outline does not jump to the pointer.
             hx, hy = self.roi.handle_point(handle)
             self._anchor = (hx - x, hy - y)
+        elif mode == "translate":
+            self._anchor = (x, y)
         else:                                   # rotate
             self._anchor = math.atan2(y - self.roi.cy, x - self.roi.cx)
         self.preview = self.roi.copy()
@@ -462,6 +477,8 @@ class RoiInteraction(object):
                                         square=shift and self._handle in CORNERS)
         elif self.mode == "rotate":
             self.preview = self._rotate(x, y)
+        elif self.mode == "translate":
+            self.preview = self._move(x, y)
         return self.preview
 
     def release(self, x, y, shift):
@@ -489,7 +506,7 @@ class RoiInteraction(object):
         self._moved = False
         self.preview = None
 
-    # -- the three gestures ------------------------------------------------
+    # -- the four gestures -------------------------------------------------
     def _clamp(self, x, y):
         return (min(max(x, 0.0), float(self.shape[1])), min(max(y, 0.0), float(self.shape[0])))
 
@@ -555,6 +572,19 @@ class RoiInteraction(object):
             angle = nearest                     # snap to the image axes
         rect = RotatedRect(start.cx, start.cy, start.width, start.height, angle)
         return _shrink_to_fit(rect, self.shape)
+
+    def _move(self, x, y):
+        """The region moved with the pointer, as far as the image allows."""
+        start = self._start
+        dx, dy = x - self._anchor[0], y - self._anchor[1]
+        if start.quarter_turns is not None:
+            # Lies on whole pixels: move by whole pixels, so that snapping
+            # on release cannot change its size.
+            dx, dy = float(round(dx)), float(round(dy))
+        x0, y0, x1, y1 = start.bounds()
+        dx = min(max(dx, -x0), self.shape[1] - x1)
+        dy = min(max(dy, -y0), self.shape[0] - y1)
+        return RotatedRect(start.cx + dx, start.cy + dy, start.width, start.height, start.angle)
 
 
 # ---------------------------------------------------------------------------

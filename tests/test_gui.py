@@ -147,10 +147,10 @@ def test_open_crops_calibrates_and_selects_everything(loaded):
     assert "texture.tif" in view.window.windowTitle()
     assert view._scale.text() == u"<b>Scale</b>&nbsp; 2.00 nm/px (from Zeiss metadata)"
     assert view._scalebar.text() == u"<b>Scalebar</b>&nbsp; 100 nm over 50 px (+0.0% error)"
-    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm"
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm (full image)"
     assert view._original.text() == u"<b>Original</b>&nbsp; (840,740) nm with bottom panel"
     view._physical.click()
-    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (420,300) px"
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (420,300) px (full image)"
     assert view._original.text() == u"<b>Original</b>&nbsp; (420,370) px with bottom panel"
     view._physical.click()
     assert view._roi.text() == u"<b>Region</b>&nbsp; (840,600) nm | +0.0\u00b0"
@@ -287,9 +287,28 @@ def test_cursor_tells_what_a_click_would_do(loaded):
     finally:
         view.set_cursor = original
     assert shapes == ["cross", "resize_ew", "resize_nwse", "rotate", "resize_ew", "rotate"]
+    # Away from the handles the outline moves the region, with or without Shift.
+    shapes = []
+    view.set_cursor = lambda shape: (shapes.append(shape), original(shape))
+    try:
+        mouse(panel, "motion_notify_event", 300, 110)
+        mouse(panel, "motion_notify_event", 300, 110, shift=True)
+    finally:
+        view.set_cursor = original
+    assert shapes == ["move"]
     # Every cursor name of the contract can be shown.
     for shape in gui_base.CURSORS:
         view.set_cursor(shape)
+
+
+def test_dragging_the_outline_moves_the_region_within_the_viewport(loaded):
+    controller, view, panel = loaded
+    panel.set_roi(RotatedRect.from_bounds(100, 60, 300, 160))
+    drag(panel, (150, 60), (180, 100))                      # the top side, off its handle
+    assert panel.roi.pixel_bounds() == pytest.approx((130, 100, 330, 200), abs=1)
+    drag(panel, (330, 180), (2000, 180))                    # far beyond the right border
+    width = controller.gray.shape[1]
+    assert panel.roi.pixel_bounds() == pytest.approx((width - 200, 100, width, 200), abs=1)
 
 
 def test_shift_key_squares_a_corner_drag_live(loaded):
@@ -630,7 +649,7 @@ def test_double_click_zooms_in_and_out(loaded):
     double_click(panel, 0.5 * (x1 - x0), 0.5 * (y1 - y0))
     assert controller.viewport is None and controller.gray is whole
     assert panel.roi == RotatedRect.from_bounds(100 + x0, 80 + y0, 100 + x1, 80 + y1)
-    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm"
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm (full image)"
 
 
 def test_zoom_into_a_rotated_region(loaded):
@@ -672,7 +691,7 @@ def test_physical_units_adapt(loaded):
     controller, view, panel = loaded
     controller.calibration.nm_per_pixel = 20.0                # a low magnification
     controller.set_physical_unit(True)
-    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (8.40,6.00) \u00b5m"
+    assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (8.40,6.00) µm (full image)"
     assert view._roi.text() == u"<b>Region</b>&nbsp; (8.40,6.00) \u00b5m | +0.0\u00b0"
     drag(panel, (100, 100), (200, 100), button=3)
     assert u" \u00b5m | " in view._line.text() and view._line.text().startswith(u"<b>Line</b>&nbsp; 2.0")

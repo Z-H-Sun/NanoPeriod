@@ -37,7 +37,7 @@ __all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", 
 
 #: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
 CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_nesw",
-           "rotate", "wait")
+           "rotate", "move", "wait")
 
 
 #: Texts of buttons, options and menus, by name.  ``&`` marks the letter that

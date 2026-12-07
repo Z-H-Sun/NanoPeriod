@@ -85,8 +85,9 @@ HINTS = {
     "image": u"Left drag: select a region; right drag: measure a line. Wheel: zoom.",
     "side": u"Drag to resize; Shift+drag to rotate; double-click to zoom in.",
     "corner": u"Drag to resize; Shift+drag for a square; double-click to zoom in.",
+    "edge": u"Drag to move the region; double-click to zoom in.",
     "line_end": u"Drag to move this end; Shift+drag for horizontal or vertical.",
-    "line": u"Double-click to remove the line; drag an end to change it.",
+    "line": u"Drag to move the line; double-click to remove it.",
 }
 HINT = HINTS["image"]
 NO_IMAGE_HINT = u"Open a micrograph to begin."
@@ -1003,6 +1004,9 @@ class Controller(object):
                 bar_text += (u" (%+.1f%% error)" % (100.0 * error) if scale.scalebar_consistent
                              else u" (inconsistent)")
         viewport = self._size_readout(self.gray.shape[1], self.gray.shape[0])
+        if self.viewport is None or (self.viewport.normalized() ==
+                                     roi.RotatedRect.full(self.micrograph.shape)):
+            viewport += u" (full image)"
         original = u"%s %s" % (self._size_readout(self.image.width, self.image.height),
                                self.layout.panel_summary())
         return scale_text, bar_text, viewport, original

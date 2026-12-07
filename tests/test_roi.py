@@ -78,6 +78,10 @@ def test_hit_test_and_resize_direction():
     assert roi.hit_test(rect, 200, 150, TOL) is None         # inside
     assert roi.hit_test(rect, 50, 50, TOL) is None           # outside
     assert roi.hit_test(rect, 104, 104, TOL) == "nw"         # corners win over sides
+    # Away from the handles, the outline is just the outline.
+    assert roi.hit_test(rect, 150, 103, TOL) == roi.EDGE
+    assert roi.hit_test(rect, 296, 180, TOL) == roi.EDGE
+    assert roi.hit_test(rect, 207, 100, TOL) == roi.EDGE     # just beyond the handle's reach
     assert roi.resize_direction(rect, "e") == "ew"
     assert roi.resize_direction(rect, "n") == "ns"
     assert roi.resize_direction(rect, "se") == "nwse"
@@ -124,6 +128,33 @@ def test_new_rectangle_is_clamped_to_the_image():
     interaction.press(350, 250, False, TOL)
     rect, _ = interaction.release(900, 900, False)
     assert rect.pixel_bounds() == (350, 250, 400, 300)
+
+
+def test_dragging_the_outline_moves_the_region_within_the_image():
+    interaction = RoiInteraction(SHAPE, RotatedRect.from_bounds(100, 100, 300, 200))
+    # Only the handles resize or rotate; the rest of the outline moves.
+    assert interaction.action_at(150, 101, False, TOL) == ("translate", roi.EDGE)
+    assert interaction.action_at(150, 101, True, TOL) == ("translate", roi.EDGE)
+    assert interaction.action_at(200, 101, True, TOL) == ("rotate", "n")
+    assert interaction.press(150, 101, False, TOL) == "translate"
+    # Whole pixels for a region that lies on them, so its size stays.
+    assert interaction.drag(170.4, 131.6, False) == RotatedRect.from_bounds(120, 131, 320, 231)
+    # It stops at the border of the image, however far the pointer goes.
+    assert interaction.drag(900, -900, False) == RotatedRect.from_bounds(200, 0, 400, 100)
+    rect, changed = interaction.release(-900, 900, False)
+    assert changed and rect == RotatedRect.from_bounds(0, 200, 200, 300)
+    # A turned region moves freely, and stays inside as well.
+    tilted = RotatedRect(200, 150, 100, 60, 30)
+    interaction.set_roi(tilted)
+    x, y = tilted.from_local(-20, -30)                        # on the top side, off its middle
+    assert interaction.press(x, y, False, TOL) == "translate"
+    moved = interaction.drag(x + 10.3, y - 5.2, False)
+    assert (moved.cx, moved.cy, moved.width, moved.height, moved.angle) == pytest.approx(
+        (210.3, 144.8, 100, 60, 30))
+    rect, _ = interaction.release(x + 900, y, False)
+    assert_inside(rect)
+    assert rect.bounds()[2] == pytest.approx(400) and rect.cy == pytest.approx(150)
+    assert (rect.width, rect.height, rect.angle) == pytest.approx((100, 60, 30))
 
 
 def test_click_and_tiny_drag_keep_the_previous_region():

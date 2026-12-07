@@ -18,6 +18,7 @@ drag                       draw a new line; it replaces the existing one
 ... with Shift held        keep it horizontal or vertical, whichever is closer
 drag an end of the line    move that end; the other end stays put
 ... with Shift held        keep the line horizontal or vertical
+drag the line elsewhere    move the whole line (within the image)
 =========================  ================================================
 
 There is at most one line.  As for the region of interest, a press only
@@ -135,7 +136,8 @@ class RulerInteraction(object):
         The line being dragged, or ``None`` when no gesture is active or the
         pointer has not moved yet.
     mode : str or None
-        ``"create"`` or ``"move"`` during a gesture.
+        ``"create"``, ``"move"`` (one end) or ``"translate"`` (the whole line)
+        during a gesture.
     """
 
     def __init__(self, shape):
@@ -177,17 +179,21 @@ class RulerInteraction(object):
     def press(self, x, y, tolerance, new=False):
         """Mouse button down.
 
-        An end of the existing line under the pointer is grabbed; otherwise a
-        new line is started if *new* is true.
+        An end of the existing line under the pointer is grabbed, or else the
+        line itself; otherwise a new line is started if *new* is true.
 
         Returns
         -------
         str or None
-            ``"move"``, ``"create"``, or ``None`` if nothing starts.
+            ``"move"``, ``"translate"``, ``"create"``, or ``None`` if nothing starts.
         """
         part = self.part_at(x, y, tolerance)
         self._moving_start = part == "start"
-        if part in ENDS:
+        if part == "body":
+            self.mode = "translate"
+            self._fixed = None
+            self._offset = (0.0, 0.0)
+        elif part in ENDS:
             self.mode = "move"
             self._fixed = self.line.point("end" if part == "start" else "start")
             grabbed = self.line.point(part)
@@ -210,6 +216,9 @@ class RulerInteraction(object):
             if math.hypot(x - self._pressed[0], y - self._pressed[1]) <= self._click_radius:
                 return self.current             # still a click, not yet a drag
             self._moved = True
+        if self.mode == "translate":
+            self.preview = self._shifted(x - self._pressed[0], y - self._pressed[1])
+            return self.preview
         fx, fy = self._fixed
         x, y = x + self._offset[0], y + self._offset[1]
         if shift:
@@ -246,6 +255,15 @@ class RulerInteraction(object):
         self.mode = self._fixed = self._pressed = None
         self._moved = False
         self.preview = None
+
+    def _shifted(self, dx, dy):
+        """The committed line moved by ``(dx, dy)``, as far as the image allows."""
+        line = self.line
+        low_x, high_x = sorted((line.x0, line.x1))
+        low_y, high_y = sorted((line.y0, line.y1))
+        dx = min(max(dx, -low_x), self.shape[1] - high_x)
+        dy = min(max(dy, -low_y), self.shape[0] - high_y)
+        return Ruler(line.x0 + dx, line.y0 + dy, line.x1 + dx, line.y1 + dy)
 
     def _clamp(self, x, y):
         return (min(max(x, 0.0), float(self.shape[1])), min(max(y, 0.0), float(self.shape[0])))

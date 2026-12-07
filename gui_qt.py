@@ -78,6 +78,7 @@ _CURSOR_SHAPES = {
     "resize_ns": "SizeVerCursor",
     "resize_nwse": "SizeFDiagCursor",
     "resize_nesw": "SizeBDiagCursor",
+    "move": "SizeAllCursor",
     "wait": "WaitCursor",
 }
 

@@ -95,8 +95,26 @@ def test_dragging_an_end_moves_it():
     assert interaction.press(100, 100, TOL, new=True) == "move"
     line, _ = interaction.release(120, 180, False)
     assert sorted([line.point("start"), line.point("end")]) == [(120.0, 180.0), (250.0, 100.0)]
-    # Away from the ends nothing is grabbed with the left button.
-    assert interaction.press(180, 140, TOL, new=False) is None and not interaction.active
+    # Away from the line nothing is grabbed with the left button.
+    assert interaction.press(50, 250, TOL, new=False) is None and not interaction.active
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_dragging_the_line_moves_it_within_the_image(new):
+    interaction = RulerInteraction(SHAPE)
+    interaction.press(100, 100, TOL, new=True)
+    interaction.release(200, 150, False)
+    # The line itself away from the ends, with either button.
+    assert interaction.press(150, 127, TOL, new=new) == "translate"
+    assert interaction.drag(150.5, 127, False) == Ruler(100, 100, 200, 150)  # still a click
+    assert interaction.drag(170, 157, False) == Ruler(120, 130, 220, 180)
+    # It stops at the border of the image, keeping its length and direction.
+    assert interaction.drag(400, -100, True) == Ruler(300, 0, 400, 50)
+    line, changed = interaction.release(-500, 500, False)
+    assert changed and line == Ruler(0, 250, 100, 300)
+    # A click on it changes nothing.
+    interaction.press(50, 275, TOL)
+    assert interaction.release(50, 275, False) == (Ruler(0, 250, 100, 300), False)
 
 
 def test_line_stays_inside_the_image_and_can_be_removed():
@@ -235,11 +253,12 @@ def test_hints_follow_the_pointer(program):
     from gui_controller import HINTS
     panel.set_roi(RotatedRect.from_bounds(100, 80, 300, 220))
     drag(panel, (150, 150), (250, 150), button=3)
-    for point, context in (((200, 190), "image"), ((300, 190), "side"), ((300, 220), "corner"),
-                           ((200, 151), "line"), ((250, 150), "line_end"), ((20, 20), "image")):
+    for point, context in (((200, 190), "image"), ((300, 150), "side"), ((300, 190), "edge"),
+                           ((300, 220), "corner"), ((200, 151), "line"), ((250, 150), "line_end"),
+                           ((20, 20), "image")):
         mouse(panel, "motion_notify_event", *point)
         assert view._status.text() == HINTS[context], context
-    assert len(set(HINTS.values())) == 5                      # each situation has its own hint
+    assert len(set(HINTS.values())) == 6                      # each situation has its own hint
 
 
 def test_uncalibrated_image_shows_pixels_only(qtbot, tmp_path):
@@ -270,10 +289,13 @@ def test_ends_can_be_dragged_with_either_button(program):
     drag(panel, panel.line.point("end"), (300, 100), button=3)           # right button on an end
     assert panel.line.point("start") == start
     assert panel.line.point("end") == pytest.approx((300, 100), abs=1.5)
-    # A left drag on the middle of the line is an ordinary region gesture.
-    drag(panel, (200, 100), (350, 250), button=1)
-    assert panel.roi.pixel_bounds() == pytest.approx((200, 100, 350, 250), abs=2)
-    assert panel.line.point("start") == start
+    # A drag on the line away from its ends moves all of it, with either button.
+    drag(panel, (200, 100), (200, 150), button=1)
+    assert panel.line.point("start") == pytest.approx((100, 150), abs=1.5)
+    assert panel.line.point("end") == pytest.approx((300, 150), abs=1.5)
+    drag(panel, (200, 150), (150, 150), button=3)
+    assert panel.line.point("start") == pytest.approx((50, 150), abs=1.5)
+    assert panel.roi == RotatedRect.full((300, 420))                      # no new region
 
 
 @pytest.mark.parametrize("button", [1, 3])
