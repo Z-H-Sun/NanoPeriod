@@ -26,8 +26,14 @@ __all__ = ["SOURCE_USER", "SOURCE_METADATA", "SOURCE_SCALEBAR", "SOURCE_NONE",
 
 SOURCE_USER = "user"
 SOURCE_METADATA = "metadata"
-SOURCE_SCALEBAR = "scale bar"
+SOURCE_SCALEBAR = "scalebar"
 SOURCE_NONE = "none"
+
+#: Titles of the notes (see ``Calibration.notes``): the cross-check with the
+#: scalebar, a warning, and anything else.
+CHECK = u"Scalebar:"
+WARNING = u"WARNING:"
+NOTE = u"Note:"
 
 
 class Calibration(object):
@@ -42,8 +48,10 @@ class Calibration(object):
         :data:`SOURCE_SCALEBAR`, :data:`SOURCE_NONE`.
     detail : str
         Where exactly the value comes from (for display).
-    notes : list of str
-        Warnings and cross-checks worth showing to the user.
+    notes : list of (str, str)
+        Warnings and cross-checks worth showing to the user, as ``(title,
+        text)``: the title is :data:`CHECK`, :data:`WARNING` or :data:`NOTE`,
+        for a view to set apart (e.g. in bold).
     scalebar : scalebar.ScaleBar or None
         The scale bar that was found, whether or not it was used.
     """
@@ -101,16 +109,29 @@ def _bar_tolerance(bar):
 
 
 def _compare_with_bar(value, bar, what):
-    """Return a note comparing *value* with the scale bar, or ``None``."""
+    """Return a note ``(title, text)`` comparing *value* with the scale bar,
+    or ``None``."""
     if bar is None or bar.nm_per_pixel is None or bar.length_px <= 0:
         return None
     difference = bar.nm_per_pixel / value - 1.0
     if abs(difference) <= _bar_tolerance(bar):
-        return u"Scale bar check: %s gives %s/px, %+.1f %% from the %s (consistent)." % (
+        return CHECK, u"%s gives %s/px, %+.1f %% from the %s (consistent)." % (
             _bar_text(bar), units.format_length(bar.nm_per_pixel, 5), 100 * difference, what)
-    return (u"WARNING: the scale bar (%s = %s/px) differs from the %s by %+.1f %%. The image "
-            u"may have been resized, or the label was misread."
-            % (_bar_text(bar), units.format_length(bar.nm_per_pixel, 5), what, 100 * difference))
+    return WARNING, (u"the scalebar (%s = %s/px) differs from the %s by %+.1f %%. The image "
+                     u"may have been resized, or the label was misread."
+                     % (_bar_text(bar), units.format_length(bar.nm_per_pixel, 5), what,
+                        100 * difference))
+
+
+def _metadata_says(found):
+    """The note that the metadata states another pixel size."""
+    return NOTE, u"The file metadata says %s/px (%s)." % (
+        units.format_length(found.nm_per_pixel, 7), found.detail)
+
+
+def _metadata_notes(found):
+    """The notes of a metadata reader, as notes of a calibration."""
+    return [(NOTE, note) for note in found.notes]
 
 
 def calibrate(image, layout, user_nm_per_pixel=None):
@@ -137,35 +158,34 @@ def calibrate(image, layout, user_nm_per_pixel=None):
             raise ValueError("The pixel size must be a positive, finite number.")
         notes = []
         if found is not None and abs(found.nm_per_pixel / value - 1.0) > 0.01:
-            notes.append(u"The file metadata says %s/px (%s)." % (
-                units.format_length(found.nm_per_pixel, 7), found.detail))
+            notes.append(_metadata_says(found))
         note = _compare_with_bar(value, bar, "entered pixel size")
         if note:
             notes.append(note)
         return Calibration(value, SOURCE_USER, u"entered by the user", notes, bar)
 
     if found is not None:
-        notes = list(found.notes)
+        notes = _metadata_notes(found)
         note = _compare_with_bar(found.nm_per_pixel, bar, "metadata")
         if note:
             notes.append(note)
         return Calibration(found.nm_per_pixel, SOURCE_METADATA, found.detail, notes, bar)
 
     if bar is not None and bar.nm_per_pixel is not None:
-        notes = [u"No pixel size in the file metadata; the scale bar is good to about "
-                 u"%.1f %% (half a pixel of its length)." % (50.0 / bar.length_px)]
+        notes = [(NOTE, u"No pixel size in the file metadata; the scalebar is good to about "
+                        u"%.1f %% (half a pixel of its length)." % (50.0 / bar.length_px))]
         if not bar.label.confident:
-            notes.append(u"WARNING: the scale-bar label was read as \"%s\" with low "
-                         u"confidence; please check it." % bar.label.text)
-        detail = u"scale bar, %s" % _bar_text(bar)
+            notes.append((WARNING, u"the scalebar label was read as \"%s\" with low "
+                                   u"confidence; please check it." % bar.label.text))
+        detail = u"scalebar, %s" % _bar_text(bar)
         return Calibration(bar.nm_per_pixel, SOURCE_SCALEBAR, detail, notes, bar)
 
     notes = []
     if bar is not None:
-        detail = u"a scale bar of %s px was found, but its label could not be read" \
+        detail = u"a scalebar of %s px was found, but its label could not be read" \
             % units.format_number(bar.length_px, 5)
     elif layout.has_panel:
-        detail = u"no metadata, and no scale bar recognized in the annotation panel"
+        detail = u"no metadata, and no scalebar recognized in the annotation panel"
     else:
         detail = u"no metadata and no annotation panel"
     return Calibration(None, SOURCE_NONE, detail, notes, bar)

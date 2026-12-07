@@ -443,7 +443,7 @@ def test_backend_contract():
     view = gui_base.View()
     for method, arguments in (("show", ()), ("set_title", ("x",)), ("set_cursor", ("arrow",)),
                               ("ask_open_path", ("",)), ("make_result_canvas", (None,)),
-                              ("show_result", ("", "")), ("set_result_note", (None,)),
+                              ("show_result", ("", "", [])), ("set_result_note", (None,)),
                               ("snapshot", ("x.png",)),
                               ("set_busy", (True,))):
         with pytest.raises(NotImplementedError):

@@ -180,13 +180,12 @@ class Layout(object):
             if r.width >= r.height:
                 centre = 0.5 * (r.y0 + r.y1) / height
                 where = "bottom" if centre > 0.6 else ("top" if centre < 0.4 else "middle")
-                parts.append("%s panel, rows %d-%d" % (where, r.y0, r.y1 - 1))
+                parts.append("%s panel (rows %d\u2013%d)" % (where, r.y0, r.y1 - 1))
             else:
                 centre = 0.5 * (r.x0 + r.x1) / width
                 where = "right" if centre > 0.6 else ("left" if centre < 0.4 else "middle")
-                parts.append("%s panel, columns %d-%d" % (where, r.x0, r.x1 - 1))
-        c = self.content
-        return "removed %s; kept %d x %d px" % ("; ".join(parts), c.width, c.height)
+                parts.append("%s panel (columns %d\u2013%d)" % (where, r.x0, r.x1 - 1))
+        return "; ".join(parts)
 
     def __repr__(self):
         return "Layout(content=%r, panels=%r)" % (self.content, self.panels)

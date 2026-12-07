@@ -51,7 +51,6 @@ menu "Theme", where the colour maps are).  A fourth, independent option at the e
 like the checkbox of the main window does for the sizes there.
 """
 
-import math
 import os
 import threading
 import time
@@ -829,7 +828,7 @@ class Controller(object):
                                    self.fit_color, self.show_grid, self.show_legend,
                                    self.full_range)
             self.view.show_result(u"%s – NanoPeriod Results" % name,
-                                  self._result_text(result))
+                                  *self._result_text(result))
             self._set_status(u"Result: %s" % result.summary())
         self._show_result_options()
 
@@ -1012,13 +1011,12 @@ class Controller(object):
         return scale_text, bar_text, viewport, original
 
     def _result_text(self, result):
-        """The text below the result figure, one item per line.
+        """The text below the result figure: ``(headline, lines)``.
 
-        The first line is the headline.  The second names the region that
-        was analyzed (its size, in the unit of the result) and, after a tab,
-        what the fit gave; then one line per note.  A part that starts with a
-        word and a colon ("Region:", "Result:", "Note:") is shown with that
-        word in bold.
+        *lines* are lists of ``(title, text)`` parts (see
+        :meth:`gui_base.View.show_result`): the region that was analyzed
+        ("Region:", its size in the unit of the result) and what the fit gave
+        ("Result:"); then one line per note ("Note:").
 
         Symbols: ``k₀`` and ``σ`` are position and standard deviation of the
         fitted Gaussian; ``L₀ = 1/k₀`` is the spacing and ``SD = σ/k₀²`` its
@@ -1040,14 +1038,16 @@ class Controller(object):
             region = u"(%d, %d) px" % (int(round(width)), int(round(height)))
         if full:
             region += u" (full image)"
-        lines = [
-            result.summary()[0].upper() + result.summary()[1:],
-            u"Region: %s\tResult: Gaussian fitted to %s: k₀ (±σ) = (%s ± %s) %s; "
-            u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
-                region, plotting.weighting_label(result.weighting, mathtext=False),
-                units.format_number(fit.center / per_pixel, 5),
-                units.format_number(fit.sigma / per_pixel, 3), frequency,
-                units.format_number(result.spacing_error_px * per_pixel, 2), label),
-        ]
-        lines.extend(u"Note: %s" % note for note in result.notes)
-        return u"\n".join(lines)
+        headline = result.summary()[0].upper() + result.summary()[1:]
+        lines = [[
+            (u"Region:", region),
+            (u"Result:", u"Gaussian fitted to %s: k₀ (±σ) = (%s ± %s) %s; "
+                         u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
+                             plotting.weighting_label(result.weighting, mathtext=False),
+                             units.format_number(fit.center / per_pixel, 5),
+                             units.format_number(fit.sigma / per_pixel, 3), frequency,
+                             units.format_number(result.spacing_error_px * per_pixel, 2),
+                             label)),
+        ]]
+        lines.extend([(u"Note:", note)] for note in result.notes)
+        return headline, lines

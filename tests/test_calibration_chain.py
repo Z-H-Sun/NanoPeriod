@@ -83,7 +83,7 @@ def test_zeiss_without_image_pixel_size_rescales_pixel_size():
     tag = synthetic.zeiss_tag(5.824988e-9, None, "5.825 nm", store=None)
     found = metadata.pixel_size_from_metadata({metadata.TAG_CZ_SEM: tag}, (384, 512))
     assert found.nm_per_pixel == pytest.approx(11.649976, rel=1e-6)
-    assert "1024 / 512" in found.detail
+    assert u"5.825×1024/512 nm" in found.detail
 
 
 def test_zeiss_preamble_only_and_no_preamble():
@@ -513,7 +513,7 @@ def test_calibration_order_of_preference():
 
     user = calibration.calibrate(image, layout, user_nm_per_pixel=3.0)
     assert user.source == calibration.SOURCE_USER and user.nm_per_pixel == 3.0
-    assert any("WARNING" in note for note in user.notes)     # the bar says 4.17 nm/px
+    assert any(title == calibration.WARNING for title, _ in user.notes)  # bar: 4.17 nm/px
     with pytest.raises(ValueError):
         calibration.calibrate(image, layout, user_nm_per_pixel=0.0)
 
@@ -530,7 +530,7 @@ def test_scalebar_disagreeing_with_metadata_is_flagged():
     image.texts[34118] = synthetic.zeiss_tag(None, "8.00 nm", store=(420, 290))
     result = calibration.calibrate(image, layout)
     assert result.nm_per_pixel == pytest.approx(8.0)
-    assert any(note.startswith("WARNING") for note in result.notes)
+    assert any(title == calibration.WARNING for title, _ in result.notes)
 
 
 # ---------------------------------------------------------------------------
@@ -564,7 +564,7 @@ def test_real_sample(sample):
     assert bar.label.text == label and bar.label.confident
     assert bar.length_px == pytest.approx(bar_pixels)
     assert bar.nm_per_pixel == pytest.approx(nm_per_pixel, rel=0.01)
-    assert not any(note.startswith("WARNING") for note in result.notes)
+    assert not any(title == calibration.WARNING for title, _ in result.notes)
     # Without metadata, the scale bar alone gives the same answer within 1 %.
     image.texts.clear()
     fallback = calibration.calibrate(image, layout)

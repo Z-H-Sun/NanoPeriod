@@ -668,12 +668,13 @@ class QtView(View):
                                        None, u"Check or change the pixel size (not available yet)")
         self._calibrate.setEnabled(False)       # reserved for the calibration dialog
         self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
-        self._contrast.setToolTip(u"Show the image with automatic brightness and contrast "
+        self._contrast.setToolTip(u"Show the image with automatic brightness and contrast\n"
                                   u"(display only; the analysis always uses the original data)")
         self._contrast.toggled.connect(lambda checked: controller.set_auto_contrast(checked))
         controls.addWidget(self._contrast)
         self._physical = QtWidgets.QCheckBox(LABELS["physical"])
-        self._physical.setToolTip(u"Show sizes below the image in nm instead of pixels")
+        self._physical.setToolTip(u"Display lengths in physical units (e.g., nanometers) "
+                                  u"instead of pixels")
         self._physical.toggled.connect(lambda checked: controller.set_physical_unit(checked))
         controls.addWidget(self._physical)
 
@@ -1089,20 +1090,12 @@ class QtView(View):
             if action is not None:
                 action.setChecked(True)
 
-    def show_result(self, title, text):
-        headline, _, details = text.partition("\n")
+    def show_result(self, title, headline, lines):
         self._result_headline.setText(headline)
-        # Rich text: a tab separates the parts of a line and becomes a wide
-        # gap; the word before the colon that begins a part is bold.  (The
-        # texts never contain "<", ">" or "&".)
-        lines = []
-        for line in details.split("\n"):
-            parts = []
-            for part in line.split(u"\t"):
-                name, colon, rest = part.partition(u":")
-                parts.append(u"<b>%s:</b>%s" % (name, rest) if colon and name.isalpha() else part)
-            lines.append((u"&nbsp;" * 4).join(parts))
-        self._result_details.setText(u"<br>".join(lines))
+        # Rich text: the titles in bold, a wide gap between the parts of a
+        # line.  (The texts never contain "<", ">" or "&".)
+        self._result_details.setText(u"<br>".join(
+            (u"&nbsp;" * 4).join(u"<b>%s</b> %s" % part for part in line) for line in lines))
         self._result_window.setWindowTitle(title)
         # The figure was redrawn from scratch: forget the zoom history of the
         # previous result.

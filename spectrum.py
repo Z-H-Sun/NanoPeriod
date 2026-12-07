@@ -237,7 +237,7 @@ def power_spectrum(region):
     """
     region = np.asarray(region)
     if region.ndim != 2 or min(region.shape) < MIN_SIDE:
-        raise AnalysisError("The region must be at least %d x %d pixels." % (MIN_SIDE, MIN_SIDE))
+        raise AnalysisError(u"The region must be at least %d\u00d7%d pixels." % (MIN_SIDE, MIN_SIDE))
     height, width = region.shape
     # The window is the product of two 1-D ones, so its sums follow from
     # theirs; no full-size temporary arrays beyond what is needed.

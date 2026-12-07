@@ -253,7 +253,7 @@ class SEMImage(object):
     @classmethod
     def _checked(cls, codes, gray, colored, max_level, path, mode, texts, codes_are_rgb=True):
         if gray.ndim != 2 or min(gray.shape) < MIN_SIDE:
-            raise ImageLoadError("The image must be at least %d x %d pixels (got %s)."
+            raise ImageLoadError(u"The image must be at least %d\u00d7%d pixels (got %s)."
                                  % (MIN_SIDE, MIN_SIDE, " x ".join(str(n) for n in gray.shape[::-1])))
         return cls(np.ascontiguousarray(codes), np.ascontiguousarray(gray), colored,
                    max_level, path, mode, texts, codes_are_rgb)

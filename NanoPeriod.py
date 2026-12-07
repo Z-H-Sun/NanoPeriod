@@ -119,7 +119,7 @@ def build_parser():
     parser.add_argument("--gui", default="auto", metavar="NAME",
                         help="GUI toolkit: auto (default) or qt")
     parser.add_argument("--pixel-size", type=_pixel_size, metavar="LENGTH",
-                        help="pixel size, e.g. '1.86 nm'; overrides metadata and scale bar")
+                        help="pixel size, e.g. '1.86 nm'; overrides metadata and scalebar")
     parser.add_argument("--no-gui", action="store_true",
                         help="analyze the whole micrograph of each image and print the result")
     parser.add_argument("--figure", metavar="FILE",
@@ -169,8 +169,9 @@ def run_batch(arguments):
         try:
             image = SEMImage.load(path)
             layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+            kept = layout.content
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
-            result = spectrum.analyze(image.gray[layout.content.slices], scale.nm_per_pixel,
+            result = spectrum.analyze(image.gray[kept.slices], scale.nm_per_pixel,
                                       arguments.integration)
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
             print(u"%s: FAILED: %s" % (os.path.basename(path), error))
@@ -179,9 +180,13 @@ def run_batch(arguments):
         if arguments.pixel:
             result = result.with_pixel_size(None)
         print(u"%s: %s" % (image.name, result.summary()))
-        print(u"    image: %d x %d px; %s" % (image.width, image.height, layout.describe()))
+        removed = (u"; removed %s" % layout.describe()) if layout.has_panel else u""
+        print(u"    image: %d x %d px (%d x %d px retained)%s" % (
+            image.width, image.height, kept.width, kept.height, removed))
         print(u"    pixel size: %s" % scale.describe())
-        for note in scale.notes + result.notes:
+        for title, note in scale.notes:
+            print(u"    note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
+        for note in result.notes:
             print(u"    note: %s" % note)
         if arguments.figure:
             import plotting

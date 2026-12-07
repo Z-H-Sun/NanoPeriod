@@ -76,7 +76,7 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert NanoPeriod.main(["--no-gui", frame, "--figure", figure]) == 0
     out = capsys.readouterr().out
     assert "frame.tif: spacing 25." in out and " nm" in out        # 100 nm / 50 px / 0.08
-    assert "scale bar, 100 nm over 50 px" in out and "removed bottom panel" in out
+    assert "scalebar, 100 nm over 50 px" in out and "removed bottom panel" in out
     assert os.path.getsize(figure) > 10000
 
     assert NanoPeriod.main(["--no-gui", frame, "--pixel-size", "4 nm"]) == 0

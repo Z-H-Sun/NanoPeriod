@@ -46,11 +46,12 @@ One pixel size is assumed for both axes, like in every reader surveyed.
 """
 
 import re
+from collections import namedtuple
 
 import units
 
 __all__ = ["TAG_CZ_SEM", "TAG_CZ_SEM_UTF16", "TAG_IMAGE_DESCRIPTION",
-           "ZeissMetadata", "MetadataPixelSize", "READERS",
+           "ZeissMetadata", "MetadataPixelSize", "PixelSizeOption", "READERS",
            "decode_tag", "read_text_tags", "zeiss_pixel_size", "pixel_size_from_metadata"]
 
 TAG_CZ_SEM = 34118
@@ -213,6 +214,13 @@ class ZeissMetadata(object):
         return (int(match.group(1)), int(match.group(2))) if match else None
 
 
+#: A pixel size the metadata states (see ``MetadataPixelSize.options``):
+#: *kind* ``"precise"`` (at full precision, e.g. Zeiss's tag preamble) or
+#: ``"text"`` (as printed); *name* of the field it comes from (e.g.
+#: ``"Image Pixel Size"``); the value; and the provenance as shown to the user.
+PixelSizeOption = namedtuple("PixelSizeOption", "kind name nm_per_pixel detail")
+
+
 class MetadataPixelSize(object):
     """Outcome of a metadata reader.
 
@@ -223,12 +231,17 @@ class MetadataPixelSize(object):
         Human-readable provenance, shown to the user.
     notes : list of str
         Warnings, e.g. a mismatch between metadata and image dimensions.
+    options : list of PixelSizeOption
+        Every pixel size the metadata states, the one chosen
+        (*nm_per_pixel*) first.
     """
 
-    def __init__(self, nm_per_pixel, detail, notes=None):
+    def __init__(self, nm_per_pixel, detail, notes=None, options=None):
         self.nm_per_pixel = float(nm_per_pixel)
         self.detail = detail
         self.notes = list(notes or [])
+        self.options = list(options or [PixelSizeOption("text", u"metadata", self.nm_per_pixel,
+                                                        detail)])
 
     def __repr__(self):
         return "MetadataPixelSize(%.7g nm/px, %r)" % (self.nm_per_pixel, self.detail)
@@ -297,37 +310,43 @@ def zeiss_pixel_size(texts, shape=None):
             if image is None:
                 notes.append(u"The image width is unknown, so the metadata value could not be "
                              u"converted from SmartSEM's 1024-pixel reference frame.")
-        suffix = u"" if rescale == 1.0 else u" x %d / %d px" % (ZEISS_REFERENCE_WIDTH, shape[1])
+        suffix = u"" if rescale == 1.0 else u"\u00d7%d/%d" % (ZEISS_REFERENCE_WIDTH, shape[1])
 
         if image is not None:
             value, number_text, unit_text = image
             step = _printed_step_nm(number_text, unit_text)
-            detail = u'Zeiss metadata, "Image Pixel Size = %s %s"' % (number_text, unit_text)
+            name = u"Image Pixel Size"
+            detail = u'Zeiss metadata, "%s": %s %s' % (name, number_text, unit_text)
         elif frame is not None:
             value, number_text, unit_text = frame
             step = _printed_step_nm(number_text, unit_text) * rescale
             value *= rescale
-            detail = u'Zeiss metadata, "Pixel Size = %s %s"%s' % (number_text, unit_text, suffix)
+            name = u"Pixel Size"
+            detail = u'Zeiss metadata, "%s": %s%s %s' % (name, number_text, suffix, unit_text)
         else:
             value, step = None, None
+        options = [PixelSizeOption("text", name, value, detail)] if value is not None else []
 
         if header_nm is not None:
             precise = header_nm * rescale
+            common_text = u"tag preamble %s%s nm" % (units.format_number(header_nm, 7), suffix)
+            preamble = PixelSizeOption("precise", u"tag preamble", precise,
+                                       u"Zeiss metadata, " + common_text)
             if value is None:
-                value = precise
-                detail = u"Zeiss metadata, tag preamble %s nm%s" % (
-                    units.format_number(header_nm, 7), suffix)
+                value, detail = precise, preamble.detail
+                options.insert(0, preamble)
             elif abs(precise - value) <= step * (1 + 1e-9):
                 value = precise
-                detail += u" (full precision %s nm from the tag preamble)" \
-                    % units.format_number(precise, 7)
+                detail += u"; " + common_text
+                options.insert(0, preamble)
             else:
                 notes.append(u"The tag preamble implies %s nm/px, which disagrees with the "
                              u"named value; the named value is used."
                              % units.format_number(precise, 7))
+                options.append(preamble)
 
         notes.extend(_consistency_notes(meta, value, shape))
-        return MetadataPixelSize(value, detail, notes)
+        return MetadataPixelSize(value, detail, notes, options)
     return None
 
 
@@ -351,7 +370,7 @@ def _consistency_notes(meta, nm_per_pixel, shape):
     height, width = shape
     stored = meta.store_resolution()
     if stored is not None and stored != (width, height):
-        notes.append(u"Metadata describes a %d x %d px image but the file is %d x %d px; "
+        notes.append(u"Metadata describes a %d\u00d7%d px image but the file is %d\u00d7%d px; "
                      u"the image may have been resized or cropped, so the pixel size "
                      u"may not apply." % (stored[0], stored[1], width, height))
     field = units.parse_length(meta.value("AP_WIDTH", "Width") or "")

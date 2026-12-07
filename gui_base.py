@@ -398,13 +398,13 @@ class View(object):
         """
         raise NotImplementedError
 
-    def show_result(self, title, text):
+    def show_result(self, title, headline, lines):
         """Show (or bring to the front) the result window after its figure
-        has been redrawn.  The first line of *text* is the headline.  In the
-        other lines a tab separates two parts of a line (shown as a wide
-        gap), and a word followed by a colon at the beginning of a part
-        ("Region:", "Result:", "Note:") is shown bold.  The window has a
-        minimum size, below which the plots could not be read."""
+        has been redrawn: *title* is the window's, *headline* a line of its
+        own, and *lines* the lines below it, each a list of ``(title, text)``
+        parts ("Region:", "Result:", "Note:"), shown with a wide gap between
+        them and their titles in bold.  The window has a minimum size, below
+        which the plots could not be read."""
         raise NotImplementedError
 
     def set_result_note(self, title, text=None):
