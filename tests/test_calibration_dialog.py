@@ -800,6 +800,10 @@ def test_grey_pictures_info_layout_and_whole_left_tip(program):
                      if t is not dialog.bar_tip][0]
         assert frame_tip.text() == FRAME_TIP
         assert dialog.minimumSizeHint().width() >= frame_tip.sizeHint().width()
+        # The layout's height does not depend on its width (else Qt 5 makes
+        # the window jump taller on the first resize, and keeps it so).
+        assert not dialog.layout().hasHeightForWidth()
+        assert not dialog.info.hasHeightForWidth()
         return False
 
     in_dialog(view, act)

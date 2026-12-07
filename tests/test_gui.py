@@ -1140,11 +1140,17 @@ def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
     left, right = int(np.floor(image[:, 0].min() + 0.5)), int(np.floor(image[:, 0].max() + 0.5))
     row, column = rows // 3, columns // 2 + 20
     # Top and bottom: the very first and last row of the picture, nothing beyond.
-    assert kind(quiet[0, column]) == "frame" and kind(quiet[1, column]) == "image"
-    assert kind(quiet[-1, column]) == "frame" and kind(quiet[-2, column]) == "image"
-    # Left and right: the first and last column of the image, the surround next to it.
-    assert [kind(v) for v in quiet[row, left - 1:left + 2]] == ["surround", "frame", "image"]
-    assert [kind(v) for v in quiet[row, right - 2:right + 1]] == ["image", "frame", "surround"]
+    # (Of three neighbouring columns: a boundary between a black and a white
+    # dash may fall on a pixel, which is then grey.)
+    for edge, inside in ((0, 1), (-1, -2)):
+        assert any(kind(quiet[edge, c]) == "frame" and kind(quiet[inside, c]) == "image"
+                   for c in range(column, column + 3)), edge
+    # Left and right: the first and last column of the image, the surround next
+    # to it.  (Of three neighbouring rows, for the same reason.)
+    assert any([kind(v) for v in quiet[r, left - 1:left + 2]] == ["surround", "frame", "image"]
+               for r in range(row, row + 3))
+    assert any([kind(v) for v in quiet[r, right - 2:right + 1]] == ["image", "frame", "surround"]
+               for r in range(row, row + 3))
     hot = painted(True)
     assert [kind(v) for v in hot[row, left - 2:left + 3]] == ["dark", "orange", "orange", "dark", "image"]
     assert [kind(v) for v in hot[row, right - 3:right + 2]] == ["image", "dark", "orange", "orange", "dark"]
@@ -1158,7 +1164,9 @@ def test_frame_lies_on_the_outermost_pixels(loaded, qtbot):
     corners = panel.ax.transData.transform(panel._roi_outline.get_xy()[:4])
     scale = abs(np.diff(panel.ax.transData.transform([(0, 0), (1, 0)])[:, 0])[0])
     sides = np.hypot(*(np.roll(corners, -1, axis=0) - corners).T)
-    assert sides == pytest.approx([160 * scale - 1, 100 * scale - 1] * 2, abs=1e-6)
+    # (x and y may differ in scale by less than a screen pixel over the image,
+    # see ImagePanel._fit_view: a few hundredths of a pixel here.)
+    assert sides == pytest.approx([160 * scale - 1, 100 * scale - 1] * 2, abs=0.1)
 
 
 def test_hand_cursor_survives_the_redraw_after_a_click(loaded, qtbot):
@@ -1464,7 +1472,7 @@ def test_settling_lays_out_and_draws_once(loaded, qtbot):
     canvas.mpl_connect("draw_event",
                        lambda event: draws.append(controller.result_panel._redrawing))
     lines = []
-    for size in ((660, 800), (1400, 600), (660, 800)):
+    for size in ((660, 800), (1400, 700), (660, 800)):
         window.resize(*size)
         del draws[:]
         qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
@@ -1650,15 +1658,19 @@ def test_wheel_adds_up_small_steps(loaded):
         turn(step)
     assert seen == [] and panel._wheel == pytest.approx(0.8)
     turn(0.4)                                                 # 1.2: one notch, 0.2 left over
-    assert seen == [(1, 200, 150)] and panel._wheel == pytest.approx(0.2)
+    # (Mouse events come in whole screen pixels: the point within a pixel.)
+    assert len(seen) == 1 and seen[0][0] == 1 and panel._wheel == pytest.approx(0.2)
+    assert seen[0][1:] == pytest.approx((200, 150), abs=1.0)
     turn(2.9)                                                 # 3.1: three at once
-    assert seen[-1] == (3, 200, 150) and panel._wheel == pytest.approx(0.1)
+    assert seen[-1][0] == 3 and seen[-1][1:] == pytest.approx((200, 150), abs=1.0)
+    assert panel._wheel == pytest.approx(0.1)
     # The other way: the leftover is forgotten, not subtracted.
     turn(0.8)
     turn(-0.5)
     assert len(seen) == 2 and panel._wheel == pytest.approx(-0.5)
     turn(-0.6)
-    assert seen[-1] == (-1, 200, 150) and panel._wheel == pytest.approx(-0.1)
+    assert seen[-1][0] == -1 and seen[-1][1:] == pytest.approx((200, 150), abs=1.0)
+    assert panel._wheel == pytest.approx(-0.1)
     # So it is when the pointer leaves the canvas.
     turn(-0.7)
     panel.canvas.callbacks.process("figure_leave_event",

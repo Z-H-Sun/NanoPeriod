@@ -875,20 +875,34 @@ def _raise_spectrum_title(figure, higher):
 
 
 def _picture_estimate(figure):
-    """A rough width (inches) of the picture of the spectrum at the figure's
-    present size, from the share of its column and the proportions of the
-    part shown, without a renderer (the room the labels take is guessed);
-    ``None`` for a figure without size."""
+    """A rough estimate of the room (inches) the layout gives the picture of
+    the spectrum at the figure's present size, from the share of its column,
+    without a renderer (the room the labels take is guessed): ``(width,
+    height, proportion)``, the last the height / width of the part shown,
+    which the picture keeps within that room; ``None`` for a figure without
+    size."""
     width, height = figure.get_size_inches()
     if width <= 0 or height <= 0:
         return None
     ax = figure.nanoperiod_axes[0]
     share = getattr(figure, "nanoperiod_share", MAX_SPECTRUM_SHARE)
-    room_width, room_height = share * width - 1.45, height - 1.25
     x0, x1 = ax.get_xlim()
     y0, y1 = ax.get_ylim()
-    proportion = abs(y1 - y0) / abs(x1 - x0) if x1 != x0 else 1.0     # height / width
-    return min(room_width, room_height / proportion) if proportion > 0 else room_width
+    proportion = abs(y1 - y0) / abs(x1 - x0) if x1 != x0 else 1.0
+    return share * width - 1.45, height - 1.25, proportion
+
+
+def _picture_width(estimate, errors=(0.0, 0.0)):
+    """The width of the picture of the spectrum that fills what it can of
+    the room :func:`_picture_estimate` estimated, corrected by *errors*
+    (across, down; inches); also whether the width of the room limits it
+    (rather than the height)."""
+    room_width, room_height, proportion = estimate
+    across = room_width + errors[0]
+    if proportion <= 0:
+        return across, True
+    down = (room_height + errors[1]) / proportion
+    return min(across, down), across <= down
 
 
 def _guess_spectrum_title(figure):
@@ -896,13 +910,15 @@ def _guess_spectrum_title(figure):
     legend fit side by side.
 
     After a drawing, :func:`fit_spectrum_title` has measured what the two
-    need side by side and how wide the picture was; the picture's width at
-    the new size is then that measured width changed by as much as the
-    estimate (:func:`_picture_estimate`) changes between the two sizes, so
-    the errors of the estimate cancel out.  Before the first drawing only
-    the estimate and :data:`TITLE_AND_LEGEND_INCHES` are known, which
-    cannot know the width of the tick labels or of the texts in the font in
-    use.  A wrong guess costs a second layout and drawing:
+    need side by side, and how far the estimate of the picture's room
+    (:func:`_picture_estimate`) was off, across and down separately: the
+    picture may be limited by the width of its column at one size and by
+    the height of the window at another, and the margins the estimate
+    guesses are not equally wrong across and down.  The picture at the new
+    size is the estimate corrected by these errors.  Before the first
+    drawing only the estimate and :data:`TITLE_AND_LEGEND_INCHES` are known,
+    which cannot know the width of the tick labels or of the texts in the
+    font in use.  A wrong guess costs a second layout and drawing:
     fit_spectrum_title then moves the title.
     """
     estimate = _picture_estimate(figure)
@@ -911,10 +927,10 @@ def _guess_spectrum_title(figure):
     shown = getattr(figure, "nanoperiod_show_legend", True)
     measured = getattr(figure, "nanoperiod_title_fit", None)
     if measured is not None:
-        need, picture, then = measured
-        higher = shown and picture + (estimate - then) < need
+        need, errors = measured
+        higher = shown and _picture_width(estimate, errors)[0] < need
     else:
-        higher = shown and estimate < TITLE_AND_LEGEND_INCHES
+        higher = shown and _picture_width(estimate)[0] < TITLE_AND_LEGEND_INCHES
     _raise_spectrum_title(figure, higher)
 
 
@@ -951,14 +967,24 @@ def fit_spectrum_title(figure, renderer=None):
         higher = title.x1 + gap > box.x0
         # For the next size (_guess_spectrum_title): the width the title,
         # the gap and the legend need side by side (the title starts at the
-        # picture's left edge, the legend ends at its right edge), the
-        # picture's width, and the estimate of it at this size, in inches.
+        # picture's left edge, the legend ends at its right edge), and the
+        # errors of the estimate of the picture's room, in inches.  Only the
+        # dimension that limits the picture shows its error (the room the
+        # layout gives is not known: in Matplotlib 3.3 the axes' original
+        # position is not it); the other keeps what was learned before.
         picture = ax.get_window_extent(renderer)
         estimate = _picture_estimate(figure)
         if estimate is not None and picture.width > 0:
             need = (title.x1 - picture.x0) + gap + (picture.x1 - box.x0)
-            figure.nanoperiod_title_fit = (need / figure.dpi, picture.width / figure.dpi,
-                                           estimate)
+            measured = getattr(figure, "nanoperiod_title_fit", None)
+            across, down = measured[1] if measured is not None else (0.0, 0.0)
+            drawn = picture.width / figure.dpi
+            room_width, room_height, proportion = estimate
+            if _picture_width(estimate, (across, down))[1]:
+                across = drawn - room_width
+            else:
+                down = drawn * proportion - room_height
+            figure.nanoperiod_title_fit = (need / figure.dpi, (across, down))
     if higher == getattr(figure, "nanoperiod_title_raised", None):
         return False
     _raise_spectrum_title(figure, higher)

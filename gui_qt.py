@@ -740,6 +740,34 @@ class _Separator(QtWidgets.QWidget):
             painter.end()
 
 
+class _WrappedLabel(QtWidgets.QLabel):
+    """A label that wraps its words within a fixed *width*, and is exactly as
+    high as its text needs there, without telling the layout that its height
+    depends on its width.
+
+    (A word-wrapping QLabel does tell it, which makes the whole window's
+    layout "height for width"; Qt 5 then takes that height, computed from
+    the preferred heights of everything, canvases included, as the minimum
+    height on the first resize, and the window jumps taller and cannot be
+    made lower again.)"""
+
+    def __init__(self, width):
+        super(_WrappedLabel, self).__init__()
+        self._width = int(width)
+        self.setWordWrap(True)
+        self.setFixedWidth(self._width)
+
+    def hasHeightForWidth(self):
+        return False
+
+    def setText(self, text):
+        super(_WrappedLabel, self).setText(text)
+        # (Measured without the height fixed before, which would bound it.)
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)                 # QWIDGETSIZE_MAX
+        self.setFixedHeight(max(0, self.heightForWidth(self._width)))
+
+
 class _Tip(QtWidgets.QLabel):
     """A line or two of help under a picture, in its colors (bright on its
     dark background), always exactly *lines* lines high: it never wraps.
@@ -864,9 +892,7 @@ class _CalibrationDialog(QtWidgets.QDialog):
         frame_tip = _Tip(FRAME_TIP, 2, elide=False)
         frame_group, frame_place = _picture_group(frame_tip)
         layout.addWidget(frame_group, 1)
-        self.info = QtWidgets.QLabel()
-        self.info.setWordWrap(True)
-        self.info.setFixedWidth(self.SIDE_WIDTH)
+        self.info = _WrappedLabel(self.SIDE_WIDTH)
         self.info.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
         self.info.setTextInteractionFlags(qt.qt_enum("TextInteractionFlag",
                                                      "TextSelectableByMouse"))
