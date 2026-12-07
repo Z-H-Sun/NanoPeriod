@@ -46,7 +46,12 @@ Turned images
 An image turned by a multiple of 90 degrees has its panel on another side,
 with the text upside down or running up or down.  A panel wider than high
 is therefore read as it is and, failing that, upside down; one higher than
-wide turned by a quarter either way.  The pixels are only rearranged
+wide turned by a quarter either way; the remaining two ways are tried last,
+for a bar drawn upright in a panel on the side of the image.  A label above
+or below the bar may also be turned by a quarter against it (a column of
+glyphs over the bar).  Every label is read in all the orientations it may
+have, mirror images included, and the reading most similar to the
+prototypes wins (see ``_read_label``).  The pixels are only rearranged
 (``np.rot90``), so the bar's length is measured exactly as in an upright
 image.  An image turned by another angle is not handled.
 """
@@ -94,9 +99,12 @@ class ScaleBar(object):
     label_rect : Rect or None
         Where the label was found.
     quarter_turns : int
-        How the panel was turned to read it, in quarter turns
-        counter-clockwise (``np.rot90``): 0 as stored, 2 for an image that is
-        upside down, 1 or 3 for one lying on its side.
+        How the panel was turned to find the bar, in quarter turns
+        counter-clockwise (``np.rot90``): 0 or 2 for a bar along the panel
+        of an upright or upside-down image, 1 or 3 for one lying on its
+        side.  The label is read in whatever orientation it has in that
+        panel (see ``_read_label``), so an upside-down label is read without
+        turning the panel again.
     """
 
     def __init__(self, x0, x1, y, rect, capped, label=None, label_rect=None, quarter_turns=0):
@@ -370,20 +378,57 @@ def _label_clusters(text, zone, anchor):
         mask = mask[rows[0]:rows[-1] + 1]
         found.append((mask, Rect(x0 + left, y0 + band[0] + rows[0],
                                  x0 + right, y0 + band[0] + rows[-1] + 1)))
+    if placement in ("above", "below"):
+        found.extend(_turned_label_clusters(window, (y0, x0), (lo, hi), placement))
     return found
 
 
-def _search_zones(box, shape):
-    """Zones around a bar in which the label may be, most likely first."""
+def _turned_label_clusters(window, origin, extent, placement):
+    """Labels turned by a quarter above or below a bar: columns of glyphs
+    over the bar, the group of glyphs nearest to the bar in each.  Glyphs
+    belong together while the gap between them stays below the width of
+    the column (the height of the turned text).  See :func:`_label_clusters`;
+    *origin* is the window's corner ``(y0, x0)``, *extent* the bar's
+    horizontal extent in the window."""
+    y0, x0 = origin
+    lo, hi = extent
+    found = []
+    for left, right in _runs(window.any(axis=0)):
+        if right - left < 4 or left >= hi or right <= lo:
+            continue
+        spans = _runs(window[:, left:right].any(axis=1))
+        clusters = [[int(spans[0][0]), int(spans[0][1])]]
+        for start, stop in spans[1:]:
+            if start - clusters[-1][1] <= right - left:
+                clusters[-1][1] = int(stop)
+            else:
+                clusters.append([int(start), int(stop)])
+        top, bottom = clusters[-1] if placement == "above" else clusters[0]
+        mask = window[top:bottom, left:right]
+        columns = np.flatnonzero(mask.any(axis=0))
+        mask = mask[:, columns[0]:columns[-1] + 1]
+        found.append((mask, Rect(x0 + left + columns[0], y0 + top,
+                                 x0 + left + columns[-1] + 1, y0 + bottom)))
+    return found
+
+
+def _search_zones(box, shape, line=None):
+    """Zones around a bar in which the label may be, most likely first.
+
+    Above and below the bar they reach to its *line* (the row of its
+    centre, if given) rather than to its box: a label may reach between the
+    end ticks.  (The bar itself is not part of the ink searched.)
+    """
     panel_height, panel_width = shape
     by0, by1 = box[0].start, box[0].stop
     bx0, bx1 = box[1].start, box[1].stop
     pad = max(bx1 - bx0, 3 * (by1 - by0), 40)
     wide = (max(0, bx0 - pad), min(panel_width, bx1 + pad))
     reach = max(2 * (by1 - by0), 24)
+    above, below = (by0, by1) if line is None else (int(line), int(line) + 1)
     return [
-        ((0, by0, wide[0], wide[1]), (bx0, bx1, "above")),
-        ((by1, panel_height, wide[0], wide[1]), (bx0, bx1, "below")),
+        ((0, above, wide[0], wide[1]), (bx0, bx1, "above")),
+        ((below, panel_height, wide[0], wide[1]), (bx0, bx1, "below")),
         ((max(0, by0 - reach), min(panel_height, by1 + reach), bx1, min(panel_width, bx1 + 4 * pad)),
          (bx0, bx1, "beside")),
         ((max(0, by0 - reach), min(panel_height, by1 + reach), max(0, bx0 - 4 * pad), bx0),
@@ -415,8 +460,10 @@ def find_scalebar(image, layout, classifier=None):
     for panel in layout.panels:
         # A wide panel is read as it is, else upside down; a tall one turned
         # by a quarter either way.  (The image may have been turned by a
-        # multiple of 90 degrees; the bar's length does not change.)
-        turns = (0, 2) if panel.rect.width >= panel.rect.height else (1, 3)
+        # multiple of 90 degrees; the bar's length does not change.)  The
+        # other two ways come last, for a bar drawn across a tall panel or
+        # along a wide one.
+        turns = (0, 2, 1, 3) if panel.rect.width >= panel.rect.height else (1, 3, 0, 2)
         for quarter_turns in turns:
             bar, rank = _read_panel(image, panel, quarter_turns, classifier)
             if rank > best_rank:
@@ -454,9 +501,9 @@ def _read_panel(image, panel, quarter_turns, classifier):
     for candidate in candidates[:MAX_CANDIDATES]:
         text = writing & (labels != candidate["label"])
         reading, label_rect = None, None
-        for zone, anchor in _search_zones(candidate["box"], ink.shape):
+        for zone, anchor in _search_zones(candidate["box"], ink.shape, candidate["y"]):
             for mask, rect in _label_clusters(text, zone, anchor):
-                attempt = glyphs.read_label(mask, classifier)
+                attempt = _read_label(mask, classifier)
                 if attempt is None:
                     continue
                 if reading is None or (attempt.confident and not reading.confident):
@@ -479,6 +526,40 @@ def _read_panel(image, panel, quarter_turns, classifier):
         if best_rank == 2:
             break
     return best, best_rank
+
+
+#: Orientations in which a label is read (see _read_label): as it is, upside
+#: down and mirrored either way, and for a label taller than wide also
+#: turned by a quarter either way and mirrored.
+_LABEL_VIEWS = (
+    lambda m: m, lambda m: m[::-1, ::-1], lambda m: m[::-1], lambda m: m[:, ::-1],
+)
+_TALL_LABEL_VIEWS = (
+    lambda m: np.rot90(m, 1), lambda m: np.rot90(m, 3),
+    lambda m: np.rot90(m, 1)[::-1], lambda m: np.rot90(m, 1)[:, ::-1],
+)
+
+
+def _read_label(mask, classifier):
+    """Read a label in every orientation it may have and keep the best
+    reading: confident before doubtful, then the most similar to the
+    prototypes (:attr:`glyphs.LabelReading.similarity`).
+
+    A label may run across its bar rather than along it (a quarter turn),
+    and the image may be a mirror image.  Mirrored text can read as
+    something else, even confidently: "nm" turned upside down looks like
+    "µm".  Such a misreading is always much less similar to the prototypes
+    than the true reading of the same ink (0.41 to 0.61 against 0.66 to
+    0.91 on the sample images), so every orientation is read and compared.
+    """
+    views = _LABEL_VIEWS + (_TALL_LABEL_VIEWS if mask.shape[0] > mask.shape[1] else ())
+    best = None
+    for view in views:
+        reading = glyphs.read_label(np.ascontiguousarray(view(mask)), classifier)
+        if reading is not None and (best is None or (reading.confident, reading.similarity)
+                                    > (best.confident, best.similarity)):
+            best = reading
+    return best
 
 
 def _turned_back(rect, quarter_turns, shape):

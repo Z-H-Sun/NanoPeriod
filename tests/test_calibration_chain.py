@@ -380,7 +380,7 @@ def test_scalebar_of_a_turned_image(turns):
     bar = scalebar.find_scalebar(image, databar.analyze_layout(image.codes))
     assert bar is not None and bar.label is not None and bar.label.confident
     assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(48.0)
-    assert bar.quarter_turns == (4 - turns) % 4              # turned back to be read
+    assert bar.quarter_turns == turns % 2                    # turned so that the bar is across
     # Its box in the frame: the upright box, turned along with the image.
     for rect, upright_rect in ((bar.rect, first.rect), (bar.label_rect, first.label_rect)):
         mask = np.zeros(frame.shape[:2], dtype=bool)
@@ -401,7 +401,91 @@ def test_turned_sample():
     assert layout.content == Rect(0, 66, 1024, 768)          # the panel is at the top
     bar = scalebar.find_scalebar(image, layout)
     assert bar.label.text == u"50 nm" and bar.label.confident and bar.length_px == 67.0
-    assert bar.quarter_turns == 2
+    assert bar.quarter_turns == 0                            # the label is read upside down
+
+
+def _tall_panel(turned_label):
+    """A micrograph with its panel on the right, its other text running down,
+    but its bar drawn upright; the label upright too, or turned like the
+    other text (*turned_label*)."""
+    from PIL import ImageDraw, ImageFont
+    font = ImageFont.truetype(synthetic.FONT, 16)
+    panel = Image.new("RGB", (80, 420), (255, 255, 255))
+    draw = ImageDraw.Draw(panel)
+    draw.fontmode = "1"
+    draw.line([(0, 0), (0, 419)], fill=(0, 0, 0))            # frame line on the micrograph's side
+    for x in (11, 59):                                          # ticks 48 px apart (centres)
+        draw.rectangle([x, 82, x + 1, 98], fill=(0, 160, 0))
+    draw.rectangle([11, 89, 60, 90], fill=(0, 160, 0))
+    text = Image.new("RGB", (220, 20), (255, 255, 255))
+    words = ImageDraw.Draw(text)
+    words.fontmode = "1"
+    words.text((0, 0), u"EHT =  3.00 kV", fill=(0, 0, 0), font=font)
+    panel.paste(text.rotate(-90, expand=True), (40, 160))
+    if turned_label:
+        label = Image.new("RGB", (60, 20), (255, 255, 255))
+        writing = ImageDraw.Draw(label)
+        writing.fontmode = "1"
+        writing.text((0, 0), u"200 nm", fill=(0, 0, 0), font=font)
+        panel.paste(label.rotate(-90, expand=True), (30, 10))
+    else:
+        draw.text((14, 60), u"200 nm", fill=(0, 0, 0), font=font)
+    micro = np.repeat(synthetic.noise((420, 400), seed=6).astype(np.uint8)[..., None], 3, axis=2)
+    image = SEMImage.from_array(np.hstack([micro, np.asarray(panel)]))
+    return image, databar.analyze_layout(image.codes)
+
+
+@pytest.mark.parametrize("turned_label", [False, True])
+def test_scalebar_across_a_tall_panel(turned_label):
+    """A bar drawn upright in a panel on the side of the image is found as
+    well, with its label upright or turned like the panel's other text."""
+    image, layout = _tall_panel(turned_label)
+    assert layout.panels and layout.panels[0].rect.height > layout.panels[0].rect.width
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar is not None and bar.label is not None and bar.label.confident
+    assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(48.0)
+    assert bar.quarter_turns == 0 and bar.rect.width > bar.rect.height
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+def test_scalebar_of_a_mirrored_image(turns, mirror):
+    """A mirror image, turned or not: the label is read mirrored back.
+    Read as it is, "nm" mirrored upside down would pass for "µm", which
+    must not win."""
+    micro = synthetic.noise((220, 420), seed=5)
+    frame = synthetic.compose(micro, synthetic.render_panel(420, label=u"200 nm", bar_pixels=48))
+    frame = np.rot90(frame[:, ::-1] if mirror else frame, turns)
+    image = SEMImage.from_array(np.ascontiguousarray(frame))
+    bar = scalebar.find_scalebar(image, databar.analyze_layout(image.codes))
+    assert bar is not None and bar.label is not None and bar.label.confident
+    assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(48.0)
+
+
+@pytest.mark.parametrize("index", [1, 2, 3])
+def test_turned_samples_on_the_side(index):
+    """``rot_test90-1/2/3.png``: the panel on the right; the bar and its label
+    turned with it, both upright (the label mirrored), or the bar upright and
+    the label turned.  Also turned further and mirrored (skipped if absent)."""
+    import os
+    from conftest import SAMPLE_DIR
+    path = os.path.join(SAMPLE_DIR, "rot_test90-%d.png" % index)
+    if not os.path.exists(path):
+        pytest.skip("sample image %s is not available" % os.path.basename(path))
+    image = SEMImage.load(path)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar.label.text == u"100 nm" and bar.label.confident and bar.length_px == 57.0
+    assert bar.quarter_turns == (1 if index == 1 else 0)
+    rgb = image.rgb()
+    for mirror in (False, True):
+        for turns in range(4):
+            variant = SEMImage.from_array(np.ascontiguousarray(
+                np.rot90(rgb[:, ::-1] if mirror else rgb, turns)))
+            bar = scalebar.find_scalebar(variant, databar.analyze_layout(
+                variant.codes, variant.gray, variant.max_level))
+            assert (bar.label.text, bar.label.confident, bar.length_px) == (u"100 nm", True, 57.0), \
+                (mirror, turns)
 
 
 def test_label_reader_refuses_what_is_not_a_label():

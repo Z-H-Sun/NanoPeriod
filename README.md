@@ -38,13 +38,15 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Open...** (Ctrl+O), or drop a file | load an image; the whole micrograph is selected |
 | drag on the image | draw a new upright region |
 | ... holding Shift | constrain it to a square |
-| drag a corner | resize (the opposite corner stays put) |
+| drag a corner handle | resize (the opposite corner stays put) |
 | ... holding Shift | constrain it to a square |
-| drag a side | move that side (the opposite side stays put) |
-| Shift + drag a side | rotate about the center |
+| drag the handle in the middle of a side | move that side (the opposite side stays put) |
+| Shift + drag the handle in the middle of a side | rotate about the center |
+| drag the outline elsewhere | move the region (it stays within the view) |
 | drag with the right button, or Alt + drag (easier on a touchpad) | draw a measuring line (replaces the old one); its length and angle appear below the image |
 | ... holding Shift | keep the line horizontal or vertical |
 | drag an end of the line (either button) | move that end |
+| drag the line elsewhere (either button) | move the whole line (it stays within the view) |
 | double-click the line (either button) | remove it |
 | double-click the outline of the region (either button) | zoom in: show the region alone, upright, as large as the window allows |
 | double-click anywhere else (either button) | show the whole micrograph again (the former view stays selected) |
@@ -71,9 +73,9 @@ positive from "to the right", as usual for directions.
 Above the image: the pixel size in use and where it comes from (**Scale**),
 the scale bar that was found and how far it is from that pixel size
 (**Scalebar**), the size of what is displayed (**Viewport**) and of the file
-(**Original**). The viewport is the whole micrograph, or the region that was
-zoomed into; everything works the same in a zoomed view, including zooming
-in further.
+(**Original**). The viewport is the whole micrograph (marked "(full image)"),
+or the region that was zoomed into; everything works the same in a zoomed
+view, including zooming in further.
 
 Shift means "square" whenever a corner is dragged, and it is followed live:
 pressing it during the drag snaps the region to a square under the pointer,
@@ -187,7 +189,7 @@ Each step is documented in detail at the top of its module.
 | Loading | `sem_image.py` | Palette indices are translated through the palette: SmartSEM replaces some entries of the gray ramp by annotation colors, so an index is not a gray level. |
 | Pixel size from metadata | `metadata.py` | TIFF tag 34118. `Image Pixel Size` describes the saved picture. `Pixel Size` and the numeric preamble refer to a 1024-pixel-wide frame and are rescaled by 1024 / image width; the preamble then supplies seven significant digits. |
 | Annotation panel | `databar.py` | A panel is a band of one gray level (exactly as saved by the instrument, within a few levels after JPEG compression, the noise being measured on the panel itself) with sharp straight edges and text on it, wherever it is and whatever its color. Uniformity is judged over windows of at least three 8 x 8 compression blocks, because compression smooths a quiet micrograph within single blocks; smooth parts of the micrograph are told apart by the edges and by the text, since the scale bar and the information texts always lie on the panel. The largest rectangle avoiding the panels is the micrograph. |
-| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), drawn in one color (allowing for compression noise), measured between the tick centers; the label is the nearest text cluster. An image turned by 90, 180 or 270 degrees is read too: a panel wider than high is read as it is and else upside down, a higher one turned a quarter either way; the pixels are only rearranged, so the length is measured as exactly as upright. |
+| Scale bar | `scalebar.py` | A line with two end ticks (or a solid bar), drawn in one color (allowing for compression noise), measured between the tick centers; the label is the nearest text cluster. Images turned by 90, 180 or 270 degrees and mirror images are read too, as are bars drawn across a panel on the side of the image and labels turned against their bar: the panel is tried in all four quarter turns, and each label is read in every orientation it may have, mirrored ones included. The reading most similar to the reader's prototypes wins, because mirrored text can pass for other text: "nm" mirrored upside down looks like "µm", and is even read confidently that way, but it is always much less similar than the true reading. The pixels are only rearranged, so the length is measured as exactly as upright. |
 | Label reading | `glyphs.py` | A small built-in reader for `<number> <unit>`: a softmax classifier decides, prototype matching verifies, a grammar and a mild round-number prior combine the glyphs. Doubtful readings are flagged, not trusted. |
 | Calibration | `calibration.py` | user value > metadata > scale bar > none (pixels); metadata and scale bar are cross-checked. |
 | Display | `display.py` | As saved, or a linear stretch between the 0.175 % and 99.825 % percentiles. |
