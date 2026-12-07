@@ -62,8 +62,8 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
-           "fit_spectrum_title", "settle_layout", "note_picture", "NOTE_BOX", "NOTE_TEXT",
-           "NOTE_SIZES"]
+           "fit_spectrum_title", "settle_layout", "defer_layout", "keep_layout",
+           "note_picture", "NOTE_BOX", "NOTE_TEXT", "NOTE_SIZES"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -742,7 +742,7 @@ def heading(result, name=None):
     return u"%s: %s" % (name, text) if name else text
 
 
-def adapt_layout(figure):
+def adapt_layout(figure, settle=True):
     """Adapt a result figure to its size.  Call this again whenever the
     figure has changed its size.
 
@@ -755,11 +755,12 @@ def adapt_layout(figure):
     * The legend of the profile goes to the corner where it covers the least
       of the curves, and is set more tightly in a small plot.
     * The title of the spectrum stands on the line of its legend or one line
-      higher, as last measured by :func:`fit_spectrum_title` after a drawing
-      (which depends on the sizes of texts as drawn), or as guessed the first
-      time.
+      higher, as predicted for this size from what :func:`fit_spectrum_title`
+      measured after the last drawing (which depends on the sizes of texts as
+      drawn), or as guessed the first time (:func:`_guess_spectrum_title`).
     * Then the figure is laid out once and the layout kept
-      (:func:`settle_layout`).
+      (:func:`settle_layout`), or, if not *settle*, by the next drawing
+      (:func:`defer_layout`; :func:`keep_layout` must follow that drawing).
 
     The sizes of texts and plots are estimates (no renderer is needed), which
     is good enough for these decisions.
@@ -776,12 +777,11 @@ def adapt_layout(figure):
     profile_axes.nanoperiod_place_legend(max((1.0 - share) * width - 1.0, 0.1),
                                          max(height - 1.35, 0.1))
     style_legends(figure)
-    raised = getattr(figure, "nanoperiod_title_raised", None)
-    if raised is None:
-        _guess_spectrum_title(figure)
+    _guess_spectrum_title(figure)
+    if settle:
+        settle_layout(figure)
     else:
-        _raise_spectrum_title(figure, raised)
-    settle_layout(figure)
+        defer_layout(figure)
 
 
 def settle_layout(figure):
@@ -819,6 +819,47 @@ def settle_layout(figure):
         ax.apply_aspect()
 
 
+def defer_layout(figure):
+    """Have the next drawing of a result figure lay it out, instead of
+    laying it out now as :func:`settle_layout` does; call
+    :func:`keep_layout` after that drawing, which keeps the layout.
+
+    The layout then runs inside the drawing, with its renderer: the texts
+    are measured once for both.  And if the drawing does not come (the
+    canvas of the result window skips the drawing for a size that is
+    already gone while the window is still being resized), neither does
+    the layout, which takes as long as the drawing itself.
+    """
+    if hasattr(figure, "get_layout_engine"):                    # Matplotlib 3.6 and later
+        engine = getattr(figure, "nanoperiod_layout", None)
+        if engine is None:
+            engine = figure.get_layout_engine()
+            if engine is None or not type(engine).__name__.startswith("Constrained"):
+                return
+            figure.nanoperiod_layout = engine
+        figure.set_layout_engine(engine)
+    else:                                                       # earlier: a flag
+        if not (figure.get_constrained_layout() or getattr(figure, "nanoperiod_layout", None)):
+            return
+        figure.nanoperiod_layout = True                         # see draw_result
+        enable_constrained_layout(figure)
+    figure.nanoperiod_deferred = True
+
+
+def keep_layout(figure):
+    """After a drawing of the figure: keep the layout that drawing made, if
+    :func:`defer_layout` had asked for one (the automatic layout is switched
+    off again, as :func:`settle_layout` does).  Returns whether it had."""
+    if not getattr(figure, "nanoperiod_deferred", False):
+        return False
+    figure.nanoperiod_deferred = False
+    if hasattr(figure, "get_layout_engine"):
+        figure.set_layout_engine("none")
+    else:
+        figure.set_constrained_layout(False)
+    return True
+
+
 def _spectrum_title(ax):
     """The title of the spectrum: Matplotlib's left title of its axes."""
     return getattr(ax, "_left_title", ax.title)
@@ -833,24 +874,48 @@ def _raise_spectrum_title(figure, higher):
     figure.nanoperiod_title_raised = bool(higher)
 
 
-def _guess_spectrum_title(figure):
-    """A first guess, before anything has been drawn, whether the title of
-    the spectrum and its legend fit side by side: from the size of the
-    figure and the proportions of the spectrum.  The guess cannot know the
-    width of the tick labels or of the texts in the font in use;
-    :func:`fit_spectrum_title` measures them once the figure is drawn."""
+def _picture_estimate(figure):
+    """A rough width (inches) of the picture of the spectrum at the figure's
+    present size, from the share of its column and the proportions of the
+    part shown, without a renderer (the room the labels take is guessed);
+    ``None`` for a figure without size."""
     width, height = figure.get_size_inches()
     if width <= 0 or height <= 0:
-        return
+        return None
     ax = figure.nanoperiod_axes[0]
     share = getattr(figure, "nanoperiod_share", MAX_SPECTRUM_SHARE)
     room_width, room_height = share * width - 1.45, height - 1.25
     x0, x1 = ax.get_xlim()
     y0, y1 = ax.get_ylim()
     proportion = abs(y1 - y0) / abs(x1 - x0) if x1 != x0 else 1.0     # height / width
-    picture = min(room_width, room_height / proportion) if proportion > 0 else room_width
-    _raise_spectrum_title(figure, picture < TITLE_AND_LEGEND_INCHES
-                          and getattr(figure, "nanoperiod_show_legend", True))
+    return min(room_width, room_height / proportion) if proportion > 0 else room_width
+
+
+def _guess_spectrum_title(figure):
+    """Decide before the drawing whether the title of the spectrum and its
+    legend fit side by side.
+
+    After a drawing, :func:`fit_spectrum_title` has measured what the two
+    need side by side and how wide the picture was; the picture's width at
+    the new size is then that measured width changed by as much as the
+    estimate (:func:`_picture_estimate`) changes between the two sizes, so
+    the errors of the estimate cancel out.  Before the first drawing only
+    the estimate and :data:`TITLE_AND_LEGEND_INCHES` are known, which
+    cannot know the width of the tick labels or of the texts in the font in
+    use.  A wrong guess costs a second layout and drawing:
+    fit_spectrum_title then moves the title.
+    """
+    estimate = _picture_estimate(figure)
+    if estimate is None:
+        return
+    shown = getattr(figure, "nanoperiod_show_legend", True)
+    measured = getattr(figure, "nanoperiod_title_fit", None)
+    if measured is not None:
+        need, picture, then = measured
+        higher = shown and picture + (estimate - then) < need
+    else:
+        higher = shown and estimate < TITLE_AND_LEGEND_INCHES
+    _raise_spectrum_title(figure, higher)
 
 
 def fit_spectrum_title(figure, renderer=None):
@@ -882,7 +947,18 @@ def fit_spectrum_title(figure, renderer=None):
             box = legend.get_window_extent(renderer)
         except (RuntimeError, TypeError, AttributeError):       # not drawn yet
             return False
-        higher = title.x1 + TITLE_LEGEND_GAP * figure.dpi / 72.0 > box.x0
+        gap = TITLE_LEGEND_GAP * figure.dpi / 72.0
+        higher = title.x1 + gap > box.x0
+        # For the next size (_guess_spectrum_title): the width the title,
+        # the gap and the legend need side by side (the title starts at the
+        # picture's left edge, the legend ends at its right edge), the
+        # picture's width, and the estimate of it at this size, in inches.
+        picture = ax.get_window_extent(renderer)
+        estimate = _picture_estimate(figure)
+        if estimate is not None and picture.width > 0:
+            need = (title.x1 - picture.x0) + gap + (picture.x1 - box.x0)
+            figure.nanoperiod_title_fit = (need / figure.dpi, picture.width / figure.dpi,
+                                           estimate)
     if higher == getattr(figure, "nanoperiod_title_raised", None):
         return False
     _raise_spectrum_title(figure, higher)

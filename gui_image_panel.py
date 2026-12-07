@@ -107,20 +107,21 @@ __all__ = ["ImagePanel"]
 
 #: Pick radius around corners, sides and line ends, in screen pixels.
 HANDLE_PIXELS = 9
+#: The square handles on corners, sides and line ends: size and width of
+#: their edge, in points.
+HANDLE_SIZE = 7
+HANDLE_EDGE = 1.0
 #: How far (points) the handles reach beyond the points the outlines are
 #: drawn through (corners and middles of the frame, ends of the line).  Only
 #: the part of the canvas around those points is repainted during a drag
 #: (ImagePanel._outline_box), so anything reaching farther would leave bits
 #: of itself behind on the screen.  The handles are squares centred on the
-#: points, HANDLE_SIZE wide, so they reach half of that plus half their
-#: edge: 4 pt.  8 pt leaves room to spare, e.g. for larger handles, at a
-#: cost of a few microseconds per step.  (The width of the bold border is
-#: added separately, from HOT_BORDER_WIDTH.)
-OUTLINE_MARGIN_POINTS = 8.0
-#: The square handles on corners, sides and line ends: size and width of
-#: their edge, in points.
-HANDLE_SIZE = 7
-HANDLE_EDGE = 1.0
+#: points, so they reach half their size plus half their edge (the edge is
+#: stroked on the square's outline), with OUTLINE_SPARE_POINTS to spare.
+#: (The width of the bold border is added separately, from
+#: HOT_BORDER_WIDTH, and two pixels for rounding and smoothing.)
+OUTLINE_SPARE_POINTS = 1.0
+OUTLINE_MARGIN_POINTS = 0.5 * (HANDLE_SIZE + HANDLE_EDGE) + OUTLINE_SPARE_POINTS
 #: Colours of the canvas surround and of the outlines.
 BACKGROUND = "#2e2e2e"
 HOT_COLOR = "#ffb000"               # under the pointer or being dragged

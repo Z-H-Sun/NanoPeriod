@@ -1370,8 +1370,9 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
         assert shown.center().x() == pytest.approx(canvas.width() / 2.0, abs=2)
         assert shown.center().y() == pytest.approx(canvas.height() / 2.0, abs=2)
     assert draws == []
-    qtbot.wait(_LazyCanvas.SETTLE_MS + 250)
-    assert canvas._picture is None and draws.count(False) == 1, draws
+    qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
+    qtbot.wait(100)
+    assert draws.count(False) == 1, draws
     assert tuple(figure.bbox.size) == pytest.approx(
         (canvas.width() * ratio, canvas.height() * ratio), abs=1)
 
@@ -1385,6 +1386,71 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
     assert tuple(figure.bbox.size) == pytest.approx(
         (canvas.width() * ratio, canvas.height() * ratio), abs=1)
     assert figure.get_axes()[1].get_xscale() == "log"
+
+
+def test_resizing_on_after_the_size_settled(loaded, qtbot):
+    """The size settles while the window is still being resized (the button
+    held at the smallest size, say), and the resize goes on before the
+    figure has been drawn: the canvas shows the last drawing, not the empty
+    renderer the layout made for the new size, and the drawing asked for
+    at the settled size is skipped; only the next settling draws."""
+    controller, view, panel = loaded
+    canvas, window = show_result(view, qtbot), view._result_window
+    draws = []
+    canvas.mpl_connect("draw_event",
+                       lambda event: draws.append(controller.result_panel._redrawing))
+    window.resize(1180, 500)
+    qtbot.wait(40)
+    assert canvas._picture is not None
+    canvas._settle.stop()
+    canvas._settled()                       # as the countdown does
+    # Measuring text at the new size (as the layout does) gives the canvas
+    # a new, empty renderer.
+    assert canvas.get_renderer() is not canvas._shown
+    window.resize(1180, 700)                # before the drawing it asked for
+    picture = canvas._picture.toImage()
+    middle = picture.copy(picture.width() // 4, picture.height() // 4,
+                          picture.width() // 2, picture.height() // 2)
+    colors = set(middle.pixel(x, y) for x in range(0, middle.width(), 7)
+                 for y in range(0, middle.height(), 7))
+    assert len(colors) > 20                 # the drawing, not a blank picture
+    qtbot.wait(40)
+    assert draws == [] and canvas._picture is not None
+    qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
+    qtbot.wait(100)
+    assert draws.count(False) == 1, draws
+
+    # New contents during a resize: drawn once, not once more when idle.
+    window.resize(1180, 560)
+    qtbot.wait(40)
+    del draws[:]
+    canvas.draw()
+    qtbot.wait(100)
+    assert draws.count(False) == 1, draws
+
+
+def test_settling_lays_out_and_draws_once(loaded, qtbot):
+    """When the size settles, the layout runs in the drawing that follows
+    (not before it), and the title of the spectrum is put on the right line
+    beforehand, from what the last drawing measured: one drawing, also when
+    the title changes its line between a tall, narrow window and a wide
+    one."""
+    controller, view, panel = loaded
+    canvas, window = show_result(view, qtbot), view._result_window
+    figure = canvas.figure
+    draws = []
+    canvas.mpl_connect("draw_event",
+                       lambda event: draws.append(controller.result_panel._redrawing))
+    lines = []
+    for size in ((660, 800), (1400, 600), (660, 800)):
+        window.resize(*size)
+        del draws[:]
+        qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
+        qtbot.wait(100)
+        assert draws == [False], (size, draws)            # no second drawing for the title
+        assert not getattr(figure, "nanoperiod_deferred", False)  # the layout is kept
+        lines.append(figure.nanoperiod_title_raised)
+    assert lines == [True, False, True]                   # the title did change its line
 
 
 def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):

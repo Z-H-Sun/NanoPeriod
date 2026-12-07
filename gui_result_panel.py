@@ -176,9 +176,11 @@ class ResultPanel(object):
     def _on_resize(self, event):
         """The figure has a new size: adapt the widths of the two plots and
         the legend of the profile (the title of the spectrum follows when
-        the figure has been drawn, see _on_draw)."""
+        the figure has been drawn, see _on_draw).  The layout itself is left
+        to the drawing that follows (see plotting.defer_layout): while the
+        window is still being resized, that drawing may never come."""
         self._targets = None
-        plotting.adapt_layout(self.figure)
+        plotting.adapt_layout(self.figure, settle=False)
 
     def _on_draw(self, event):
         """The figure has been drawn on the screen: if the title of the
@@ -201,6 +203,7 @@ class ResultPanel(object):
         if renderer is None or get_renderer is None or renderer is not get_renderer() \
                 or self.canvas.is_saving():
             return
+        plotting.keep_layout(self.figure)       # the layout this drawing made
         if not self._redrawing and plotting.fit_spectrum_title(self.figure, renderer):
             plotting.settle_layout(self.figure)     # room for the title on its new line
             self._redrawing = True

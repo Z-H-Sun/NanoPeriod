@@ -255,6 +255,8 @@ class _LazyCanvas(qt.FigureCanvas):
     def __init__(self, figure):
         super(_LazyCanvas, self).__init__(figure)
         self._picture = None                    # the last picture, while resizing
+        self._shown = None                      # renderer of the last drawing (_last_picture)
+        self._settle_draw = False               # the drawing _settled asked for is to come
         self._note = None                       # (title, text) over the figure (set_note)
         self._note_pictures = {}                # (note, font, dpi) -> QImage
         self._settle = QtCore.QTimer(self)
@@ -305,10 +307,20 @@ class _LazyCanvas(qt.FigureCanvas):
         painter.end()
 
     def _last_picture(self):
-        """What the canvas shows now, as a pixmap; ``None`` before the first
-        drawing (or where the picture cannot be converted)."""
+        """What the canvas shows now, as a pixmap: the picture of the last
+        drawing; ``None`` before the first drawing (or where the picture
+        cannot be converted).
+
+        It is taken from the renderer that made that drawing, not from the
+        canvas's renderer at the time: measuring text at a new size (the
+        layout does so when the size has settled) gives the canvas a new,
+        empty renderer until the next drawing, and a resize in between
+        would show an empty picture.
+        """
+        if self._shown is None:
+            return None
         try:
-            buffer = self.buffer_rgba()
+            buffer = self._shown.buffer_rgba()
             height, width = buffer.shape[:2]
             image = QtGui.QImage(bytes(buffer), width, height, 4 * width,
                                  _RGBA8888)
@@ -351,21 +363,40 @@ class _LazyCanvas(qt.FigureCanvas):
         return QtCore.QRect((self.width() - shown_width) // 2, (self.height() - shown_height) // 2,
                             shown_width, shown_height)
 
-    def _settled(self):
-        """The size has settled: let Matplotlib resize and redraw the figure."""
+    def _settled(self, drawing=False):
+        """The size has settled: let Matplotlib resize the figure, which asks
+        for a drawing when idle.  *drawing*: the caller draws at once."""
         if self._picture is None:
             return
         self._picture = None
         super(_LazyCanvas, self).resizeEvent(QtGui.QResizeEvent(self.size(), self.size()))
+        if drawing:
+            # The drawing Matplotlib asked for would only repeat the caller's.
+            # (Its flag of a pending idle drawing; the queued call then does
+            # nothing.)
+            if hasattr(self, "_draw_pending"):
+                self._draw_pending = False
+        else:
+            self._settle_draw = True
         self.update()
 
     def draw(self, *args, **kwargs):
-        # New contents (another result, another option) while a resize is
-        # pending: show them at once, at the size the window has by now.
         if self._picture is not None:
+            if self._settle_draw:
+                # The drawing the last settling asked for, but the size has
+                # changed again since (the button is still held): leave it to
+                # the next settling instead of drawing at a size that is
+                # already gone.
+                self._settle_draw = False
+                return None
+            # New contents (another result, another option) while a resize is
+            # pending: show them at once, at the size the window has by now.
             self._settle.stop()
-            self._settled()
-        return super(_LazyCanvas, self).draw(*args, **kwargs)
+            self._settled(drawing=True)
+        self._settle_draw = False
+        result = super(_LazyCanvas, self).draw(*args, **kwargs)
+        self._shown = getattr(self, "renderer", None)
+        return result
 
     def wheelEvent(self, event):
         # Matplotlib only reads the upright part of a wheel event and never
