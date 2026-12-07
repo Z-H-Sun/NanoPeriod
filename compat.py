@@ -13,7 +13,7 @@ from numpy import fft as _numpy_fft
 from PIL import Image
 
 __all__ = ["fft", "rfft2", "rfftfreq", "RESAMPLE_BOX", "constrained_figure",
-           "freeze_layout", "pixel_ratio", "legend_handles", "registered_colormaps",
+           "enable_constrained_layout", "freeze_layout", "pixel_ratio", "legend_handles", "registered_colormaps",
            "get_colormap"]
 
 
@@ -54,16 +54,30 @@ RESAMPLE_BOX = _RESAMPLING.BOX
 # ---------------------------------------------------------------------------
 # Matplotlib
 # ---------------------------------------------------------------------------
-def constrained_figure(**kwargs):
-    """Create a :class:`matplotlib.figure.Figure` using constrained layout.
+def constrained_figure(pads=None, **kwargs):
+    """Create a :class:`matplotlib.figure.Figure` using constrained layout,
+    with the spacing *pads* (a dict of ``w_pad``, ``h_pad``, ``wspace`` and
+    ``hspace``) instead of Matplotlib's settings, if given.
 
-    ``Figure(constrained_layout=True)`` is understood by every Matplotlib
-    release since 2.2; the newer ``layout="constrained"`` spelling (3.5+) is
-    deliberately avoided.  Matplotlib is imported lazily so that the numerical
-    core can be used without it.
+    ``Figure(constrained_layout=True)`` (or a dict of the spacing) is
+    understood by every Matplotlib release since 2.2; the newer
+    ``layout="constrained"`` spelling (3.5+) is deliberately avoided.
+    Matplotlib is imported lazily so that the numerical core can be used
+    without it.
     """
     from matplotlib.figure import Figure
-    return Figure(constrained_layout=True, **kwargs)
+    figure = Figure(constrained_layout=dict(pads) if pads else True, **kwargs)
+    figure.compat_layout_pads = dict(pads) if pads else None
+    return figure
+
+
+def enable_constrained_layout(figure):
+    """Switch the constrained layout of a figure made by
+    :func:`constrained_figure` on again, with its spacing (before Matplotlib
+    3.6, where the layout is a flag: switched on with ``True`` it would take
+    Matplotlib's settings again)."""
+    pads = getattr(figure, "compat_layout_pads", None)
+    figure.set_constrained_layout(dict(pads) if pads else True)
 
 
 def freeze_layout(figure):
@@ -83,7 +97,7 @@ def freeze_layout(figure):
         return lambda: figure.set_layout_engine(engine)
     if figure.get_constrained_layout():
         figure.set_constrained_layout(False)
-        return lambda: figure.set_constrained_layout(True)
+        return lambda: enable_constrained_layout(figure)
     return lambda: None
 
 

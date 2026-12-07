@@ -424,7 +424,8 @@ def test_backend_contract():
     view = gui_base.View()
     for method, arguments in (("show", ()), ("set_title", ("x",)), ("set_cursor", ("arrow",)),
                               ("ask_open_path", ("",)), ("make_result_canvas", (None,)),
-                              ("show_result", ("", "")), ("snapshot", ("x.png",)),
+                              ("show_result", ("", "")), ("set_result_note", (None,)),
+                              ("snapshot", ("x.png",)),
                               ("set_busy", (True,))):
         with pytest.raises(NotImplementedError):
             getattr(view, method)(*arguments)
@@ -1384,6 +1385,80 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
     assert tuple(figure.bbox.size) == pytest.approx(
         (canvas.width() * ratio, canvas.height() * ratio), abs=1)
     assert figure.get_axes()[1].get_xscale() == "log"
+
+
+def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
+    """The result window says so over its plots when the main window shows
+    another region or image than the analyzed one, and while it waits to be
+    redrawn after a resize; the figure is not redrawn for that."""
+    from gui_controller import STALE_NOTE
+    from gui_qt import QtGui, _LazyCanvas, qt
+    controller, view, panel = loaded
+    canvas = show_result(view, qtbot)                       # the whole view
+    region = (STALE_NOTE[0] % u"Region", STALE_NOTE[1])
+    image = (STALE_NOTE[0] % u"Image", STALE_NOTE[1])
+    assert canvas._note is None
+
+    def picture():
+        shot = canvas.grab().toImage().convertToFormat(
+            qt.enum(QtGui.QImage, "Format", "Format_RGBA8888"))
+        data = shot.constBits()
+        data = data.asstring(shot.sizeInBytes()) if hasattr(data, "asstring") else bytes(data)
+        return np.frombuffer(data, np.uint8).reshape(shot.height(), -1, 4)[:, :shot.width(), :3]
+
+    def note_box(shot, plain):
+        """Where *shot* differs from *plain*: (left, top, right, bottom), and
+        the mean brightness there (0 ... 255) in both."""
+        rows, columns = np.nonzero((shot != plain).any(axis=2))
+        part = (slice(rows.min(), rows.max() + 1), slice(columns.min(), columns.max() + 1))
+        return ((columns.min(), rows.min(), columns.max(), rows.max()),
+                shot[part].mean(), plain[part].mean())
+
+    plain = picture()
+    draws = []
+    canvas.mpl_connect("draw_event", lambda event: draws.append(event))
+    drag(panel, (60, 50), (300, 200))
+    assert canvas._note == region
+    (left, top, right, bottom), noted, before = note_box(picture(), plain)
+    height, width = plain.shape[:2]
+    # A light box, in the middle, a two-line note of moderate size.
+    assert noted > 200                                      # (the black text included)
+    assert 0.5 * (left + right) == pytest.approx(0.5 * width, abs=2)
+    assert 0.5 * (top + bottom) == pytest.approx(0.5 * height, abs=2)
+    assert 0.1 * width < right - left < 0.8 * width and 30 < bottom - top < 0.5 * height
+    two_lines = bottom - top
+    assert draws == []
+    controller.reset_roi()                                  # the analyzed region again
+    assert canvas._note is None and (picture() == plain).all()
+    # Another view: the same region in micrograph coordinates is not a change.
+    controller.zoom(RotatedRect.from_bounds(100, 80, 300, 220))
+    assert canvas._note == region                           # the whole of a smaller view
+    controller.zoom(None)
+    assert canvas._note == region                           # the former view is selected
+    controller.reset_roi()
+    assert canvas._note is None
+    drag(panel, (60, 50), (300, 200))
+    view._analyze.click()                                   # analyzed: up to date
+    assert canvas._note is None
+    assert controller.open_image(frame_path)                # (the same file, read again)
+    assert canvas._note == image
+    controller.reset_roi()
+    assert canvas._note == image
+
+    # While the size settles the old picture says that it waits to be redrawn.
+    view._analyze.click()
+    show_result(view, qtbot)
+    assert canvas._note is None
+    view._result_window.resize(1250, 700)
+    qtbot.wait(40)
+    assert canvas._picture is not None
+    waiting = picture()
+    canvas.PENDING_NOTE = None                              # (the same, without the note)
+    (left, top, right, bottom), noted, before = note_box(waiting, picture())
+    del canvas.PENDING_NOTE
+    assert noted > 200 and bottom - top < two_lines         # one line
+    qtbot.wait(_LazyCanvas.SETTLE_MS + 250)
+    assert canvas._picture is None and canvas._note is None
 
 
 def test_result_window_has_a_minimum_size(loaded, qtbot):

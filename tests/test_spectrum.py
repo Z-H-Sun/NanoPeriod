@@ -397,3 +397,68 @@ def test_drawing_again_lays_out_like_a_new_figure():
         low = positions(figure)
         assert low == pytest.approx(positions(fresh), abs=2e-3)
     assert low[1] > 0.15 and low[1] + low[3] < 0.85               # room for the labels
+
+
+def test_note_picture():
+    """A note over the figure is a rounded, translucent box drawn by
+    Matplotlib, as large as its text needs, in the font of the figure."""
+    note = plotting.note_picture(u"Region changed", u"Analyze again to show updated results")
+    height, width = note.shape[:2]
+    assert note.dtype == np.uint8 and note.shape[2] == 4
+    assert 150 < width < 600 and 30 < height < 120
+    assert note[0, 0, 3] == 0 and note[-1, -1, 3] == 0              # rounded corners
+    assert note[height // 2, 2, 3] == plotting.NOTE_BOX[3]          # the box, without text
+    assert (note[..., :3].min(axis=2) < 64).any()                   # black text on it
+    title = plotting.note_picture(u"Region changed")
+    assert title.shape[0] < height and title.shape[1] < width
+    # Sizes in points: twice the resolution, twice the pixels.
+    double = plotting.note_picture(u"Region changed", dpi=200.0)
+    assert double.shape[:2] == pytest.approx((2 * title.shape[0], 2 * title.shape[1]), abs=3)
+    plotting.use_font(u"DejaVu Serif")
+    try:
+        serif = plotting.note_picture(u"Region changed")
+    finally:
+        plotting.use_font(None)
+    assert serif.shape != title.shape or (serif != title).any()
+
+
+def test_text_sizes_do_not_follow_matplotlib_defaults():
+    """Every text of the result figure and of a note has a size of its own
+    (the program lays the figure out for them): a different default size in
+    Matplotlib's settings changes nothing, also on a zoomed-in logarithmic
+    axis (minor tick labels) and a linear one far zoomed in (offset text)."""
+    import matplotlib
+    from matplotlib.text import Text
+
+    image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.0)
+
+    def sizes():
+        found = {}
+        for scale in ("log-log", "linear-linear"):
+            figure = plotting.result_figure(result, title="test image", scale=scale)
+            FigureCanvasAgg(figure)
+            spectrum_axes, profile_axes = figure.nanoperiod_axes
+            if scale == "log-log":
+                profile_axes.set_xlim(0.03, 0.05)       # less than a decade: minor labels
+            else:
+                profile_axes.set_xlim(0.04, 0.040001)   # an offset text
+            figure.canvas.draw()
+            minor = [tick.label1 for tick in profile_axes.xaxis.get_minor_ticks()]
+            offset = profile_axes.xaxis.get_offset_text()
+            for text in figure.findobj(Text):
+                if text.get_visible() and text.get_text().strip() and                         text.get_window_extent().width > 0:
+                    kind = "minor" if text in minor else "offset" if text is offset else "text"
+                    found[(scale, kind, text.get_text())] = text.get_fontsize()
+        found["note"] = plotting.note_picture(u"Region changed", u"Analyze again").shape
+        return found
+
+    plain = sizes()
+    with matplotlib.rc_context({"font.size": 30, "xtick.labelsize": 30, "ytick.labelsize": 30,
+                                "axes.labelsize": 30, "axes.titlesize": 30,
+                                "legend.fontsize": 30}):
+        large = sizes()
+    assert large == plain
+    assert set(plain[key] for key in plain if key != "note") <= {9.0, 10.0, 11.0}
+    kinds = set(key[:2] for key in plain if key != "note")
+    assert ("log-log", "minor") in kinds and ("linear-linear", "offset") in kinds

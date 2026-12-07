@@ -113,6 +113,13 @@ LEGEND_OFF_WARNING = (u"The legend entries are also the switches for the fitted 
                       u"that is hidden (by a click on it) can only be shown again by a click "
                       u"on its legend entry.\n\nTo bring hidden lines back, show the legend "
                       u"again first.")
+#: Shown over the plots of the result window once the main window shows
+#: another image ("Image") or another region ("Region") than the analyzed
+#: one: the title, and the text below it.
+STALE_NOTE = (u"%s changed", u"Analyze again to show updated results")
+#: Pixels (and degrees) by which a region may differ from the analyzed one
+#: and still be the same: going through another view rounds a little.
+REGION_TOLERANCE = 1e-6
 #: Shown in the dialog that asks for the colour of the fit.
 FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and baseline, etc.\n"
                  u"To change other styles or other objects with more flexibility, you "
@@ -198,6 +205,8 @@ class Controller(object):
         self.result_panel = None            # created with the first result
         # Of the result: file name, width and height of the region (px), whole micrograph?
         self._result_context = None
+        self._analyzed = None               # (image, region in micrograph coordinates) of the result
+        self._stale = None                  # what has changed since: "Image", "Region" or None
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -581,7 +590,9 @@ class Controller(object):
         self._result_context = (self.image.name, region.width, region.height, full,
                                 os.path.abspath(self.image.path) if self.image.path
                                 else self.image.name)
+        self._analyzed = (self.image, region.copy())
         self._show_result()
+        self._show_stale()
         return result
 
     def set_weighting(self, weighting):
@@ -877,8 +888,35 @@ class Controller(object):
     def _roi_changed(self, rect, final):
         """Called by the image panel while and after the region is edited."""
         self.view.set_roi_text(self._region_readout(rect))
+        self._show_stale(rect)
         if final and self._message:
             self._set_status(u"")           # the result shown belongs to another region
+
+    def _show_stale(self, rect=None):
+        """Mark the result window if its result no longer belongs to what
+        the main window shows: another image, or another region (*rect*, a
+        region of the current view, by default the selected one; a region
+        that only looks different because the view has changed is the same).
+        The mark goes once the region is the analyzed one again."""
+        if self._analyzed is None:
+            return
+        image, region = self._analyzed
+        if self.image is not image:
+            stale = u"Image"
+        else:
+            rect = rect if rect is not None else self.panel.roi
+            stale = None
+            if rect is not None:
+                current = self._absolute(rect)
+                if any(abs(getattr(current, key) - getattr(region, key)) > REGION_TOLERANCE
+                       for key in ("cx", "cy", "width", "height", "angle")):
+                    stale = u"Region"
+        if stale != self._stale:
+            self._stale = stale
+            if stale:
+                self.view.set_result_note(STALE_NOTE[0] % stale, STALE_NOTE[1])
+            else:
+                self.view.set_result_note(None)
 
     def _line_changed(self, line, final):
         """Called by the image panel while and after the measuring line is edited."""
@@ -891,6 +929,7 @@ class Controller(object):
         self.view.set_info(*self._info_texts())
         self.view.set_roi_text(self._region_readout(self.panel.roi))
         self.view.set_line_text(self._line_readout(self.panel.line))
+        self._show_stale()
 
     def _size_readout(self, width, height):
         """``"(953,715) nm"`` or ``"(512,384) px"`` for a size in pixels.

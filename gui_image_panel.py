@@ -112,12 +112,15 @@ HANDLE_PIXELS = 9
 #: the part of the canvas around those points is repainted during a drag
 #: (ImagePanel._outline_box), so anything reaching farther would leave bits
 #: of itself behind on the screen.  The handles are squares centred on the
-#: points; the largest, the white mark at the start of the line, is 10.5 pt
-#: wide, so it reaches 5.25 pt, plus half its 1 pt edge: about 6 pt.  8 pt
-#: leaves room to spare, e.g. for larger handles, at a cost of a few
-#: microseconds per step.  (The width of the bold border is added separately,
-#: from HOT_BORDER_WIDTH.)
+#: points, HANDLE_SIZE wide, so they reach half of that plus half their
+#: edge: 4 pt.  8 pt leaves room to spare, e.g. for larger handles, at a
+#: cost of a few microseconds per step.  (The width of the bold border is
+#: added separately, from HOT_BORDER_WIDTH.)
 OUTLINE_MARGIN_POINTS = 8.0
+#: The square handles on corners, sides and line ends: size and width of
+#: their edge, in points.
+HANDLE_SIZE = 7
+HANDLE_EDGE = 1.0
 #: Colours of the canvas surround and of the outlines.
 BACKGROUND = "#2e2e2e"
 HOT_COLOR = "#ffb000"               # under the pointer or being dragged
@@ -127,6 +130,8 @@ QUIET_BORDER = "#ffffff"            # ... on a white line
 #: Length in logical pixels (line widths) of each black and each white stretch.
 QUIET_DASH = 4
 HINT_COLOR = "#b8b8b8"
+#: Size (points) of the hint on the canvas without an image.
+HINT_SIZE = 13
 #: Line widths when hot, in units of the quiet line's width (one logical
 #: pixel, rounded to half screen pixels, see ``ImagePanel._line_unit``): the
 #: line itself, and the line with one dark unit on either side.  (Even
@@ -299,9 +304,9 @@ class ImagePanel(object):
         self._fit_view()
 
         def handles(color=HOT_COLOR, zorder=7):
-            return Line2D([], [], linestyle="none", marker="s", markersize=7,
+            return Line2D([], [], linestyle="none", marker="s", markersize=HANDLE_SIZE,
                           markerfacecolor=color, markeredgecolor=HOT_BORDER,
-                          markeredgewidth=1.0, animated=True, zorder=zorder)
+                          markeredgewidth=HANDLE_EDGE, animated=True, zorder=zorder)
 
         # The frame is put on the centres of screen pixels by _frame().
         # Matplotlib's own snapping is switched off for it: it rounds
@@ -389,7 +394,7 @@ class ImagePanel(object):
         if family and family in plotting.font_families():
             options["family"] = [family] + list(matplotlib.rcParams["font.family"])
         self.ax.text(0.5, 0.5, text, transform=self.ax.transAxes, ha="center",
-                     va="center", color=HINT_COLOR, fontsize=13, **options)
+                     va="center", color=HINT_COLOR, fontsize=HINT_SIZE, **options)
 
     def clear(self, text=EMPTY_HINT):
         """Drop the image, and everything shown on it, as before the first

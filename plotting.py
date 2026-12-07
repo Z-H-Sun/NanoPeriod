@@ -52,7 +52,8 @@ from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocato
 from matplotlib.transforms import Bbox
 
 import units
-from compat import constrained_figure, freeze_layout, get_colormap, registered_colormaps
+from compat import (constrained_figure, enable_constrained_layout, freeze_layout, get_colormap,
+                    registered_colormaps)
 from spectrum import MIN_PEAK_BIN
 
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
@@ -61,7 +62,8 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
-           "fit_spectrum_title", "settle_layout"]
+           "fit_spectrum_title", "settle_layout", "note_picture", "NOTE_BOX", "NOTE_TEXT",
+           "NOTE_SIZES"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -79,6 +81,41 @@ SERIES_FIT = "#f47230"
 #: and width in points on either side of the line.
 RING_STROKE = (1.0, 1.0, 1.0, 0.6)
 RING_STROKE_WIDTH = 1.5
+
+# -- sizes, in points: fixed, since the layout is made for them (never taken
+# -- from Matplotlib's settings, which a user's matplotlibrc may change) -----
+#: Text: titles of the plots and the heading of the figure; axis labels;
+#: tick labels, offset texts ("1e5") and legends.
+TITLE_SIZE = 11
+LABEL_SIZE = 10
+SMALL_SIZE = 9
+#: Distance between an axis label and the tick labels.
+LABEL_PAD = 4.0
+#: Tick marks, major and minor: length, width, and the distance of their labels.
+MAJOR_TICKS = dict(length=3, width=0.8, pad=3.5)
+MINOR_TICKS = dict(length=2, width=0.6, pad=3.4)
+#: Width of the frame (spines, the outline of the color bar) and of the grid.
+AXIS_WIDTH = 0.8
+GRID_WIDTH = 0.8
+#: Width of the measured profile, the Gaussian, the circle and the line at the
+#: peak position (about 2 px on screen); of the baseline.
+LINE_WIDTH = 1.5
+BASELINE_WIDTH = 1.0
+#: Dash patterns, ``(offset, (on, off))`` in units of the line width (Matplotlib
+#: scales them by it): the circle (Matplotlib's "--"), the line at the peak
+#: position (dots), the baseline.
+CIRCLE_DASHES = (0, (3.7, 1.6))
+CENTER_DASHES = (0, (1, 1.4))
+BASELINE_DASHES = (0, (5, 3))
+#: Markers of the other peaks in the profile: size, and width of their ring.
+PEAK_MARKER_SIZE = 7
+PEAK_MARKER_EDGE = 1.5
+#: A note over a figure (:func:`note_picture`): the box behind it (white, a
+#: little translucent) and the color of its text, both as 0 ... 255, and the
+#: sizes of its title and its text in points.
+NOTE_BOX = (255, 255, 255, 224)
+NOTE_TEXT = (0, 0, 0)
+NOTE_SIZES = (12, 9)
 #: What can be hidden and shown again, in the order of :func:`fit_artists`:
 #: the circle in the spectrum; the Gaussian, the line at the peak position
 #: (with the band of one standard deviation) and the baseline in the profile.
@@ -106,6 +143,13 @@ MAX_SPECTRUM_SHARE = 1.0 / 2.25
 MIN_SPECTRUM_SHARE = 0.25
 SPECTRUM_EXTRA_INCHES = 0.5
 
+#: Spacing of the constrained layout, Matplotlib's defaults: around the plots
+#: 0.04167 inches (3 points, rounded as Matplotlib has it), between them 2 %
+#: of the figure; and where the plots are before the layout runs (it starts
+#: from there, which moves the result a little).  Set here rather than taken
+#: from Matplotlib's settings.
+LAYOUT_PADS = dict(w_pad=0.04167, h_pad=0.04167, wspace=0.02, hspace=0.02)
+SUBPLOT_PARAMS = dict(left=0.125, right=0.9, bottom=0.11, top=0.88, wspace=0.2, hspace=0.2)
 #: Distance of a title from its axes (Matplotlib's default), and the height of
 #: one line of a legend above the axes, in points.
 TITLE_PAD = 6.0
@@ -119,7 +163,8 @@ TITLE_LEGEND_GAP = 6.0
 #: spacing, normally and in a plot too small for that (less than LEGEND_ROOM
 #: times the legend in either direction).
 LEGEND_SIZE = (1.45, 0.95)
-NORMAL_LEGEND = dict(handlelength=2.2)
+NORMAL_LEGEND = dict(handlelength=2.2, handletextpad=0.8, labelspacing=0.5, borderpad=0.4,
+                     borderaxespad=0.5)
 COMPACT_LEGEND_SIZE = (1.2, 0.75)
 COMPACT_LEGEND = dict(handlelength=1.4, handletextpad=0.5, labelspacing=0.25, borderpad=0.2,
                       borderaxespad=0.2)
@@ -128,7 +173,6 @@ LEGEND_ROOM = 2.2
 #: bottom, width, height.
 COLORBAR_BOX = (1.03, 0.0, 0.05, 1.0)
 
-LINE_WIDTH = 1.5                # points, about 2 px on screen
 _NICE = (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
 
 
@@ -226,15 +270,27 @@ def _spectrum_cmap(name):
 def _style_axes(ax):
     """Recessive axes: hairline grid, grey spines, neutral tick labels."""
     ax.set_facecolor(SURFACE)
-    ax.grid(True, color=GRID, linewidth=0.8, zorder=0)
+    ax.grid(True, color=GRID, linewidth=GRID_WIDTH, zorder=0)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(AXIS)
-    ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
+        ax.spines[side].set_linewidth(AXIS_WIDTH)
+    _style_ticks(ax)
     ax.xaxis.label.set_color(INK_SECONDARY)
     ax.yaxis.label.set_color(INK_SECONDARY)
+
+
+def _style_ticks(ax):
+    """Tick marks and their labels, recessive: grey, 9 pt.  Minor ticks
+    (on a logarithmic axis, with labels when zoomed in) and the offset text
+    of an axis ("1e5", or "+4e-2" far zoomed in) are set here too, instead
+    of taking Matplotlib's defaults."""
+    ax.tick_params(colors=INK_SECONDARY, labelsize=SMALL_SIZE, **MAJOR_TICKS)
+    ax.tick_params(which="minor", colors=INK_SECONDARY, labelsize=SMALL_SIZE, **MINOR_TICKS)
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.get_offset_text().set(fontsize=SMALL_SIZE, color=INK_SECONDARY)
 
 
 def _nice(value):
@@ -454,7 +510,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     # dialog lists it and its colour and style can be changed there.
     turn = np.linspace(0.0, 2.0 * math.pi, 361)
     circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=fit_color,
-                    linewidth=LINE_WIDTH, linestyle="--", zorder=3,
+                    linewidth=LINE_WIDTH, linestyle=CIRCLE_DASHES, zorder=3,
                     label=u"Fitted peak position $k_0$")
     circle.set_path_effects([
         patheffects.withStroke(linewidth=LINE_WIDTH + 2.0 * RING_STROKE_WIDTH,
@@ -467,19 +523,20 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     # (see adapt_layout).
     legend = ax.legend([circle], [circle.get_label()], loc="lower right",
                        bbox_to_anchor=(1.0, 1.0), borderaxespad=0.0, borderpad=0.2,
-                       frameon=False, fontsize=9, handlelength=2.2)
+                       frameon=False, fontsize=SMALL_SIZE, handlelength=2.2, handletextpad=0.8)
     for text in legend.get_texts():
         text.set_color(INK_SECONDARY)
     # As many ticks as their labels leave room for (a zoomed-in part has long
     # labels in little room).
     ax.xaxis.set_major_locator(_FittingLocator(5))
     ax.yaxis.set_major_locator(_FittingLocator(5))
-    ax.set_xlabel(u"$k_x$ (%s)" % per_length)
-    ax.set_ylabel(u"$k_y$ (%s)" % per_length)
-    ax.set_title(u"Power spectrum", loc="left", color=INK, fontsize=11)
-    ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
+    ax.set_xlabel(u"$k_x$ (%s)" % per_length, fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
+    ax.set_ylabel(u"$k_y$ (%s)" % per_length, fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
+    ax.set_title(u"Power spectrum", loc="left", color=INK, fontsize=TITLE_SIZE, pad=TITLE_PAD)
+    _style_ticks(ax)
     for spine in ax.spines.values():
         spine.set_color(AXIS)
+        spine.set_linewidth(AXIS_WIDTH)
     ax.xaxis.label.set_color(INK_SECONDARY)
     ax.yaxis.label.set_color(INK_SECONDARY)
 
@@ -546,6 +603,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     # A closed frame on the right, without ticks (the top is the spacing axis).
     ax.spines["right"].set_visible(True)
     ax.spines["right"].set_color(AXIS)
+    ax.spines["right"].set_linewidth(AXIS_WIDTH)
     band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                       zorder=1)
     ax.plot(q[start:], profile[start:], color=SERIES_DATA,
@@ -560,10 +618,11 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         baseline = np.where(baseline > 0, baseline, np.nan)
     fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
                         linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit")
-    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=(0, (1, 1.4)), zorder=2,
+    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=CENTER_DASHES, zorder=2,
                              label=u"Peak $k_0$ ($\\pm\\sigma$)")
-    base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color, linewidth=1.0,
-                         linestyle=(0, (5, 3)), zorder=4, label=u"Baseline")
+    base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color,
+                         linewidth=BASELINE_WIDTH, linestyle=BASELINE_DASHES, zorder=4,
+                         label=u"Baseline")
     # The band belongs to the line at the peak position: they go together.
     ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
                                  ("baseline", [base_line])]
@@ -574,8 +633,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         if index != result.primary and peak.frequency * pixels_per_unit <= q_max and height < top:
             ax.plot([peak.frequency * pixels_per_unit],
                     [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
-                    markersize=7, color=INK_SECONDARY, markeredgecolor=SURFACE,
-                    markeredgewidth=1.5, linestyle="none", zorder=5)
+                    markersize=PEAK_MARKER_SIZE, color=INK_SECONDARY, markeredgecolor=SURFACE,
+                    markeredgewidth=PEAK_MARKER_EDGE, linestyle="none", zorder=5)
 
     if log_frequency:
         ax.set_xscale("log")
@@ -583,10 +642,13 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     if log_scale:
         ax.set_yscale("log")
     ax.set_ylim(bottom, top)
-    ax.set_xlabel(u"Spatial frequency $k$ (%s)" % per_length)
-    ax.set_ylabel(u"Azimuthally averaged power %s (a.u.)" % curve)
+    ax.set_xlabel(u"Spatial frequency $k$ (%s)" % per_length, fontsize=LABEL_SIZE,
+                  labelpad=LABEL_PAD)
+    ax.set_ylabel(u"Azimuthally averaged power %s (a.u.)" % curve, fontsize=LABEL_SIZE,
+                  labelpad=LABEL_PAD)
     # (draw_result puts the heading of the figure at the height of this title.)
-    ax.nanoperiod_title = ax.set_title(u"Azimuthal profile", loc="left", color=INK, fontsize=11)
+    ax.nanoperiod_title = ax.set_title(u"Azimuthal profile", loc="left", color=INK,
+                                       fontsize=TITLE_SIZE, pad=TITLE_PAD)
     # The numbers are in the heading of the figure; the dotted line and the
     # shaded band mark k0 and k0 +- sigma, and the top axis reads them off as
     # spacings.
@@ -625,7 +687,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         for line in hidden:
             line.set_visible(True)
         legend = ax.legend(entries, [line.get_label() for line in entries], loc=best,
-                           frameon=False, fontsize=9,
+                           frameon=False, fontsize=SMALL_SIZE,
                            **(COMPACT_LEGEND if compact else NORMAL_LEGEND))
         for line in hidden:
             line.set_visible(False)
@@ -648,9 +710,11 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         upper.xaxis.set_major_locator(FixedLocator(ticks))
         upper.xaxis.set_minor_locator(FixedLocator([]))
         upper.xaxis.set_major_formatter(FuncFormatter(lambda v, _: units.format_number(v, 3)))
-        upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=INK_SECONDARY)
-        upper.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
+        upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=INK_SECONDARY,
+                         fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
+        _style_ticks(upper)
         upper.spines["top"].set_color(AXIS)
+        upper.spines["top"].set_linewidth(AXIS_WIDTH)
 
     def read_out(x, y):
         spacing = (u"1/k = %s %s" % (units.format_number(1.0 / x, 4), length)) if x > 0 else u""
@@ -748,7 +812,7 @@ def settle_layout(figure):
         if not (figure.get_constrained_layout() or getattr(figure, "nanoperiod_layout", None)):
             return
         figure.nanoperiod_layout = True                         # see draw_result
-        figure.set_constrained_layout(True)
+        enable_constrained_layout(figure)
         figure.execute_constrained_layout()
         figure.set_constrained_layout(False)
     for ax in figure.axes:
@@ -763,7 +827,8 @@ def _spectrum_title(ax):
 def _raise_spectrum_title(figure, higher):
     """Put the title of the spectrum on the line of its legend, or one line
     higher (*higher*)."""
-    figure.nanoperiod_axes[0].set_title(u"Power spectrum", loc="left", color=INK, fontsize=11,
+    figure.nanoperiod_axes[0].set_title(u"Power spectrum", loc="left", color=INK,
+                                        fontsize=TITLE_SIZE,
                                         pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
     figure.nanoperiod_title_raised = bool(higher)
 
@@ -832,7 +897,9 @@ def new_figure(figsize=(11.5, 4.9)):
     matplotlib.figure.Figure
         A figure without a canvas; attach one to show or save it.
     """
-    return constrained_figure(figsize=figsize, facecolor=SURFACE)
+    from matplotlib.figure import SubplotParams
+    return constrained_figure(LAYOUT_PADS, figsize=figsize, facecolor=SURFACE,
+                              subplotpars=SubplotParams(**SUBPLOT_PARAMS))
 
 
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
@@ -887,6 +954,52 @@ def use_font(family=None):
                   "mathtext.fallback": "cm"}
         matplotlib.rcParams.update(dict((key, value) for key, value in wanted.items()
                                         if key in _FONT_DEFAULTS))
+
+
+def note_picture(title, text=None, dpi=100.0):
+    """A note to be shown over a figure, drawn as the figure's text is: in
+    the font of :func:`use_font`, with the same fallbacks for missing
+    letters and the same rendering.  *title* is bold and *text* (or
+    nothing) below it smaller, both centered, on a rounded box.
+
+    Returns
+    -------
+    ndarray, shape (H, W, 4), uint8
+        The note in RGBA, transparent around the box, at *dpi* (the sizes are
+        in points, as for the figure's own text).
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.patches import FancyBboxPatch
+    from matplotlib.transforms import IdentityTransform
+
+    figure = Figure(dpi=dpi)
+    FigureCanvasAgg(figure)
+    figure.patch.set_visible(False)
+    color = tuple(value / 255.0 for value in NOTE_TEXT)
+    lines = []
+    for line, size, weight in zip((title, text), NOTE_SIZES, ("bold", "normal")):
+        if line:
+            lines.append(figure.text(0.5, 0.0, line, fontsize=size, fontweight=weight,
+                                     color=color, ha="center", va="top", zorder=2))
+    renderer = figure.canvas.get_renderer()
+    extents = [line.get_window_extent(renderer) for line in lines]
+    unit = NOTE_SIZES[0] * dpi / 72.0        # the title's size: margins, gap, corners
+    gap = 0.25 * unit
+    width = int(math.ceil(max(extent.width for extent in extents) + 2.0 * unit))
+    height = int(math.ceil(sum(extent.height for extent in extents) + gap * (len(lines) - 1)
+                           + unit))
+    figure.set_size_inches((width + 0.01) / dpi, (height + 0.01) / dpi)    # whole pixels
+    top = height - 0.5 * unit
+    for line, extent in zip(lines, extents):
+        line.set_y(top / height)
+        top -= extent.height + gap
+    figure.add_artist(FancyBboxPatch(
+        (0.0, 0.0), width, height, transform=IdentityTransform(),
+        boxstyle="round,pad=0,rounding_size=" + str(gap), linewidth=0,
+        facecolor=tuple(value / 255.0 for value in NOTE_BOX), zorder=1))
+    figure.canvas.draw()
+    return np.array(figure.canvas.buffer_rgba(), dtype=np.uint8)
 
 
 def style_legends(figure):
@@ -1015,7 +1128,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         # Before Matplotlib 3.4, plots take part in constrained layout only if
         # they were made while it was on, and clearing the figure frees their
         # places in it only while it is on.  settle_layout switched it off.
-        figure.set_constrained_layout(True)
+        enable_constrained_layout(figure)
     figure.clear()
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
@@ -1024,9 +1137,11 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     # The color bar is attached to the spectrum itself (not to its cell of the
     # layout), so it is exactly as high as the picture at any size of the figure.
     bar = figure.colorbar(image, cax=spectrum_axes.inset_axes(COLORBAR_BOX))
-    bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY)
-    bar.ax.tick_params(colors=INK_SECONDARY, labelsize=9, length=3, width=0.8)
+    bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY, fontsize=LABEL_SIZE,
+                  labelpad=LABEL_PAD)
+    _style_ticks(bar.ax)
     bar.outline.set_edgecolor(AXIS)
+    bar.outline.set_linewidth(AXIS_WIDTH)
     figure.nanoperiod_spectrum = (image, bar)   # for changing the color range
     draw_profile(profile_axes, result, scale, fit_color, grid, full_range)
     figure.nanoperiod_show_legend = bool(legend)
@@ -1048,7 +1163,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
 
     text = profile_axes.annotate(heading(result, title), xy=(0.01, 0.0),
                                  xycoords=("figure fraction", baseline),
-                                 ha="left", va="baseline", color=INK, fontsize=11,
+                                 ha="left", va="baseline", color=INK, fontsize=TITLE_SIZE,
                                  annotation_clip=False)
     text.set_in_layout(False)
     figure.nanoperiod_heading = text

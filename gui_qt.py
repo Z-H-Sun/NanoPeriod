@@ -39,6 +39,7 @@ from matplotlib.backend_bases import MouseEvent
 from matplotlib.colors import to_hex
 
 import gui_qt_compat
+import plotting
 from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, WEIGHTING_CHOICES, Backend,
                       View)
 
@@ -46,6 +47,19 @@ __all__ = ["QtBackend", "QtView"]
 
 qt = gui_qt_compat.load()
 QtCore, QtGui, QtWidgets, Qt = qt.QtCore, qt.QtGui, qt.QtWidgets, qt.Qt
+
+# Values of Qt enumerations that are used in several places or at every
+# repaint (the others are looked up where they are used; ``qt.enum`` keeps
+# every value it has looked up).
+_RGBA8888 = qt.enum(QtGui.QImage, "Format", "Format_RGBA8888")
+_SMOOTH_PIXMAPS = qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform")
+_MID_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Mid")
+_RICH_TEXT = qt.qt_enum("TextFormat", "RichText")
+_EXPANDING = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
+_ACCEPT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "AcceptRole")
+_REJECT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "RejectRole")
+_WARNING_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Warning")
+_NO_USER_INPUT = qt.enum(QtCore.QEventLoop, "ProcessEventsFlag", "ExcludeUserInputEvents")
 
 #: Main window: space between the controls of the first row, smallest width
 #: of the field with the path of the image, and what the Analyze button is
@@ -231,13 +245,64 @@ class _LazyCanvas(qt.FigureCanvas):
 
     #: Milliseconds without a change of size after which the figure is redrawn.
     SETTLE_MS = 250
+    #: Shown over the last picture until the figure has been redrawn:
+    #: ``(title, text)`` as for :meth:`set_note`.
+    PENDING_NOTE = (u"Pending redraw...", None)
+    #: Pictures of notes kept at most (one for each note, font and
+    #: resolution that has been shown, see :meth:`_paint_note`).
+    NOTE_PICTURES = 8
 
     def __init__(self, figure):
         super(_LazyCanvas, self).__init__(figure)
         self._picture = None                    # the last picture, while resizing
+        self._note = None                       # (title, text) over the figure (set_note)
+        self._note_pictures = {}                # (note, font, dpi) -> QImage
         self._settle = QtCore.QTimer(self)
         self._settle.setSingleShot(True)
         self._settle.timeout.connect(self._settled)
+
+    def set_note(self, title, text=None):
+        """Show a note over the figure, in the middle: *title* in bold and
+        below it *text* (or nothing), smaller; no *title*: no note.
+
+        The note is painted over the figure at every repaint
+        (:meth:`paintEvent`), from a picture of it that is made once (see
+        :meth:`_paint_note`), so the figure is not redrawn for it.
+        While the canvas waits to be redrawn after a change of size it shows
+        :data:`PENDING_NOTE` instead; that state is the canvas's own (see
+        :meth:`resizeEvent`), which is why it is not set from outside.
+        """
+        note = (title, text) if title else None
+        if note != self._note:
+            self._note = note
+            self.update()
+
+    def _paint_note(self):
+        """Paint the note in force (see :meth:`set_note`) over what the
+        canvas shows.  Matplotlib draws it (``plotting.note_picture``), in
+        the font and at the resolution of the figure, so it looks like the
+        figure's own text; the picture is made once and then kept."""
+        note = self.PENDING_NOTE if self._picture is not None else self._note
+        if note is None:
+            return
+        dpi = self.figure.dpi                   # (includes the display scaling)
+        key = (note, plotting.current_font(), dpi)
+        image = self._note_pictures.get(key)
+        if image is None:
+            if len(self._note_pictures) >= self.NOTE_PICTURES:
+                self._note_pictures.clear()
+            pixels = plotting.note_picture(note[0], note[1], dpi)
+            height, width = pixels.shape[:2]
+            image = QtGui.QImage(pixels.tobytes(), width, height, 4 * width, _RGBA8888).copy()
+            self._note_pictures[key] = image
+        # In the middle, on whole physical pixels (the picture is not scaled).
+        ratio = qt.pixel_ratio(self)
+        image.setDevicePixelRatio(ratio)
+        left = round(0.5 * (self.width() * ratio - image.width())) / ratio
+        top = round(0.5 * (self.height() * ratio - image.height())) / ratio
+        painter = QtGui.QPainter(self)
+        painter.drawImage(QtCore.QPointF(left, top), image)
+        painter.end()
 
     def _last_picture(self):
         """What the canvas shows now, as a pixmap; ``None`` before the first
@@ -246,7 +311,7 @@ class _LazyCanvas(qt.FigureCanvas):
             buffer = self.buffer_rgba()
             height, width = buffer.shape[:2]
             image = QtGui.QImage(bytes(buffer), width, height, 4 * width,
-                                 qt.enum(QtGui.QImage, "Format", "Format_RGBA8888"))
+                                 _RGBA8888)
             return QtGui.QPixmap.fromImage(image.copy())    # copy(): own the pixels
         except Exception:
             return None
@@ -264,14 +329,16 @@ class _LazyCanvas(qt.FigureCanvas):
     def paintEvent(self, event):
         if self._picture is None:
             super(_LazyCanvas, self).paintEvent(event)
-            return
-        painter = QtGui.QPainter(self)
-        # The canvas paints all of itself: fill what the picture leaves free
-        # with the background of the figure.
-        painter.fillRect(self.rect(), QtGui.QColor(to_hex(self.figure.get_facecolor())))
-        painter.setRenderHint(qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform"))
-        painter.drawPixmap(self._picture_rect(), self._picture)
-        painter.end()
+        else:
+            painter = QtGui.QPainter(self)
+            # The canvas paints all of itself: fill what the picture leaves
+            # free with the background of the figure.
+            painter.fillRect(self.rect(), QtGui.QColor(to_hex(self.figure.get_facecolor())))
+            painter.setRenderHint(_SMOOTH_PIXMAPS)
+            painter.drawPixmap(self._picture_rect(), self._picture)
+            painter.end()
+        # (Clipped to the part being repainted, like what was painted under it.)
+        self._paint_note()
 
     def _picture_rect(self):
         """Where the last picture is painted: as large as fits into the
@@ -349,9 +416,9 @@ class _ColorBar(QtWidgets.QWidget):
         painter = QtGui.QPainter(self)
         area = self.rect().adjusted(0, 0, -1, -1)
         if self._image is not None:
-            painter.setRenderHint(qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform"))
+            painter.setRenderHint(_SMOOTH_PIXMAPS)
             painter.drawImage(area, self._image)
-        painter.setPen(self.palette().color(qt.enum(QtGui.QPalette, "ColorRole", "Mid")))
+        painter.setPen(self.palette().color(_MID_ROLE))
         painter.drawRect(area)
         painter.end()
 
@@ -391,10 +458,8 @@ class _ColormapDialog(QtWidgets.QDialog):
         row.addWidget(self.bar)
 
         buttons = QtWidgets.QDialogButtonBox()
-        role = QtWidgets.QDialogButtonBox
-        self.ok = buttons.addButton(LABELS["ok"], qt.enum(role, "ButtonRole", "AcceptRole"))
-        self.cancel = buttons.addButton(LABELS["cancel"], qt.enum(role, "ButtonRole",
-                                                                  "RejectRole"))
+        self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
+        self.cancel = buttons.addButton(LABELS["cancel"], _REJECT_ROLE)
         self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -462,10 +527,8 @@ class _FontDialog(QtWidgets.QDialog):
         layout.addWidget(self.sample, 1)
 
         buttons = QtWidgets.QDialogButtonBox()
-        role = QtWidgets.QDialogButtonBox
-        self.ok = buttons.addButton(LABELS["ok"], qt.enum(role, "ButtonRole", "AcceptRole"))
-        self.cancel = buttons.addButton(LABELS["cancel"], qt.enum(role, "ButtonRole",
-                                                                  "RejectRole"))
+        self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
+        self.cancel = buttons.addButton(LABELS["cancel"], _REJECT_ROLE)
         self.ok.setDefault(True)                # Enter; Esc cancels any QDialog
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -500,7 +563,7 @@ class _FontDialog(QtWidgets.QDialog):
     def warn(self, message):
         """Tell the user why OK was refused.  (Tests replace this method.)"""
         box = QtWidgets.QMessageBox(self)
-        box.setIcon(qt.enum(QtWidgets.QMessageBox, "Icon", "Warning"))
+        box.setIcon(_WARNING_ICON)
         box.setWindowTitle(self.windowTitle())
         box.setText(message)
         qt.exec_(box)
@@ -593,7 +656,7 @@ class QtView(View):
         labels = [self._label(selectable=True) for _ in range(4)]
         self._scale, self._scalebar, self._viewport, self._original = labels
         for index, label in enumerate(labels):
-            label.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+            label.setTextFormat(_RICH_TEXT)
             info.addWidget(label, index // 2, index % 2)
         info.setColumnStretch(0, 1)
         info.setColumnStretch(1, 1)
@@ -603,9 +666,7 @@ class QtView(View):
         font = self._analyze.font()
         font.setBold(True)
         self._analyze.setFont(font)
-        policy = QtWidgets.QSizePolicy
-        self._analyze.setSizePolicy(qt.enum(policy, "Policy", "Fixed"),
-                                    qt.enum(policy, "Policy", "Expanding"))
+        self._analyze.setSizePolicy(qt.enum(QtWidgets.QSizePolicy, "Policy", "Fixed"), _EXPANDING)
         # No wider than its text needs (a push button asks for much more).
         metrics = self._analyze.fontMetrics()
         self._analyze.setFixedWidth(qt.text_width(metrics, LABELS["analyze"].replace(u"&", u""))
@@ -657,7 +718,7 @@ class QtView(View):
         row = QtWidgets.QHBoxLayout()
         labels = (self._label(selectable=True), self._label(selectable=True))
         for label in labels:
-            label.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+            label.setTextFormat(_RICH_TEXT)
             row.addWidget(label, 1)
         self._layout.addLayout(row)
         return labels
@@ -691,8 +752,7 @@ class QtView(View):
     def make_image_canvas(self, figure):
         canvas = qt.FigureCanvas(figure)
         canvas.setMinimumSize(420, 300)
-        policy = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
-        canvas.setSizePolicy(policy, policy)
+        canvas.setSizePolicy(_EXPANDING, _EXPANDING)
         # Matplotlib only receives key events while its widget has the focus;
         # take it whenever the mouse enters, so that Shift is noticed.
         canvas.setFocusPolicy(qt.qt_enum("FocusPolicy", "StrongFocus"))
@@ -828,7 +888,7 @@ class QtView(View):
         parent = self._result_window if on_result and self._result_window is not None \
             else self.window
         box = QtWidgets.QMessageBox(parent)
-        box.setIcon(qt.enum(QtWidgets.QMessageBox, "Icon", "Warning"))
+        box.setIcon(_WARNING_ICON)
         box.setWindowTitle(title)
         box.setText(message)
         box.setAttribute(qt.qt_enum("WidgetAttribute", "WA_DeleteOnClose"))
@@ -881,8 +941,7 @@ class QtView(View):
         # Smaller than this the plots cannot be read (and a figure without
         # any area cannot be laid out at all).
         canvas.setMinimumSize(*RESULT_MINIMUM)
-        policy = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
-        canvas.setSizePolicy(policy, policy)
+        canvas.setSizePolicy(_EXPANDING, _EXPANDING)
         layout.addWidget(canvas, 1)
         self._result_toolbar = _ResultToolbar(canvas, content)
         layout.addWidget(self._result_toolbar)
@@ -893,7 +952,7 @@ class QtView(View):
         self._result_headline.setFont(font)
         layout.addWidget(self._result_headline)
         self._result_details = self._label(selectable=True)
-        self._result_details.setTextFormat(qt.qt_enum("TextFormat", "RichText"))
+        self._result_details.setTextFormat(_RICH_TEXT)
         layout.addWidget(self._result_details)
         self._result_window.setCentralWidget(content)
         self._result_canvas = canvas
@@ -1025,6 +1084,10 @@ class QtView(View):
             handle.screenChanged.connect(self._result_icon)
             self._watching_result_screen = True
 
+    def set_result_note(self, title, text=None):
+        if self._result_canvas is not None:
+            self._result_canvas.set_note(title, text)
+
     def _result_icon(self, screen=None):
         """(Re)install the icon of the result window for the monitor it is on."""
         qt.set_window_icon(self._result_window, _window_icon(self._result_window))
@@ -1077,8 +1140,7 @@ class QtBackend(Backend):
         if user_input:
             self.application.processEvents()
         else:
-            self.application.processEvents(
-                qt.enum(QtCore.QEventLoop, "ProcessEventsFlag", "ExcludeUserInputEvents"))
+            self.application.processEvents(_NO_USER_INPUT)
 
     def double_click_interval(self):
         # Qt knows the platform's setting on Windows, macOS and the usual

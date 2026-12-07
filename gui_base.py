@@ -407,6 +407,16 @@ class View(object):
         minimum size, below which the plots could not be read."""
         raise NotImplementedError
 
+    def set_result_note(self, title, text=None):
+        """Show a note over the plots of the result window, in the middle,
+        in the font of the figure: *title* in bold and below it *text* (or
+        nothing) in a smaller size; a *title* of ``None`` removes it.  It
+        stays through redraws until it is replaced.  (While the window is
+        being resized and the plots wait to be redrawn, the canvas shows
+        "Pending redraw..." instead, by itself.)  May be called before the
+        result window exists, in which case nothing happens."""
+        raise NotImplementedError
+
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
                            physical_available=True):
         """Mark the current choices in the menus of the result window (without
