@@ -106,7 +106,7 @@ import gui_base
 import plotting
 import ruler
 from compat import pixel_ratio
-from roi import CORNERS, EDGE, SIDES, RoiInteraction, RotatedRect, resize_direction
+from roi import CORNERS, EDGE, SIDES, RoiInteraction, resize_direction
 
 __all__ = ["ImagePanel", "clip_line"]
 
@@ -528,26 +528,20 @@ class ImagePanel(object):
     # ------------------------------------------------------------------
     # A view of a part of the image
     # ------------------------------------------------------------------
-    def visible_rect(self, step=None):
+    def visible_rect(self):
         """``(x0, y0, x1, y1)`` of what is in view: :attr:`view_rect`, or the
-        whole image; with *step*, rounded to the nearest multiples of it
-        (1: whole pixels).  (Nearest, not inwards: what lies on an edge of
-        the view must not be pulled in by a pixel at every zoom.)"""
+        whole image."""
         if self.view_rect is not None:
-            x0, y0, x1, y1 = self.view_rect
-        else:
-            height, width = self._shape
-            x0, y0, x1, y1 = 0.0, 0.0, float(width), float(height)
-        if step:
-            x0, y0, x1, y1 = (step * math.floor(value / step + 0.5)
-                              for value in (x0, y0, x1, y1))
-        return x0, y0, x1, y1
+            return self.view_rect
+        height, width = self._shape
+        return 0.0, 0.0, float(width), float(height)
 
     def set_view(self, rect):
         """Show only the part ``(x0, y0, x1, y1)`` of the image (``None``: all
         of it), as large as the canvas allows; nothing of the image is shown
-        around it.  The region and the line are kept inside it from now on
-        (:meth:`_view_changed`)."""
+        around it.  What is drawn, moved or resized from now on stays inside
+        it.  (The region and the line are left as they are: :meth:`zoom_view`
+        keeps them in view.)"""
         if self._shape is None:
             return
         height, width = self._shape
@@ -563,17 +557,21 @@ class ImagePanel(object):
         self.interaction.set_limits(self.view_rect)
         self.ruler.set_limits(self.view_rect)
         self._fit_view()
-        self._view_changed()
         self._background = None
         self._overlay_box = None
         self.canvas.draw_idle()
 
     def zoom_view(self, notches, x, y):
-        """Zoom the view by whole wheel *notches* (positive: in) around the
-        image point ``(x, y)``, which keeps its place on the canvas: by
-        :data:`VIEW_ZOOM_FACTOR` per notch, between the whole image and
-        :data:`MIN_VIEW_PIXELS` in the shorter direction.  The view keeps
-        its proportions as long as it fits into the image."""
+        """Zoom the view by whole wheel *notches* (positive: in) around a
+        point that keeps its place on the canvas: by :data:`VIEW_ZOOM_FACTOR`
+        per notch, between the whole image and :data:`MIN_VIEW_PIXELS` in the
+        shorter direction.  The view keeps its proportions as long as it fits
+        into the image.
+
+        The point is :meth:`_zoom_anchor` of the pointer's image point
+        ``(x, y)``.  What :meth:`_kept_in_view` names stays in view whole:
+        zooming in stops where it would no longer fit, and the view is moved
+        as far as needed to keep it (as it is to stay inside the image)."""
         if self._shape is None:
             return
         height, width = self._shape
@@ -581,48 +579,55 @@ class ImagePanel(object):
         factor = VIEW_ZOOM_FACTOR ** notches
         shorter = min(x1 - x0, y1 - y0)
         factor = min(factor, shorter / float(MIN_VIEW_PIXELS))
-        if factor <= 0:
+        kept = self._kept_in_view()
+        for (low, high), size in zip(kept, (x1 - x0, y1 - y0)):
+            if high - low > 1e-9:
+                factor = min(factor, size / (high - low))
+        if notches > 0:
+            factor = max(factor, 1.0)       # (no zooming out on the way in)
+        if factor <= 0 or factor == 1.0:
             return
         new_width = min(float(width), (x1 - x0) / factor)
         new_height = min(float(height), (y1 - y0) / factor)
-        x, y = min(max(x, x0), x1), min(max(y, y0), y1)
+        x, y = self._zoom_anchor(min(max(x, x0), x1), min(max(y, y0), y1))
         left = x - (x - x0) / (x1 - x0) * new_width
         top = y - (y - y0) / (y1 - y0) * new_height
+        (kx0, kx1), (ky0, ky1) = kept
+        left = min(max(left, kx1 - new_width), kx0)
+        top = min(max(top, ky1 - new_height), ky0)
         left = min(max(left, 0.0), width - new_width)
         top = min(max(top, 0.0), height - new_height)
         self.set_view((left, top, left + new_width, top + new_height))
 
-    def _view_changed(self):
-        """Called when the view has changed (see :meth:`set_view`): the
-        region and the line are constrained by it.  The region is cut to the
-        part in view (on whole pixels), the line likewise along its direction
-        (on its grid); one entirely out of view is replaced by the whole
-        view (the region) or removed (the line).  Subclasses may refine this."""
-        if self.regions and self._region_shown():
-            rect = self.interaction.roi
-            if rect.quarter_turns is not None:  # (only upright regions are cut)
-                x0, y0, x1, y1 = self.visible_rect(step=1.0)
-                bx0, by0, bx1, by1 = rect.bounds()
-                cut = (max(bx0, x0), max(by0, y0), min(bx1, x1), min(by1, y1))
-                if cut != (bx0, by0, bx1, by1):
-                    if cut[2] - cut[0] < 1 or cut[3] - cut[1] < 1:
-                        cut = (x0, y0, x1, y1)
-                    self.interaction.set_roi(RotatedRect.from_bounds(*cut))
-                    self._notify_roi(final=True)
-        line = self.ruler.line if self.lines else None
+    def _zoom_anchor(self, x, y):
+        """The image point :meth:`zoom_view` zooms around, for the pointer at
+        ``(x, y)`` (in view): the center of the line if there is one (the
+        point of zooming in is to place its ends), else the pointer."""
+        line = self.ruler.line if self.lines and self.ruler is not None else None
         if line is not None:
-            clipped = clip_line(line, self.visible_rect(step=self.ruler.step))
-            if clipped != line:
-                self.ruler.cancel()
-                self.ruler.line = clipped
-                self._notify_line(final=True)
+            return 0.5 * (line.x0 + line.x1), 0.5 * (line.y0 + line.y1)
+        return x, y
+
+    def _kept_in_view(self):
+        """What :meth:`zoom_view` keeps in view: ``((x0, x1), (y0, y1))``,
+        an empty range (``(inf, -inf)``) for a direction without anything to
+        keep: the line, if there is one."""
+        nothing = (float("inf"), float("-inf"))
+        line = self.ruler.line if self.lines and self.ruler is not None else None
+        if line is None:
+            return nothing, nothing
+        return ((min(line.x0, line.x1), max(line.x0, line.x1)),
+                (min(line.y0, line.y1), max(line.y0, line.y1)))
 
     def gesture_limits(self, bounds=None):
-        """What a gesture is kept inside, ``(x0, y0, x1, y1)``: the part in
-        view, widened to *bounds* (those of the region or line being moved or
-        resized) should they reach out of it (they do not after zooming, see
-        :meth:`_view_changed`, but may in a subclass that keeps them)."""
+        """What a gesture is kept inside, ``(x0, y0, x1, y1)``: the whole
+        pixels in view (regions and lines snap to them, and must not snap out
+        of it), widened to *bounds* (those of the region or line being moved
+        or resized) should they reach out of it."""
         x0, y0, x1, y1 = self.visible_rect()
+        if self.view_rect is not None:
+            x0, y0 = math.ceil(x0 - 1e-6), math.ceil(y0 - 1e-6)
+            x1, y1 = max(x0, math.floor(x1 + 1e-6)), max(y0, math.floor(y1 + 1e-6))
         if bounds is not None:
             bx0, by0, bx1, by1 = bounds
             x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)

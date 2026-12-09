@@ -119,6 +119,81 @@ def test_metadata_states_both_of_its_values():
     assert found.options[1].detail == u'Zeiss metadata, "Image Pixel Size": 1.861 nm'
 
 
+def _unreadable_frame(directory, name, micro_shape, panel_height, scale=1):
+    """A frame whose panel is found but whose scale bar cannot be read (its
+    label is no length), without metadata: only the crop is detected."""
+    micro = synthetic.to_uint8(synthetic.noise(micro_shape, seed=5))
+    panel = synthetic.render_panel(micro_shape[1], panel_height, label=u"zz",
+                                   bar_pixels=50 * scale)
+    path = str(directory / name)
+    synthetic.save_tiff(path, synthetic.compose(micro, panel))
+    return path
+
+
+def _editor(path, memory=None, remembered=()):
+    import calibration
+    from gui_calibration import CalibrationEditor
+    from sem_image import SEMImage
+    image = SEMImage.load(path)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    scale = calibration.calibrate(image, layout)
+    assert layout.has_panel and not scale.is_calibrated
+    return CalibrationEditor(image, layout, scale, memory=memory, remembered=remembered)
+
+
+@pytest.fixture(scope="module")
+def two_scales(tmp_path_factory):
+    """The same kind of frame at two scales: 420 × 370 and 840 × 740 pixels,
+    the panel (70 and 140 rows) below the line at 300 and 600."""
+    directory = tmp_path_factory.mktemp("scales")
+    return (_unreadable_frame(directory, "small.tif", (300, 420), 70),
+            _unreadable_frame(directory, "large.tif", (600, 840), 140, scale=2))
+
+
+def test_remembered_region_and_line_follow_the_panel_of_another_size(two_scales):
+    small_path, large_path = two_scales
+    small = _editor(small_path)
+    assert small.border == Border(True, 300) and small.region_side == 1
+    # Nearer the bottom of the panel than its top, nearer its left than its
+    # right; the line nearer the bottom and the left of the region.
+    small.region = RotatedRect.from_bounds(10, 340, 110, 365)
+    small.line = Ruler(20.5, 355, 70.5, 355)
+    small.texts = {"px": u"50", "nm": u"100", "pixel": u"2"}
+    small.choice = "bar"
+    memory = small.memory()
+
+    # Twice the panel's height: everything twice as large and as far from
+    # those sides; the length doubles, the label stays, the pixel size follows.
+    large = _editor(large_path, memory, remembered=("scale",))
+    assert large.border == Border(True, 600) and large.region_side == 1
+    assert large.region.bounds() == (20, 680, 220, 730)
+    assert large.line == Ruler(41, 710, 141, 710)
+    assert large.texts == {"px": u"100", "nm": u"100", "pixel": u"1"} and large.choice == "bar"
+    # And back again: where it began.
+    back = _editor(small_path, large.memory(), remembered=("scale",))
+    assert back.region.bounds() == (10, 340, 110, 365) and back.line == small.line
+    assert back.texts == small.texts
+    # An image of the same size: as it was left.
+    same = _editor(small_path, memory, remembered=("scale",))
+    assert same.region.bounds() == (10, 340, 110, 365) and same.line == small.line
+    assert same.texts == small.texts
+
+
+def test_remembered_region_is_cut_to_a_narrower_panel(two_scales, tmp_path):
+    small_path, _ = two_scales
+    small = _editor(small_path)
+    small.region = RotatedRect.from_bounds(10, 305, 410, 365)  # as far from left and right
+    small.line = Ruler(20.5, 340, 400.5, 340)
+    small.texts = {"px": u"380", "nm": u"100", "pixel": u"0.2631579"}
+    # The same panel height (no scaling), but only 300 pixels wide: the
+    # region is cut to it, and the line, which no longer fits, is dropped.
+    narrow = _editor(_unreadable_frame(tmp_path, "narrow.tif", (300, 300), 70), small.memory(),
+                     remembered=("scale",))
+    assert narrow.region.bounds() == (10, 305, 300, 365)
+    assert narrow.line is None
+    assert narrow.texts == {"px": u"", "nm": u"100", "pixel": u"0.2631579"}
+
+
 # ---------------------------------------------------------------------------
 # the dialog
 # ---------------------------------------------------------------------------
@@ -404,14 +479,59 @@ def test_undetected_image_opens_the_dialog_with_what_was_left(program, bare_path
 
     in_dialog(view, look)
     assert controller.open_image(bare_path)    # neither panel nor pixel size: asked at once
-    assert seen == {"border": Border(True, 300), "pixel": "3"}
+    # The line as far from the nearer (bottom) edge as it was, scaled by the
+    # frames' heights: 400 - 70 × 400/370; the typed pixel size is kept.
+    assert seen == {"border": Border(True, 324), "pixel": "3"}
     assert controller.calibration.nm_per_pixel == 3.0
-    assert controller.layout.content.as_tuple() in ((0, 0, 420, 300), (0, 300, 420, 400))
+    assert controller.layout.content.as_tuple() == (0, 0, 420, 324)
     # Cancelled, the detection stays: the whole frame, uncalibrated.
     in_dialog(view, lambda dialog: False)
     assert controller.open_image(bare_path)
     assert controller.layout.content == Rect(0, 0, 420, 400)
     assert not controller.calibration.is_calibrated
+
+
+def test_leaving_a_dialog_that_began_with_what_was_left_asks_first(program, bare_path):
+    """Cancel (Esc, the window's close button) asks first when the dialog
+    began with what was left for an earlier image: Calibrate... would not
+    begin with it again.  No stays in the dialog, Yes leaves it."""
+    from gui_calibration import LEAVE_UNCALIBRATED
+    from gui_qt import qt
+    controller, view = program
+    in_dialog(view, lambda dialog: True)
+    assert controller.calibrate_dialog() is True               # something to remember
+    asked = []
+
+    def answer(yes):
+        def act(dialog):
+            assert dialog.editor.leave_question() == LEAVE_UNCALIBRATED
+            dialog.confirm = lambda question: asked.append(question) or yes
+            dialog.reject()                                     # as Cancel and Esc do
+            seen.append(dialog.isVisible())
+            if dialog.isVisible():
+                dialog.confirm = lambda question: True
+                dialog.reject()
+            return None
+        return act
+
+    controller.ask_when_undetected = True
+    for yes in (False, True):
+        seen = []
+        in_dialog(view, answer(yes))
+        assert controller.open_image(bare_path)
+        assert seen == [not yes] and asked[-1] == LEAVE_UNCALIBRATED
+    assert len(asked) == 2 and not controller.calibration.is_calibrated
+    # Opened by Calibrate..., it begins with what is in use: nothing to ask.
+
+    def plain(dialog):
+        assert dialog.editor.leave_question() is None
+        dialog.confirm = lambda question: asked.append(question) or False
+        dialog.reject()
+        assert not dialog.isVisible() and qt.dialog_accepted(dialog) is False
+        return None
+
+    in_dialog(view, plain)
+    assert controller.calibrate_dialog() is False and len(asked) == 2
 
 
 def test_moving_the_border_line_into_the_region_cuts_it(program):
@@ -479,91 +599,107 @@ def test_image_without_panel_starts_without_region(program, bare_path):
     assert controller.layout.content == Rect(0, 0, 420, 400) and not controller.layout.panels
 
 
-def test_zooming_cuts_region_and_line_to_the_image_in_view(program):
+def wheel(panel, x, y, notches):
+    dx, dy = panel.ax.transData.transform((x, y))
+    panel.canvas.callbacks.process("scroll_event", MouseEvent(
+        "scroll_event", panel.canvas, dx, dy, step=notches))
+
+
+def screen_y(panel, y):
+    return panel.ax.transData.transform((0.0, y))[1]
+
+
+def contains(view, bounds):
+    vx0, vy0, vx1, vy1 = view
+    bx0, by0, bx1, by1 = bounds
+    return vx0 - 1e-6 <= bx0 and vy0 - 1e-6 <= by0 and bx1 <= vx1 + 1e-6 and by1 <= vy1 + 1e-6
+
+
+def test_zooming_keeps_border_line_region_and_bar_line(program):
     controller, view = program
 
     def zoom(dialog):
         editor = dialog.editor
         frame, bar = editor.frame, editor.bar
-
-        def wheel(panel, x, y, notches):
-            dx, dy = panel.ax.transData.transform((x, y))
-            panel.canvas.callbacks.process("scroll_event", MouseEvent(
-                "scroll_event", panel.canvas, dx, dy, step=notches))
-
-        def shown(panel):
-            """The image as shown: where it is painted, without the margin."""
-            x0, y0, x1, y1 = panel.view_rect
-            return x0, y0, x1, y1
-
-        # In around the bar's middle: the region is cut to the image in view,
-        # at the nearest whole pixels (not inwards, which would make what is
-        # on an edge creep by a pixel at every zoom), and the bar line with
-        # it (on half pixels).
-        line = editor.line
-        wheel(frame, 0.5 * (line.x0 + line.x1), line.y0, 10)
-        vx0, vy0, vx1, vy1 = shown(frame)
-        rx0, ry0, rx1, ry1 = editor.region.bounds()
-        assert rx0 >= vx0 - 0.5 and ry0 >= vy0 - 0.5 and rx1 <= vx1 + 0.5 and ry1 <= vy1 + 0.5
-        assert rx0 == round(vx0) or rx0 > vx0                 # on the edge, or inside anyway
-        # Out and in again around the same point: what is on an edge stays.
-        before = editor.region.bounds()
-        for notches in (-1, 1, -2, 2):
-            wheel(frame, 0.5 * (line.x0 + line.x1), line.y0, notches)
-            assert editor.region.bounds() == before, notches
-        cut = editor.line
-        assert cut is not None and cut.x0 >= rx0 and cut.x1 <= rx1
-        assert (2 * cut.x0) % 1 == 0 and (2 * cut.x1) % 1 == 0
-        assert dialog.fields["px"].text() == format_number(cut.length, 6)
+        region, line, px = editor.region, editor.line, dialog.fields["px"].text()
+        assert region.bounds()[1] >= 300 and line is not None
+        # The region reaches the bottom of the frame: the view moves as far
+        # as needed to keep it whole, and nothing is cut or moved.
+        wheel(frame, 60, 40, 3)                                 # the micrograph's corner
+        assert frame.view_rect is not None and frame.view_rect[3] == pytest.approx(370)
+        assert editor.border == Border(True, 300) == frame.border
+        assert editor.region == region and editor.line == line
+        assert dialog.fields["px"].text() == px
+        assert contains(frame.view_rect, region.bounds())
+        # In as far as it goes: it stops where the region fills the view.
+        wheel(frame, 60, 40, 40)
+        stopped = frame.view_rect
+        assert contains(stopped, region.bounds()) and 0 < stopped[1] <= 300
+        rx0, ry0, rx1, ry1 = region.bounds()
+        vx0, vy0, vx1, vy1 = stopped
+        assert vx1 - vx0 == pytest.approx(rx1 - rx0) or vy1 - vy0 == pytest.approx(ry1 - ry0)
+        wheel(frame, 60, 40, 2)
+        assert frame.view_rect == stopped and editor.region == region
         # The margin follows the view: the triangles sit just outside it.
         assert margin_x(frame) < vx0
-        # A new region drawn while zoomed stays in view (and below the line).
-        frame.canvas.draw()
-        drag(frame, (vx1 - 60, vy1 - 40), (vx1 + 200, vy1 + 200))
-        nx0, ny0, nx1, ny1 = editor.region.bounds()
-        assert nx1 <= vx1 + 1 and ny1 <= vy1 + 1 and ny0 >= 300
         # Out again, all the way: the whole frame, recognized as such.
-        wheel(frame, vx0, vy0, -30)
+        wheel(frame, 60, 40, -60)
         assert frame.view_rect is None
-        # The enlarged view: zooming in cuts the bar line to what is in view.
+        # With a region that leaves room: around the border line, wherever
+        # the pointer is across it; the line keeps its place on the screen
+        # (within the pixel the image is fitted to).
+        drag(frame, (100, 200), (200, 290))
+        assert editor.region.bounds() == pytest.approx((100, 200, 200, 290), abs=1)
+        before = screen_y(frame, 300)
+        wheel(frame, 60, 40, 3)
+        assert frame.view_rect is not None and frame.view_rect[3] < 360
+        assert abs(screen_y(frame, 300) - before) <= 1.0
+        assert contains(frame.view_rect, editor.region.bounds())
+        assert frame.view_rect[1] <= 300 <= frame.view_rect[3]
+        wheel(frame, 60, 40, -60)
+        # A new region drawn while zoomed stays in view (and below the line).
+        wheel(frame, 200, 340, 2)
+        vx0, vy0, vx1, vy1 = frame.view_rect
+        frame.canvas.draw()
+        drag(frame, (vx1 - 60, vy1 - 30), (vx1 + 200, vy1 + 200))
+        assert contains(frame.view_rect, editor.region.bounds())
+        assert editor.region.bounds()[1] >= 300
+        # A double click anywhere on the image (also on the region's
+        # outline) shows everything again.
+        frame.canvas.draw()
+        bx0, by0, _, _ = editor.region.bounds()
+        mouse(frame, "button_press_event", bx0, 0.5 * (by0 + vy1), dblclick=True)
+        assert frame.view_rect is None
+
+        # The enlarged region: around the middle of the bar line, wherever
+        # the pointer is, and never closer than the whole line.
         height, width = bar._shape
-        drag(bar, (2, 0.5 * height), (width - 2, 0.5 * height))
-        line = bar.line
-        wheel(bar, line.x0 + 2, line.y0, 6)
-        bx0, by0, bx1, by1 = shown(bar)
-        assert bar.line.x0 >= bx0 and bar.line.x1 <= bx1 and bar.line.length < line.length
+        y = 0.5 * height
+        drag(bar, (0.3 * width, y), (0.6 * width, y))
+        marked = bar.line
+        middle = bar.ax.transData.transform((0.5 * (marked.x0 + marked.x1), marked.y0))
+        wheel(bar, 1, 1, 3)
+        assert bar.line == marked and bar.view_rect is not None
+        moved = bar.ax.transData.transform((0.5 * (marked.x0 + marked.x1), marked.y0))
+        assert abs(moved - middle).max() <= 1.0
+        wheel(bar, 1, 1, 40)
+        bx0, by0, bx1, by1 = bar.view_rect
+        assert bar.line == marked and bx1 - bx0 == pytest.approx(marked.length)
+        assert bx0 - 1e-6 <= min(marked.x0, marked.x1) and max(marked.x0, marked.x1) <= bx1 + 1e-6
+        # Without a line: around the pointer.
+        mouse(bar, "button_press_event", 0.5 * (bx0 + bx1), y, dblclick=True)
+        assert bar.line is None
+        point = (bx0 + 0.25 * (bx1 - bx0), by0 + 0.25 * (by1 - by0))
+        place = bar.ax.transData.transform(point)
+        wheel(bar, point[0], point[1], 2)
+        assert bar.view_rect[2] - bar.view_rect[0] < bx1 - bx0
+        assert abs(bar.ax.transData.transform(point) - place).max() <= 1.0
+        mouse(bar, "button_press_event", point[0], point[1], dblclick=True)
+        assert bar.view_rect is None
         return False
 
     in_dialog(view, zoom)
     assert controller.calibrate_dialog() is False
-
-
-def test_zooming_away_constrains_border_line_and_region(program):
-    controller, view = program
-    seen = {}
-
-    def zoom(dialog):
-        editor = dialog.editor
-        frame = editor.frame
-        dx, dy = frame.ax.transData.transform((60, 40))         # the micrograph's corner
-        frame.canvas.callbacks.process("scroll_event", MouseEvent(
-            "scroll_event", frame.canvas, dx, dy, step=12))
-        vx0, vy0, vx1, vy1 = frame.view_rect
-        assert vy1 < 300                                          # the panel is out of view
-        # The border line comes into view, at its edge; the region, out of
-        # view, is cut to nothing (its side stays: the panel is below).
-        assert editor.border == Border(True, int(round(vy1))) == frame.border
-        assert is_empty(editor.region) and editor.line is None
-        assert editor.bar.interaction is None                     # the placeholder
-        assert editor.region_side == 1
-        seen["position"] = editor.border.position
-        seen["info"] = info(editor, u"Cropped:")
-        return True
-
-    in_dialog(view, zoom)
-    assert controller.calibrate_dialog() is True
-    assert seen["info"].startswith(u"bottom panel")
-    assert controller.layout.content == Rect(0, 0, 420, seen["position"])
 
 
 def test_border_line_on_the_frame_edge_stays_when_zooming(program, bare_path):
@@ -574,35 +710,14 @@ def test_border_line_on_the_frame_edge_stays_when_zooming(program, bare_path):
         editor = dialog.editor
         frame = editor.frame
         for x, y, notches in ((200, 100, 6), (200, 100, -2), (20, 390, 4), (20, 390, -30)):
-            dx, dy = frame.ax.transData.transform((x, y))
-            frame.canvas.callbacks.process("scroll_event", MouseEvent(
-                "scroll_event", frame.canvas, dx, dy, step=notches))
+            wheel(frame, x, y, notches)
             assert editor.border == Border(True, 400), (x, y, notches)
+            assert frame.view_rect is None or frame.view_rect[3] == pytest.approx(400)
         return True
 
     in_dialog(view, zoom)
     assert controller.calibrate_dialog() is True
     assert controller.layout.content == Rect(0, 0, 420, 400) and not controller.layout.panels
-
-
-def test_border_line_on_the_edge_of_the_view_is_drawn(program):
-    controller, view = program
-
-    def look(dialog):
-        frame = dialog.editor.frame
-        frame.set_view((0, 100, 420, 299.6))            # the line (300) just beyond its edge
-        frame.canvas.draw()
-        assert frame.border == Border(True, 300)
-        data = frame._border_line.get_xydata()
-        assert len(data) == 2 and 100 < data[0][1] <= 299.6      # on the image in view
-        assert all(len(t.get_xydata()) == 1 for t in frame._triangles)
-        frame.set_view((0, 0, 420, 250))                # well out of view: moved into it
-        frame.canvas.draw()
-        assert frame.border == Border(True, 250) and len(frame._border_line.get_xydata()) == 2
-        return False
-
-    in_dialog(view, look)
-    assert controller.calibrate_dialog() is False
 
 
 def test_auto_shows_everything_again(program):
@@ -613,12 +728,10 @@ def test_auto_shows_everything_again(program):
         frame, bar = editor.frame, editor.bar
         x0, y0, x1, y1 = editor.region.pixel_bounds()
         bar.set_view((0, 0, 0.5 * (x1 - x0), 0.5 * (y1 - y0)))
-        dx, dy = frame.ax.transData.transform((60, 40))         # away from panel and bar
-        frame.canvas.callbacks.process("scroll_event", MouseEvent(
-            "scroll_event", frame.canvas, dx, dy, step=12))
+        wheel(frame, 60, 40, 12)
         vx0, vy0, vx1, vy1 = frame.view_rect
-        assert editor.border.position < 300
-        drag(frame, (vx0 + 10, vy0 + 10), (vx0 + 90, vy0 + 50))  # a region in view, no bar
+        assert editor.border.position == 300 and vy0 + 40 < 300
+        drag(frame, (vx0 + 10, vy0 + 5), (vx0 + 90, vy0 + 40))  # a region in view, no bar
         assert bar.interaction is not None
         bar.set_view((0, 0, 40, 20))
         dialog.auto.click()
@@ -727,8 +840,8 @@ def test_tips_keep_their_heights_and_messages_stand_in_for_the_bar_tip(program):
         mouse(editor.bar, "motion_notify_event", 2, 2)
         assert tip.text_shown() == BAR_TIP
         frame_tip = [t for t in dialog.findChildren(type(tip)) if t is not tip][0]
-        assert frame_tip.text_shown() == FRAME_TIP and str(frame_tip.text()).count(u"\n") == 1
-        assert 2 * line <= frame_tip.height() < 3 * line
+        assert frame_tip.text_shown() == FRAME_TIP and u"\n" not in str(frame_tip.text())
+        assert line <= frame_tip.height() < 2 * line
         return False
 
     in_dialog(view, act)
@@ -920,3 +1033,53 @@ def test_metadata_box_list_of_pixel_sizes_and_info(program):
     assert controller.calibrate_dialog() is True
     assert controller.calibration.source == "metadata"
     assert seen["warning"].startswith(u"the scalebar")       # 110 nm over 50 px is 10 % off
+
+
+def test_a_marked_bar_is_never_an_entered_pixel_size(program, two_scales):
+    """Without metadata and a readable label: the pixel size the marked bar
+    gives (label over length) is the scale bar's, also while the line is
+    drawn or changed; only one typed into the box is the user's, until the
+    label length gives it again."""
+    import calibration
+    controller, view = program
+    assert controller.open_image(two_scales[0])
+    seen = {}
+
+    def titles(editor):
+        return [title for title, _ in editor.info()]
+
+    def act(dialog):
+        editor = dialog.editor
+        bar = editor.bar
+        type_into(dialog, "nm", "500")
+        height, width = bar._shape
+        y = 1.5
+        mouse(bar, "button_press_event", 0.1 * width, y)
+        mouse(bar, "motion_notify_event", 0.3 * width, y)        # drawing: button down
+        assert u"scalebar, 500 nm over" in info(editor, u"Pixel size:")
+        assert calibration.WARNING not in titles(editor)
+        mouse(bar, "motion_notify_event", 0.5 * width, y)
+        mouse(bar, "button_release_event", 0.5 * width, y)
+        line = bar.line
+        mouse(bar, "button_press_event", line.x1, line.y1)       # resizing: button down
+        mouse(bar, "motion_notify_event", 0.9 * width, y)
+        pixel = info(editor, u"Pixel size:")
+        assert pixel.endswith(u"over %s px)" % dialog.fields["px"].text()), pixel
+        assert calibration.WARNING not in titles(editor)
+        assert calibration.CHECK not in titles(editor)          # (nothing to compare with)
+        mouse(bar, "button_release_event", 0.9 * width, y)
+        entries, index = editor.source_entries()
+        assert entries[index].startswith(u"Scalebar: ")
+        # Typed: the user's; the label length again: the bar's.
+        type_into(dialog, "pixel", "3")
+        assert editor.pixel_typed and u"entered by the user" in info(editor, u"Pixel size:")
+        assert editor.source_entries()[0][0].startswith(u"Entered: ")
+        type_into(dialog, "nm", "400")
+        assert not editor.pixel_typed and u"scalebar, 400 nm" in info(editor, u"Pixel size:")
+        seen["memory_typed"] = editor.memory()["typed"]
+        return True
+
+    in_dialog(view, act)
+    assert controller.calibrate_dialog() is True
+    assert controller.calibration.source == calibration.SOURCE_SCALEBAR
+    assert seen["memory_typed"] is False

@@ -853,8 +853,7 @@ def _looks_read_only(box):
 #: The tips under the two pictures of the calibration dialog, and their
 #: colors: those of the pictures (gui_image_panel), with a plain line above.
 FRAME_TIP = (u"Drag: in the margin for the panel to crop; on the image for the scalebar region. "
-             u"Wheel: zoom.\nNote: zooming in may cut the region and the line. Zoom around the "
-             u"region to avoid that.")
+             u"Wheel: zoom.")
 BAR_TIP = u"Drag along the scalebar to mark it. Wheel: zoom."
 PICTURE_BACKGROUND = gui_image_panel.BACKGROUND
 TIP_COLOR = gui_image_panel.HINT_COLOR
@@ -889,7 +888,7 @@ class _CalibrationDialog(QtWidgets.QDialog):
         self.setWindowTitle(u"%s \u2013 NanoPeriod Image Calibration Editor" % editor.image.name)
         self.editor = editor
         layout = QtWidgets.QHBoxLayout(self)
-        frame_tip = _Tip(FRAME_TIP, 2, elide=False)
+        frame_tip = _Tip(FRAME_TIP, 1, elide=False)
         frame_group, frame_place = _picture_group(frame_tip)
         layout.addWidget(frame_group, 1)
         self.info = _WrappedLabel(self.SIDE_WIDTH)
@@ -1035,6 +1034,14 @@ class _CalibrationDialog(QtWidgets.QDialog):
             return
         super(_CalibrationDialog, self).accept()
 
+    def reject(self):
+        # Cancel, Esc and the window's close button: asked first if what
+        # the dialog began with would be lost (see editor.leave_question).
+        question = self.editor.leave_question()
+        if question is not None and not self.confirm(question):
+            return
+        super(_CalibrationDialog, self).reject()
+
     def warn(self, message):
         """Tell the user why OK was refused.  (Tests replace this method.)"""
         box = QtWidgets.QMessageBox(self)
@@ -1042,6 +1049,20 @@ class _CalibrationDialog(QtWidgets.QDialog):
         box.setWindowTitle(self.windowTitle())
         box.setText(message)
         qt.exec_(box)
+
+    def confirm(self, question):
+        """Ask *question* (Yes / No; No is the default and Esc).  True for
+        Yes.  (Tests replace this method.)"""
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(_WARNING_ICON)
+        box.setWindowTitle(self.windowTitle())
+        box.setText(question)
+        yes = box.addButton(qt.enum(QtWidgets.QMessageBox, "StandardButton", "Yes"))
+        no = box.addButton(qt.enum(QtWidgets.QMessageBox, "StandardButton", "No"))
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        qt.exec_(box)
+        return box.clickedButton() is yes
 
 
 class QtView(View):

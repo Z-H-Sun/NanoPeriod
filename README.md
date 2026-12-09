@@ -99,7 +99,7 @@ there is no region at first, and nothing is cut off.
 | left, in the margin around the image | click or drag | put the **border line** between micrograph and panel there: a horizontal line from the left and right margins, a vertical one from the top and bottom margins. Two small triangles in the margin show where it is; a red mark along the margin shows the side that is cut off. A line moved into the scale bar region cuts the region down, to nothing if it goes past it (the enlarged view then asks for a new region). |
 | left, on the image | drag, and drag the handles or the outline | the **scale bar region**, as in the main window, but upright only and without Shift for a square; it stays on the side of the border line where it was begun. That side is the panel; the other side is the micrograph. |
 | right | drag with either button | **mark the scale bar** with a line, always horizontal or vertical, its ends on half pixels; its length goes into the first box. Its ends and the line itself can be dragged, a double click removes it. |
-| either picture | mouse wheel; double click | zoom in or out around the pointer; a double click on the region's outline shows the region alone (left), elsewhere everything again. The region and the lines are constrained by what is in view: zooming in cuts them to it, and what is drawn, moved or resized while zoomed stays inside it. |
+| either picture | mouse wheel; double click | zoom in or out, and show everything again. On the left the zoom is around the border line (at the pointer's place along it), on the right around the middle of the bar line (around the pointer while there is none). Zooming never changes the region or the lines: the border line, the whole region and the whole bar line stay in view, and zooming in stops where they would no longer fit. What is drawn, moved or resized while zoomed stays in view. |
 | the boxes | type | numbers only, with a decimal point. A new length (pixels or nm) recomputes the pixel size of the bar; a pixel size typed directly empties the nm box, which no longer fits it. |
 | **Use pixel size from** | choose | which pixel size OK uses: the metadata's at full precision (Zeiss: the tag preamble), as printed in it ("Image Pixel Size"), or the pixel size box (the scale bar's, or "Entered" for a typed value); each with its difference from the preferred one, the first in the list. Only what the image offers is listed; with nothing listed the image stays uncalibrated. The list starts at the source in use. Typing a pixel size chooses it; marking the bar only updates its entry, for comparing before choosing it. |
 | **Auto** | | show both pictures whole again, put the border line where it was detected and look for the scale bar inside the region; its label may be anywhere on the side that is cut off, also a part of a longer line of text ("4.2 mm" in "WD = 4.2 mm"), and the region becomes the box around the bar and its label. What Auto found, or not, shows in place of the tip under the enlarged region until the mouse moves over it again (also turned or mirrored, see [How it works](#how-it-works)) |
@@ -111,13 +111,29 @@ with the notes on them (the scale bar compared with the pixel size, and what
 the metadata has to say).
 
 A pixel size that is still the detected one, or one the metadata states,
-keeps that source; one that is the marked bar's counts as from the scale bar;
-any other as the user's. A new crop shows the whole new micrograph, selected.
+keeps that source. In the pixel size box, one typed in counts as the user's;
+one that follows from the bar (its label over its length, also while the bar
+is being marked) as from the scale bar, again as soon as a length is typed or
+the bar marked anew with both lengths known. A new crop shows the whole new
+micrograph, selected.
 
 What OK left is remembered: when a later image has no panel that can be
 found, or no pixel size, the dialog opens by itself as the image is loaded,
 beginning with the remembered border line or the remembered scale bar and
-pixel size for what is missing. Cancel keeps what was detected.
+pixel size for what is missing. Cancel keeps what was detected; it asks
+first, because **Calibrate...** begins with what is in use, so what was
+remembered would be lost for this image.
+
+The later image may be of another size. The border line keeps its distance
+from the nearer edge of the frame, the region its distances from the nearer
+sides of the panel (the side that is cut off), and the bar line its distances
+from the nearer sides of the region. All of these are scaled by the ratio of
+the sizes across the border line (of the panels; of the frames for the line
+itself). A region that no longer fits is cut to the panel (no region if less
+than 4 pixels remain), and a bar line that no longer fits in the region is
+dropped. The pixel length follows the line (empty if it was dropped), the nm
+box is kept, the pixel size follows from the two, and the choice in **Use
+pixel size from** stays.
 
 The result window shows the 2-D power spectrum (left) and its azimuthal
 average over the spatial frequency `k = 1/d` (right). The choices made in its

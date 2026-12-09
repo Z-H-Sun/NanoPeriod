@@ -195,7 +195,7 @@ def calibrate(image, layout, user_nm_per_pixel=None):
     return Calibration(None, SOURCE_NONE, detail, notes, bar)
 
 
-def from_dialog(image, nm_per_pixel, bar, previous=None):
+def from_dialog(image, nm_per_pixel, bar, previous=None, typed=None):
     """The calibration the user settled on in the calibration dialog.
 
     Parameters
@@ -212,6 +212,11 @@ def from_dialog(image, nm_per_pixel, bar, previous=None):
         ``options``) counts as from the metadata, one that is the bar's
         (label over length) as from the scale bar, and any other as the
         user's.
+    typed : bool, optional
+        For the pixel size box of the dialog: whether the user typed the
+        value (then it is the user's, whatever it equals) or it is the
+        bar's label over its length (then it is the scale bar's, also while
+        the bar is being marked).  ``None``: decided by the value as above.
 
     Returns
     -------
@@ -230,7 +235,13 @@ def from_dialog(image, nm_per_pixel, bar, previous=None):
 
     stated = [option for option in (found.options if found is not None else [])
               if same(option.nm_per_pixel)]
-    if previous is not None and previous.is_calibrated and same(previous.nm_per_pixel):
+    labelled = bar is not None and bar.label is not None and bar.nm_per_pixel is not None
+    if typed:
+        source, detail = SOURCE_USER, u"entered by the user"
+    elif typed is not None and labelled:
+        value, source = bar.nm_per_pixel, SOURCE_SCALEBAR
+        detail = u"scalebar, %s" % _bar_text(bar)
+    elif previous is not None and previous.is_calibrated and same(previous.nm_per_pixel):
         value, source, detail = previous.nm_per_pixel, previous.source, previous.detail
     elif stated:
         value, source, detail = stated[0].nm_per_pixel, SOURCE_METADATA, stated[0].detail

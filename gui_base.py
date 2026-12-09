@@ -366,7 +366,9 @@ class View(object):
         chosen from the list by ``editor.source_chosen(index)``.  Buttons:
         ``LABELS["auto"]`` (``editor.auto()``), ``LABELS["ok"]`` (the only
         default button; accepted only if ``editor.check()`` returns
-        ``None``, else that text is shown) and ``LABELS["cancel"]`` (Esc).  The two canvases must not take the keyboard
+        ``None``, else that text is shown) and ``LABELS["cancel"]`` (Esc; also
+        closing the window: if ``editor.leave_question()`` returns a text,
+        that is asked first, Yes / No, and No stays).  The two canvases must not take the keyboard
         focus (it stays in the text box it is in, and OK the default); Esc
         first ends a gesture in them (``editor.cancel_gesture()``).
         Labels: ``LABELS["bar_px"]``, ``LABELS["bar_nm"]``,

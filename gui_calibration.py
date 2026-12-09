@@ -115,6 +115,11 @@ NO_REGION = u"Select the scalebar region first."
 NO_LABEL = u"Scalebar found; its label could not be read."
 DOUBTFUL = u"Scalebar found; its label reads “%s”, but not with confidence."
 FOUND = u"Scalebar found: %s over %s px."
+#: Asked before the dialog is left without OK when it began with what was
+#: left for an earlier image (opened by itself; that is not offered again).
+LEAVE_UNCALIBRATED = (u"This image is not calibrated yet. Leaving the dialog now will lose your "
+                      u"selection of the crop border line and the scalebar region, etc.\n\n"
+                      u"Exit the calibration editor anyway?")
 
 
 def format_number(value, digits):
@@ -252,16 +257,33 @@ class Border(object):
         return "Border(%s at %d)" % ("y" if self.horizontal else "x", self.position)
 
 
+def _relative(values, low, high):
+    """Coordinates along one axis inside ``[low, high]``, measured from its
+    nearer end (that of the smaller margin), for another image whose sizes
+    may differ: ``(end, offsets)``, *end* 0 from *low*, 1 from *high*."""
+    if high - max(values) < min(values) - low:
+        return 1, [high - v for v in values]
+    return 0, [v - low for v in values]
+
+
+def _absolute(relative, low, high, factor):
+    """The coordinates of :func:`_relative` inside another ``[low, high]``,
+    the offsets scaled by *factor*."""
+    end, offsets = relative
+    return [high - factor * o if end else low + factor * o for o in offsets]
+
+
 # ---------------------------------------------------------------------------
 # (i) The whole frame
 # ---------------------------------------------------------------------------
 class FramePanel(ImagePanel):
     """The whole frame with the border line and the scale bar region.
 
-    The mouse wheel zooms, and a double click on the region's outline shows
-    the region alone, elsewhere the whole frame, as in the main window; the
-    margin is then around the part in view, and the region is cut to it;
-    what is drawn, moved or resized while zoomed stays in view.  Moving the
+    The mouse wheel zooms around the border line (at the pointer's place
+    along it), and keeps the line and the whole region in view: zooming in
+    stops where they would no longer fit.  A double click shows the whole
+    frame again.  The margin is around the part in view, and what is drawn,
+    moved or resized while zoomed stays in view.  Moving the
     border line into the region cuts the region down, to nothing if the line
     goes past it.
 
@@ -281,7 +303,7 @@ class FramePanel(ImagePanel):
                  on_context_changed=None):
         super(FramePanel, self).__init__(
             view, on_roi_changed=on_roi_changed, on_context_changed=on_context_changed,
-            on_wheel=self.zoom_view, on_zoom=self._zoom_to,
+            on_wheel=self.zoom_view, on_zoom=lambda rect: self.set_view(None),
             regions=True, lines=False, margin=FRAME_MARGIN,
             roi_options=dict(rotation=False, square=False, min_size=MIN_REGION))
         self.on_border_changed = on_border_changed
@@ -330,10 +352,6 @@ class FramePanel(ImagePanel):
         self._border_preview = None
         self._refresh()
 
-    def _zoom_to(self, region):
-        """A double click: the region alone (on its outline), else everything."""
-        self.set_view(region.bounds() if region is not None else None)
-
     # -- drawing -------------------------------------------------------------
     def show_image(self, gray, limits, quick=False):
         super(FramePanel, self).show_image(gray, limits, quick)
@@ -363,13 +381,11 @@ class FramePanel(ImagePanel):
         back, color = self._style_outline(self._border_back, self._border_line, None, None, hot)
         self._border_back.set_color(back)
         self._border_line.set_color(color)
-        # In view if within half a pixel of it (the view's edges are not on
-        # whole pixels, the line is), and then drawn on the image in view:
-        # on its first or last row (column) if the line lies on its edge.
+        # (Always in view, see zoom_view.)  On whole screen pixels: the quiet
+        # line (one unit) on the pixel before the border, the hot one
+        # centered on the border; on the image's first or last row (column)
+        # if the line lies on its edge.
         low, high = (y0, y1) if border.horizontal else (x0, x1)
-        shown = low - 0.5 <= border.position <= high + 0.5
-        # On whole screen pixels: the quiet line (one unit) on the pixel
-        # before the border, the hot one centered on the border.
         transform = self.ax.transData
         axis = 1 if border.horizontal else 0
         point = [0.0, 0.0]
@@ -395,10 +411,10 @@ class FramePanel(ImagePanel):
             line = ([position, position], [y0, y1])
             places = [(position, y0 - far, "v"), (position, y1 + far, "^")]
         for artist in (self._border_back, self._border_line):
-            artist.set_data(*(line if shown else ([], [])))
+            artist.set_data(*line)
         face = color if hot else TRIANGLE_COLOR
         for artist, (x, y, marker) in zip(self._triangles, places):
-            artist.set_data(*(([x], [y]) if shown else ([], [])))
+            artist.set_data([x], [y])
             artist.set_marker(marker)
             artist.set_markerfacecolor(face)
             artist.set_markeredgecolor(back if hot else "#000000")
@@ -510,7 +526,7 @@ class FramePanel(ImagePanel):
         """The line the pointer puts down, and with it the region: cut down
         to its side of the line, to nothing if the line lies beyond it.
         Sets the preview of both."""
-        x0, y0, x1, y1 = self.visible_rect()
+        x0, y0, x1, y1 = self.gesture_limits()          # (whole rows and columns in view)
         if where == "horizontal":
             border = Border(True, min(max(y, y0), y1))
         else:
@@ -592,37 +608,26 @@ class FramePanel(ImagePanel):
         self.interaction.set_limits((max(lx0, vx0), max(ly0, vy0), min(lx1, vx1),
                                      min(ly1, vy1)))
 
+    # -- zooming: around the border line, the region kept whole ---------------
+    def _zoom_anchor(self, x, y):
+        """Around the border line (what zooming in is for): the pointer's
+        place along it, the line's across it."""
+        if self.border.horizontal:
+            return x, float(self.border.position)
+        return float(self.border.position), y
 
-    def _view_changed(self):
-        """The border line and the region are constrained by the image in
-        view (on whole pixels): a line out of view moves to the nearest edge
-        of the view, unless it lies on the edge of the frame (where it cuts
-        off nothing), and the region is cut to the view and to its side of
-        the line (:attr:`region_side`, which it keeps); one out of view
-        altogether is cut to nothing."""
-        x0, y0, x1, y1 = self.visible_rect(step=1.0)
-        border = self.border
-        height, width = self._shape
-        low, high = (y0, y1) if border.horizontal else (x0, x1)
-        extent = height if border.horizontal else width
-        moved = border
-        if 0 < border.position < extent:
-            moved = Border(border.horizontal, min(max(border.position, low), high))
-        if moved != border:
-            self.border = moved
-            self._notify_border(final=True)
+    def _kept_in_view(self):
+        """The border line (across it) and the region, if it is not empty."""
+        position = float(self.border.position)
+        nothing = (float("inf"), float("-inf"))
+        across, down = ((nothing, (position, position)) if self.border.horizontal
+                        else ((position, position), nothing))
         region = self.interaction.roi
-        if is_empty(region):
-            self._refresh()
-            return
-        bx0, by0, bx1, by1 = region.bounds()
-        cx0, cy0 = min(max(bx0, x0), x1), min(max(by0, y0), y1)
-        cut = RotatedRect.from_bounds(cx0, cy0, max(min(bx1, x1), cx0), max(min(by1, y1), cy0))
-        cut = self.border.clip(cut, self.region_side)
-        if cut.bounds() != region.bounds():
-            self.interaction.set_roi(cut)
-            self._notify_roi(final=True)
-        self._refresh()
+        if not is_empty(region):
+            bx0, by0, bx1, by1 = region.bounds()
+            across = (min(across[0], bx0), max(across[1], bx1))
+            down = (min(down[0], by0), max(down[1], by1))
+        return across, down
 
 
 # ---------------------------------------------------------------------------
@@ -633,9 +638,10 @@ class BarPanel(ImagePanel):
 
     Either button draws the line; it is always horizontal or vertical and
     its ends lie on half pixels.  Coordinates are those of the region.  The
-    mouse wheel zooms, a double click away from the line shows all of the
-    region again; the line is cut to the view, and what is drawn or moved
-    stays in it.
+    mouse wheel zooms around the middle of the line (around the pointer
+    while there is none), and keeps the whole line in view: zooming in stops
+    where it would no longer fit.  A double click away from the line shows
+    all of the region again; what is drawn or moved stays in view.
     """
 
     def __init__(self, view, on_line_changed=None, on_context_changed=None):
@@ -685,18 +691,24 @@ class CalibrationEditor(object):
         self.frame = self.bar = self.fields = None
         self._content = layout.content
         self._quiet = False                 # the program itself sets the bar line
+        self._line_preview = None           # the bar line while it is dragged
+        #: Whether the pixel size box holds what the user typed into it
+        #: (counted as entered by the user), not the bar's label over its
+        #: length (counted as the scale bar's) or nothing.
+        self.pixel_typed = False
         self._layout_cache = (None, None)
         self.metadata = metadata.pixel_size_from_metadata(image.texts, self.shape)
         remembered = set(remembered) if memory else set()
+        #: The parts of *memory* the dialog began with (see :meth:`leave_question`).
+        self.remembered = remembered
 
-        self.border = (Border(*memory["border"]) if "crop" in remembered
-                       else Border.from_layout(layout)).clamped(self.shape)
+        self.border = (self._remembered_border(memory) if "crop" in remembered
+                       else Border.from_layout(layout).clamped(self.shape))
         bar = scale.scalebar if scale is not None else None
         if "scale" in remembered:
-            self.region, self.region_side = self._fit_region(RotatedRect(*memory["region"]),
-                                                             memory.get("side"))
-            self.line = Ruler(*memory["line"]) if memory.get("line") else None
-            self.texts = dict(memory["texts"])
+            self.pixel_typed = bool(memory.get("typed"))
+            self.region, self.region_side, self.line, self.texts = self._restore(
+                memory, "crop" in remembered)
             self.choice = memory.get("choice")
         else:
             (self.region, self.region_side), self.line = self._initial_region(bar), None
@@ -707,6 +719,7 @@ class CalibrationEditor(object):
                 own = bar.nm_per_pixel              # the box is the bar's pixel size
             elif scale is not None and scale.source == calibration.SOURCE_USER:
                 own = scale.nm_per_pixel            # ... or what was entered
+                self.pixel_typed = True
             else:
                 own = None
             self.texts = {
@@ -853,10 +866,7 @@ class CalibrationEditor(object):
                 entries.append((option.kind, name, option.nm_per_pixel))
         own = parse_number(self.texts["pixel"])
         if own is not None:
-            px, nm = parse_number(self.texts["px"]), parse_number(self.texts["nm"])
-            from_bar = px is not None and nm is not None and \
-                format_number(nm / px, PIXEL_DIGITS) == self.texts["pixel"].strip()
-            entries.append(("bar", SOURCE_BAR if from_bar else SOURCE_ENTERED, own))
+            entries.append(("bar", SOURCE_ENTERED if self.pixel_typed else SOURCE_BAR, own))
         return entries
 
     def _chosen(self):
@@ -948,17 +958,21 @@ class CalibrationEditor(object):
             self._changed()
 
     def _line_changed(self, line, final):
-        """The bar line was drawn or changed (region coordinates)."""
+        """The bar line was drawn or changed (region coordinates).  While it
+        is being dragged, the boxes and the info follow the line as it is
+        (:attr:`_line_preview`); it becomes :attr:`line` when put down."""
         if self._quiet:
             return
         if line is None:
             if final:
-                self.line = None
+                self.line = self._line_preview = None
             return
         x0, y0 = self._origin()
         frame_line = Ruler(line.x0 + x0, line.y0 + y0, line.x1 + x0, line.y1 + y0)
         if final:
-            self.line = frame_line
+            self.line, self._line_preview = frame_line, None
+        else:
+            self._line_preview = frame_line
         self._set_text("px", format_number(frame_line.length, LENGTH_DIGITS))
         self._update_pixel()
         self._changed()
@@ -977,14 +991,18 @@ class CalibrationEditor(object):
             # value is meant to be used.
             self._set_text("nm", u"")
             self.choice = "bar"
+            self.pixel_typed = True
         else:
             self._update_pixel()
         self._changed()
 
     def _update_pixel(self):
+        """The pixel size of the bar, label over length, if both are known
+        (no longer a typed one, see :attr:`pixel_typed`)."""
         px, nm = parse_number(self.texts["px"]), parse_number(self.texts["nm"])
         if px is not None and nm is not None:
             self._set_text("pixel", format_number(nm / px, PIXEL_DIGITS))
+            self.pixel_typed = False
 
     def auto(self):
         """Put the border line where it was detected, and look for the scale
@@ -1046,6 +1064,13 @@ class CalibrationEditor(object):
                   if bar.label.confident else DOUBTFUL % bar.label.text)
 
     # -- the outcome ---------------------------------------------------------
+    def leave_question(self):
+        """What to ask before the dialog is left without OK (Cancel, Esc),
+        or ``None`` to leave at once.  Asked when it began with what was left
+        for an earlier image: **Calibrate...** begins with what is in use,
+        so that would be lost."""
+        return LEAVE_UNCALIBRATED if self.remembered else None
+
     def check(self):
         """``None`` if the dialog can be accepted, else why not."""
         text = self.texts["pixel"].strip()
@@ -1056,8 +1081,8 @@ class CalibrationEditor(object):
     def scale_bar(self):
         """The scale bar as marked: a :class:`scalebar.ScaleBar` with the
         line's ends and length and the nm box as its label (``None`` without
-        a line)."""
-        line = self.line
+        a line).  While the line is dragged: as it is now."""
+        line = self._line_preview if self._line_preview is not None else self.line
         if line is None or line.length <= 0:
             return None
         nm = parse_number(self.texts["nm"])
@@ -1098,23 +1123,123 @@ class CalibrationEditor(object):
         counts as none)."""
         chosen = self._chosen()
         pixel = chosen[2] if chosen is not None else None
+        typed = self.pixel_typed if chosen is not None and chosen[0] == "bar" else None
         return self._layout(), calibration.from_dialog(self.image, pixel, self.scale_bar(),
-                                                       self.scale)
+                                                       self.scale, typed=typed)
 
     def result(self):
         """``(layout, calibration)`` as set in the dialog (after :meth:`check`)."""
         return self._preview()
 
     def memory(self):
-        """What to begin with next time (see the *memory* parameter)."""
-        line = self.line
-        region = self.region
+        """What to begin with next time (see the *memory* parameter), for an
+        image that may be of another size: the border line in the frame, the
+        region in the panel (the side of the line it is on) and the bar line
+        in the region, each by :func:`_relative` (from the nearer side of
+        what it is in), with the sizes these are measured in."""
+        line, region = self.line, self.region
+        panel = self.border.limits(self.region_side, self.shape)
+        remembered_region = remembered_line = None
+        if not is_empty(region):
+            x0, y0, x1, y1 = region.bounds()
+            remembered_region = (_relative([x0, x1], panel[0], panel[2]),
+                                 _relative([y0, y1], panel[1], panel[3]))
+            if line is not None:
+                remembered_line = (_relative([line.x0, line.x1], x0, x1),
+                                   _relative([line.y0, line.y1], y0, y1))
         return {
             "shape": self.shape,
             "border": (self.border.horizontal, self.border.position),
-            "region": (region.cx, region.cy, region.width, region.height, region.angle),
             "side": self.region_side,
-            "line": (line.x0, line.y0, line.x1, line.y1) if line is not None else None,
+            "panel": panel,
+            "region": remembered_region,
+            "line": remembered_line,
             "texts": dict(self.texts),
+            "typed": self.pixel_typed,
             "choice": self.choice,
         }
+
+    # -- beginning with what was left for another image ------------------------
+    def _remembered_border(self, memory):
+        """The border line of *memory*, as far from the nearer edge of the
+        frame (across the line) as it was, scaled by the ratio of the
+        frame's sizes across the line."""
+        horizontal, position = memory["border"]
+        axis = 0 if horizontal else 1
+        old, new = float(memory["shape"][axis]), float(self.shape[axis])
+        factor = new / old if old > 0 else 1.0
+        value = _absolute(_relative([position], 0.0, old), 0.0, new, factor)[0]
+        return Border(horizontal, value).clamped(self.shape)
+
+    def _panel_side(self, memory, crop_remembered):
+        """The side of the border line that is cut off here, or ``None`` if
+        the line lies on the edge of the frame (no panel)."""
+        extent = self.shape[0] if self.border.horizontal else self.shape[1]
+        if self.border.position <= 0 or self.border.position >= extent:
+            return None
+        if crop_remembered:
+            return memory.get("side", 1)
+        content = self._content
+        return -self.border.side(0.5 * (content.x0 + content.x1), 0.5 * (content.y0 + content.y1))
+
+    def _restore(self, memory, crop_remembered):
+        """Region, its side, bar line and box texts from *memory* (left for
+        another image), placed in this image's panel.
+
+        Scaled by the ratio of the panels' sizes across the border line (1:1
+        for equal ones): the region from the nearer sides of the panel as
+        before, the bar line from the nearer sides of the region so placed.
+        The region is then cut to the panel (no region if less than
+        :data:`MIN_REGION` remains), and a bar line that does not lie
+        inside it is dropped (a part of it would measure a shorter bar).
+        The pixel length follows the scaled line (empty if it was dropped),
+        the nm box is kept, and the pixel size follows from the two (else it
+        stays as it was, e.g. typed).  Returns ``(region, side, line, texts)``."""
+        texts = dict(memory["texts"])
+        side = self._panel_side(memory, crop_remembered)
+        old_panel = memory.get("panel")
+        if side is None or old_panel is None or memory.get("region") is None:
+            outward = self.border.outward(self.shape) if side is None else side
+            return self.border.empty_region(self.shape), outward, None, texts
+        panel = self.border.limits(side, self.shape)
+        old_horizontal = memory["border"][0]
+        old_extent = (old_panel[3] - old_panel[1]) if old_horizontal \
+            else (old_panel[2] - old_panel[0])
+        new_extent = (panel[3] - panel[1]) if self.border.horizontal else (panel[2] - panel[0])
+        factor = float(new_extent) / old_extent if old_extent > 0 else 1.0
+
+        across, down = memory["region"]
+        x0, x1 = _absolute(across, panel[0], panel[2], factor)
+        y0, y1 = _absolute(down, panel[1], panel[3], factor)
+        line = None
+        if memory.get("line") is not None:
+            line_across, line_down = memory["line"]
+            lx = [BAR_STEP * round(v / BAR_STEP) for v in _absolute(line_across, x0, x1, factor)]
+            ly = [BAR_STEP * round(v / BAR_STEP) for v in _absolute(line_down, y0, y1, factor)]
+            line = Ruler(lx[0], ly[0], lx[1], ly[1])
+        # Cut to the panel, on whole pixels.
+        x0, y0 = max(int(round(x0)), panel[0]), max(int(round(y0)), panel[1])
+        x1, y1 = min(int(round(x1)), panel[2]), min(int(round(y1)), panel[3])
+        if x1 - x0 < MIN_REGION or y1 - y0 < MIN_REGION:
+            region, line = self.border.empty_region(self.shape), None
+        else:
+            region = RotatedRect.from_bounds(x0, y0, x1, y1)
+        dropped = memory.get("line") is not None and (line is None or line.length <= 0 or not all(
+            x0 - 1e-9 <= x <= x1 + 1e-9 and y0 - 1e-9 <= y <= y1 + 1e-9
+            for x, y in ((line.x0, line.y0), (line.x1, line.y1))))
+        if dropped:
+            line = None
+        if factor == 1.0 and not dropped:
+            return region, side, line, texts             # (as it was left)
+        px, nm = parse_number(texts["px"]), parse_number(texts["nm"])
+        if line is not None:
+            px = line.length
+        elif dropped:
+            px = None
+        elif px is not None:
+            px *= factor
+        texts["px"] = format_number(px, LENGTH_DIGITS) if px is not None else u""
+        if px is not None and nm is not None:
+            texts["pixel"] = format_number(nm / px, PIXEL_DIGITS)
+            self.pixel_typed = False
+        return region, side, line, texts
