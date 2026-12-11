@@ -255,6 +255,83 @@ def test_panel_and_bar_survive_jpeg(quality):
     assert bar is not None and bar.length_px == pytest.approx(48.0)
 
 
+#: Bar colours on the white panel for the second pass (see
+#: scalebar.find_soft_bar_candidates): dark, coloured and pale ones.
+SOFT_COLOURS = {"black": (0, 0, 0), "green": (0, 160, 0), "light green": (144, 238, 144),
+                "yellow": (240, 230, 0), "grey": (150, 150, 150), "light grey": (200, 200, 200)}
+
+
+def _soft_frame(colour, factor, quality):
+    """A frame with a 48-pixel capped bar of *colour* labelled 200 nm,
+    enlarged by *factor* with smoothing (as when a picture of a micrograph
+    is resized) and saved as JPEG at *quality*."""
+    micro = synthetic.noise((240, 400), seed=25)
+    panel = synthetic.render_panel(400, 60, label=u"200 nm", bar_pixels=48,
+                                   bar_color=SOFT_COLOURS[colour])
+    frame = Image.fromarray(synthetic.compose(micro, panel))
+    if factor != 1.0:
+        size = (int(round(frame.width * factor)), int(round(frame.height * factor)))
+        frame = frame.resize(size, Image.BILINEAR)
+    return SEMImage.from_array(_jpeg(np.asarray(frame), quality))
+
+
+@pytest.mark.parametrize("quality", [95, 75, 50])
+@pytest.mark.parametrize("factor", [1.0, 2.0, 3.3])
+@pytest.mark.parametrize("colour", sorted(SOFT_COLOURS))
+def test_soft_bar_of_any_colour(colour, factor, quality):
+    """Pale, blurred and compressed bars: found, read with confidence and
+    measured within a pixel and a half (the first pass or the second)."""
+    image = _soft_frame(colour, factor, quality)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    assert len(layout.panels) == 1
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar is not None and bar.label is not None and bar.label.confident, bar
+    assert bar.label.text == u"200 nm"
+    assert bar.length_px == pytest.approx(48 * factor, abs=1.5)
+
+
+def test_soft_bar_needs_the_second_pass(monkeypatch):
+    """The second pass is what finds a pale, blurred bar: the sharp tests
+    alone (ink at half the panel's contrast, exact shape, one colour) read
+    no bar there with confidence."""
+    image = _soft_frame("light grey", 3.3, 95)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    bar = scalebar.find_scalebar(image, layout)
+    assert bar is not None and bar.label.confident
+    nothing = lambda rgb, background: ([], np.zeros(rgb.shape[:2], dtype=int), [])  # noqa: E731
+    monkeypatch.setattr(scalebar, "find_soft_bar_candidates", nothing)
+    sharp = scalebar.find_scalebar(image, layout)
+    assert sharp is None or sharp.label is None or not sharp.label.confident
+
+
+def test_soft_line_alone_is_not_a_shorter_bar():
+    """A grey bar after heavy compression: should its ticks fall below the
+    ink threshold, the line between them must not pass for a solid bar."""
+    for quality in (50, 30):
+        image = _soft_frame("grey", 1.0, quality)
+        layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+        bar = scalebar.find_scalebar(image, layout)
+        assert bar is None or bar.length_px == pytest.approx(48, abs=1.5), (quality, bar)
+
+
+@pytest.mark.parametrize("name, length", [("zoom_test_s.jpg", 33.0), ("zoom_test_l.jpg", 109.0)])
+def test_resized_jpeg_samples(name, length):
+    """Two pictures of one micrograph at different sizes, saved as JPEG
+    (skipped if absent): their pale, soft bars are found by the second pass,
+    also after another round of JPEG at quality 50."""
+    import os
+    from conftest import SAMPLE_DIR
+    path = os.path.join(SAMPLE_DIR, name)
+    if not os.path.exists(path):
+        pytest.skip("sample image %s is not available" % name)
+    picture = np.asarray(Image.open(path).convert("RGB"))
+    for image in (SEMImage.load(path), SEMImage.from_array(_jpeg(picture, 50))):
+        layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+        bar = scalebar.find_scalebar(image, layout)
+        assert bar is not None and bar.label is not None and bar.label.confident
+        assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(length, abs=1)
+
+
 def test_panel_beside_a_quiet_micrograph_after_jpeg():
     """A quiet micrograph comes out smooth over whole compression blocks; it
     must neither merge with the panel nor pass as one itself."""

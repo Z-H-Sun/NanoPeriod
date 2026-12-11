@@ -63,6 +63,7 @@ _FIXED = qt.enum(QtWidgets.QSizePolicy, "Policy", "Fixed")
 _ACCEPT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "AcceptRole")
 _REJECT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "RejectRole")
 _WARNING_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Warning")
+_INFORMATION_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Information")
 _NO_USER_INPUT = qt.enum(QtCore.QEventLoop, "ProcessEventsFlag", "ExcludeUserInputEvents")
 
 #: Main window: space between the controls of the first row, smallest width
@@ -1038,7 +1039,7 @@ class _CalibrationDialog(QtWidgets.QDialog):
         # Cancel, Esc and the window's close button: asked first if what
         # the dialog began with would be lost (see editor.leave_question).
         question = self.editor.leave_question()
-        if question is not None and not self.confirm(question):
+        if question is not None and not self.confirm(*question):
             return
         super(_CalibrationDialog, self).reject()
 
@@ -1050,16 +1051,17 @@ class _CalibrationDialog(QtWidgets.QDialog):
         box.setText(message)
         qt.exec_(box)
 
-    def confirm(self, question):
-        """Ask *question* (Yes / No; No is the default and Esc).  True for
-        Yes.  (Tests replace this method.)"""
+    def confirm(self, question, warning):
+        """Ask *question*, Yes / No (Esc: No): with *warning*, as a warning
+        with No as the default, else as information with Yes as the
+        default.  True for Yes.  (Tests replace this method.)"""
         box = QtWidgets.QMessageBox(self)
-        box.setIcon(_WARNING_ICON)
+        box.setIcon(_WARNING_ICON if warning else _INFORMATION_ICON)
         box.setWindowTitle(self.windowTitle())
         box.setText(question)
         yes = box.addButton(qt.enum(QtWidgets.QMessageBox, "StandardButton", "Yes"))
         no = box.addButton(qt.enum(QtWidgets.QMessageBox, "StandardButton", "No"))
-        box.setDefaultButton(no)
+        box.setDefaultButton(no if warning else yes)
         box.setEscapeButton(no)
         qt.exec_(box)
         return box.clickedButton() is yes

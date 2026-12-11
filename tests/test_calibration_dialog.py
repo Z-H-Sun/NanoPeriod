@@ -491,47 +491,55 @@ def test_undetected_image_opens_the_dialog_with_what_was_left(program, bare_path
     assert not controller.calibration.is_calibrated
 
 
-def test_leaving_a_dialog_that_began_with_what_was_left_asks_first(program, bare_path):
-    """Cancel (Esc, the window's close button) asks first when the dialog
-    began with what was left for an earlier image: Calibrate... would not
-    begin with it again.  No stays in the dialog, Yes leaves it."""
-    from gui_calibration import LEAVE_UNCALIBRATED
+def test_leaving_a_dialog_opened_by_itself_asks_first(program, bare_path):
+    """Cancel (Esc, the window's close button) of a dialog the program
+    opened by itself asks first: a warning when it began with what was left
+    for an earlier image (Calibrate... would not begin with it again), else,
+    without a pixel size, whether to use pixel units (as information).  No
+    stays in the dialog, Yes leaves it.  After Calibrate...: nothing."""
+    from gui_calibration import LEAVE_PIXEL_UNITS, LEAVE_UNCALIBRATED
     from gui_qt import qt
     controller, view = program
-    in_dialog(view, lambda dialog: True)
-    assert controller.calibrate_dialog() is True               # something to remember
     asked = []
 
-    def answer(yes):
+    def answer(expected, yes):
         def act(dialog):
-            assert dialog.editor.leave_question() == LEAVE_UNCALIBRATED
-            dialog.confirm = lambda question: asked.append(question) or yes
+            assert dialog.editor.leave_question() == expected
+            dialog.confirm = lambda question, warning: asked.append((question, warning)) or yes
             dialog.reject()                                     # as Cancel and Esc do
             seen.append(dialog.isVisible())
             if dialog.isVisible():
-                dialog.confirm = lambda question: True
+                dialog.confirm = lambda question, warning: True
                 dialog.reject()
             return None
         return act
 
     controller.ask_when_undetected = True
-    for yes in (False, True):
-        seen = []
-        in_dialog(view, answer(yes))
-        assert controller.open_image(bare_path)
-        assert seen == [not yes] and asked[-1] == LEAVE_UNCALIBRATED
-    assert len(asked) == 2 and not controller.calibration.is_calibrated
-    # Opened by Calibrate..., it begins with what is in use: nothing to ask.
+    # Nothing remembered yet: whether to use pixel units.
+    seen = []
+    in_dialog(view, answer((LEAVE_PIXEL_UNITS, False), True))
+    assert controller.open_image(bare_path)
+    assert seen == [False] and asked == [(LEAVE_PIXEL_UNITS, False)]
+    # Calibrate... on it: nothing to ask, although it is uncalibrated.
 
     def plain(dialog):
         assert dialog.editor.leave_question() is None
-        dialog.confirm = lambda question: asked.append(question) or False
+        dialog.confirm = lambda question, warning: asked.append((question, warning)) or False
         dialog.reject()
         assert not dialog.isVisible() and qt.dialog_accepted(dialog) is False
         return None
 
     in_dialog(view, plain)
-    assert controller.calibrate_dialog() is False and len(asked) == 2
+    assert controller.calibrate_dialog() is False and len(asked) == 1
+    # Something remembered: the warning.
+    in_dialog(view, lambda dialog: (type_into(dialog, "pixel", "3"), True)[1])
+    assert controller.calibrate_dialog() is True
+    for yes in (False, True):
+        seen = []
+        in_dialog(view, answer((LEAVE_UNCALIBRATED, True), yes))
+        assert controller.open_image(bare_path)
+        assert seen == [not yes] and asked[-1] == (LEAVE_UNCALIBRATED, True)
+    assert len(asked) == 3 and not controller.calibration.is_calibrated
 
 
 def test_moving_the_border_line_into_the_region_cuts_it(program):

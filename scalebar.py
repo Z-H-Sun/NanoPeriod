@@ -19,6 +19,14 @@ Lines that span (almost) the whole panel are frame lines and are ignored, and
 the line of a bar must be drawn in a single colour (within the noise of the
 panel, if the image went through lossy compression).
 
+If no bar is read with confidence that way, a second pass looks for a *soft*
+bar: pale, or blurred by resampling and damaged by JPEG
+(:func:`find_soft_bar_candidates`).  Its ink is measured against the
+background's own noise instead of the darkest ink of the panel, its shape
+and colour are tested tolerantly, and its ends are the contrast-weighted
+centres of its ticks.  The text is read from the same ink as in the first
+pass.
+
 How long is a capped bar?
 -------------------------
 From the **centre of one end tick to the centre of the other**.  On the Zeiss
@@ -316,6 +324,208 @@ def find_bar_candidates(ink, codes, rgb=None, tolerance=0, background=None):
 
 
 # ---------------------------------------------------------------------------
+# Second pass: a soft bar
+# ---------------------------------------------------------------------------
+#: A soft bar (blurred by resampling, damaged by JPEG, or merely pale) is
+#: ink where its colour differs from the background's by more than
+#: SOFT_NOISE_FACTOR times the background's own noise, and by at least
+#: SOFT_MIN_CONTRAST levels (largest difference of R, G and B) ...
+SOFT_NOISE_FACTOR = 3.0
+SOFT_MIN_CONTRAST = 20
+#: ... the rows above and below its line may be ragged up to this share,
+#: its (blurred, wider) end ticks may each take up this share of its length
+#: ...
+SOFT_RAGGED = 0.2
+SOFT_CAP_FRACTION = 0.2
+#: ... and at least this share of its line must be one colour.
+SOFT_LINE_SHARE = 0.85
+
+
+def colour_difference(rgb, background):
+    """The largest difference of R, G and B from the *background* colour,
+    per pixel (int16)."""
+    return np.abs(rgb.astype(np.int16) - np.asarray(background, dtype=np.int16)).max(axis=2)
+
+
+#: JPEG rings around what is drawn up to a compression block (8 pixels)
+#: away; the background's noise is measured beyond that.
+RINGING_PIXELS = 8
+
+
+def _background_noise(difference):
+    """The noise of the background in *difference*: the 99.9th percentile
+    at least :data:`RINGING_PIXELS` away from anything drawn (as
+    ``databar._noise_tolerance`` measures it, but in all three colours and
+    clear of the ringing around text, which is not noise of the
+    background); with too little background left, nearer to the marks."""
+    drawn = difference > SOFT_MIN_CONTRAST
+    for reach in (RINGING_PIXELS, 3, 0):
+        marks = ndimage.binary_dilation(drawn, iterations=reach) if reach else drawn
+        rest = difference[~marks]
+        if rest.size >= 0.05 * difference.size:
+            return float(np.percentile(rest, 99.9))
+    return 0.0
+
+
+def _weighted_centre(weights):
+    """Centre (in pixel coordinates: pixel *i* spans ``[i, i + 1]``) of a
+    1-D array of weights, or ``None`` if they are all zero."""
+    total = float(weights.sum())
+    if total <= 0:
+        return None
+    return float(np.dot(np.arange(weights.size) + 0.5, weights)) / total
+
+
+def _soft_bar_shape(component, weight):
+    """Decide whether a component of the soft ink is a scale bar, as
+    :func:`_bar_shape` does for sharp ones, but tolerantly: one-pixel holes
+    are closed first, the line is the thickest band of rows inked over at
+    least 90 % of the width, and of the other rows up to :data:`SOFT_RAGGED`
+    may break the pattern of a tick at each end and nothing between.
+
+    The ends are not taken from the mask's edges, which move with the
+    threshold when the bar is blurred, but from *weight* (each pixel's
+    contrast above the noise): a tick's centre is the weighted centre of its
+    columns, a plain bar's length the area of its column profile relative
+    to the profile's middle.  They are put on half pixels, like the bar line
+    of the calibration dialog.
+
+    Returns
+    -------
+    None or (capped, x0, x1, y)
+        As :func:`_bar_shape`.
+    """
+    height, width = component.shape
+    padded = np.pad(component, 1, mode="constant")
+    closed = ndimage.binary_closing(padded, structure=_EIGHT_CONNECTED)[1:-1, 1:-1] | component
+    runs = _runs(closed.sum(axis=1) >= 0.9 * width)
+    if len(runs) == 0:
+        return None
+    start, stop = max(runs, key=lambda run: run[1] - run[0])
+    line_weight = weight[start:stop]
+    centre = _weighted_centre(line_weight.sum(axis=1))
+    y = start + (centre if centre is not None else 0.5 * (stop - start))
+    # (The row on either side of the line is its blurred edge, inked in
+    # part: neither line nor ticks.)
+    others = [row for row in range(height) if row < start - 1 or row > stop]
+
+    def half(value):
+        return 0.5 * round(2.0 * value)
+
+    if len(others) <= 0.1 * height:               # a solid bar
+        if width < 3 * height:
+            return None
+        profile = line_weight.sum(axis=0).astype(float)
+        plateau = float(np.median(profile[width // 4:width - width // 4] if width >= 4
+                                  else profile))
+        middle = _weighted_centre(profile)
+        if plateau <= 0 or middle is None:
+            return None
+        length = float(np.clip(profile / plateau, 0.0, 1.0).sum())
+        return False, half(middle - 0.5 * length), half(middle + 0.5 * length), y
+
+    limit = int(max(2, np.ceil(SOFT_CAP_FRACTION * width)))
+    good = 0
+    for row in others:
+        line = closed[row]
+        if line[:limit].any() and line[width - limit:].any() and not line[limit:width - limit].any():
+            good += 1
+    if good < (1.0 - SOFT_RAGGED) * len(others):
+        return None
+    ticks = weight[others]
+    left = _weighted_centre(ticks[:, :limit].sum(axis=0))
+    right = _weighted_centre(ticks[:, width - limit:].sum(axis=0))
+    if left is None or right is None:
+        return None
+    return True, half(left), half(width - limit + right), y
+
+
+def _mostly_one_colour(colours, noise, background):
+    """True if at least :data:`SOFT_LINE_SHARE` of the colours of a line lie
+    near their median: within twice the background's *noise* or
+    :data:`LINE_RINGING` times the line's contrast, whichever is more."""
+    colours = colours.reshape(-1, colours.shape[-1]).astype(np.int16)
+    if colours.shape[0] == 0:
+        return False
+    median = np.median(colours, axis=0)
+    contrast = np.abs(median - np.asarray(background, dtype=np.int16)).max()
+    allowed = max(2.0 * noise, LINE_RINGING * contrast, 1.0)
+    near = np.abs(colours - median).max(axis=1) <= allowed
+    return bool(near.mean() >= SOFT_LINE_SHARE)
+
+
+def _stands_clear(difference, box, threshold):
+    """True if a solid bar (component box *box*) has nothing drawn just
+    beyond its two ends: the columns next to them, as high as the bar and
+    two pixels more, are background (half the ink threshold) but for a
+    tenth.  A line whose end ticks did not pass the threshold is then not
+    taken for a shorter solid bar."""
+    rows = slice(max(0, box[0].start - 2), min(difference.shape[0], box[0].stop + 2))
+    columns = [c for c in (box[1].start - 2, box[1].start - 1, box[1].stop, box[1].stop + 1)
+               if 0 <= c < difference.shape[1]]
+    if not columns:
+        return True
+    beside = difference[rows][:, columns]
+    return bool(np.mean(beside > 0.5 * threshold) <= 0.1)
+
+
+def find_soft_bar_candidates(rgb, background):
+    """Find everything in a panel that is shaped like a scale bar, however
+    pale or blurred (the second pass, see ``_read_panel``).
+
+    The ink is measured against the background's own noise
+    (:func:`_background_noise`), not against the darkest ink of the panel,
+    so that a light colour counts as much as a dark one; the shape is tested
+    by :func:`_soft_bar_shape` and the colour of the line, between the
+    ticks, by :func:`_mostly_one_colour`.
+
+    Returns
+    -------
+    candidates, labels, frames
+        As :func:`find_bar_candidates`.
+    """
+    difference = colour_difference(rgb, background)
+    noise = _background_noise(difference)
+    threshold = max(SOFT_MIN_CONTRAST, SOFT_NOISE_FACTOR * noise)
+    ink = difference > threshold
+    weight = np.clip(difference - noise, 0, None).astype(float)
+    labels, count = ndimage.label(ink, structure=_EIGHT_CONNECTED)
+    panel_height, panel_width = ink.shape
+    shortest = max(MIN_BAR_PIXELS, MIN_BAR_FRACTION * panel_width)
+    candidates, frames = [], []
+    for index, box in enumerate(ndimage.find_objects(labels)):
+        width = box[1].stop - box[1].start
+        height = box[0].stop - box[0].start
+        if width > MAX_BAR_FRACTION * panel_width or height > MAX_BAR_FRACTION * panel_height:
+            frames.append(index + 1)
+            continue
+        if width < shortest:
+            continue
+        component = labels[box] == index + 1
+        # Its pixels and the fainter ones around it (not other marks).
+        own = component | (labels[box] == 0)
+        shape = _soft_bar_shape(component, weight[box] * own)
+        if shape is None:
+            continue
+        capped, x0, x1, y = shape
+        if not capped and not _stands_clear(difference, box, threshold):
+            continue                              # e.g. the line of a capped bar alone
+        row = min(int(y), height - 1)
+        if capped:                                # the line between the ticks
+            limit = int(max(2, np.ceil(SOFT_CAP_FRACTION * width)))
+            colours = rgb[box][row, limit:width - limit]
+        else:                                     # inside the outline
+            inner = ndimage.binary_erosion(component)
+            colours = rgb[box][inner if inner.any() else component]
+        if not _mostly_one_colour(colours, noise, background):
+            continue
+        candidates.append({"capped": capped, "x0": box[1].start + x0, "x1": box[1].start + x1,
+                           "y": box[0].start + y, "box": box, "label": index + 1})
+    candidates.sort(key=lambda c: (not c["capped"], -(c["x1"] - c["x0"])))
+    return candidates, labels, frames
+
+
+# ---------------------------------------------------------------------------
 # Label
 # ---------------------------------------------------------------------------
 def _label_clusters(text, zone, anchor, words=False):
@@ -589,10 +799,33 @@ def _read_panel(image, panel, quarter_turns, classifier, within=None, words=Fals
         return _turned_back(rect, quarter_turns, shape).shifted(panel.rect.x0, panel.rect.y0)
 
     background = rgb[codes == panel.background][0]
+    tolerance = getattr(panel, "tolerance", 0)
     ink = ink_mask(rgb, background)
-    candidates, labels, frames = find_bar_candidates(
-        ink, codes, rgb, getattr(panel, "tolerance", 0), background)
+    candidates, labels, frames = find_bar_candidates(ink, codes, rgb, tolerance, background)
+    # The text is always the ink at half contrast (fainter thresholds would
+    # thicken the glyphs with their anti-aliased fringe).
     writing = ink & ~np.isin(labels, frames)
+    best, best_rank = _read_candidates(candidates, labels, writing, panel, quarter_turns,
+                                       classifier, within, words, to_frame, shape)
+    if best_rank < 2:
+        # Second pass: a soft bar (pale, or blurred by resampling and
+        # damaged by JPEG), which the sharp tests above miss (see
+        # find_soft_bar_candidates).  Sharp bars are always preferred: this
+        # only runs when the first pass read no label with confidence, and
+        # wins only if it does better.
+        more, soft_labels, _ = find_soft_bar_candidates(rgb, background)
+        bar, rank = _read_candidates(more, soft_labels, writing, panel, quarter_turns,
+                                     classifier, within, words, to_frame, shape)
+        if rank > best_rank:
+            best, best_rank = bar, rank
+    return best, best_rank
+
+
+def _read_candidates(candidates, labels, writing, panel, quarter_turns, classifier, within,
+                     words, to_frame, shape):
+    """The best of these bar *candidates* of a panel (see :func:`_read_panel`):
+    each with the label read from *writing* (the panel's text) around it,
+    without the candidate's own component of *labels*."""
     if within is not None:
         def fits(candidate):
             box = to_frame(Rect.from_slices(candidate["box"]))
@@ -603,7 +836,7 @@ def _read_panel(image, panel, quarter_turns, classifier, within=None, words=Fals
     for candidate in candidates[:MAX_CANDIDATES]:
         text = writing & (labels != candidate["label"])
         reading, label_rect = None, None
-        for zone, anchor in _search_zones(candidate["box"], ink.shape, candidate["y"]):
+        for zone, anchor in _search_zones(candidate["box"], writing.shape, candidate["y"]):
             for mask, rect in _label_clusters(text, zone, anchor, words):
                 attempt = _read_label(mask, classifier)
                 if attempt is None:

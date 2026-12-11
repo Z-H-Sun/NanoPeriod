@@ -120,6 +120,9 @@ FOUND = u"Scalebar found: %s over %s px."
 LEAVE_UNCALIBRATED = (u"This image is not calibrated yet. Leaving the dialog now will lose your "
                       u"selection of the crop border line and the scalebar region, etc.\n\n"
                       u"Exit the calibration editor anyway?")
+#: Asked otherwise before such a dialog is left without OK, if the image has
+#: no pixel size.
+LEAVE_PIXEL_UNITS = u"This image is not calibrated yet. Leave the dialog and use pixel units?"
 
 
 def format_number(value, digits):
@@ -698,8 +701,12 @@ class CalibrationEditor(object):
         self.pixel_typed = False
         self._layout_cache = (None, None)
         self.metadata = metadata.pixel_size_from_metadata(image.texts, self.shape)
+        #: Whether the program opened the dialog by itself, as an image was
+        #: loaded (it then names what is missing in *remembered*, memory or
+        #: not), rather than for Calibrate... (see :meth:`leave_question`).
+        self.automatic = bool(remembered)
         remembered = set(remembered) if memory else set()
-        #: The parts of *memory* the dialog began with (see :meth:`leave_question`).
+        #: The parts of *memory* the dialog began with.
         self.remembered = remembered
 
         self.border = (self._remembered_border(memory) if "crop" in remembered
@@ -1065,11 +1072,23 @@ class CalibrationEditor(object):
 
     # -- the outcome ---------------------------------------------------------
     def leave_question(self):
-        """What to ask before the dialog is left without OK (Cancel, Esc),
-        or ``None`` to leave at once.  Asked when it began with what was left
-        for an earlier image: **Calibrate...** begins with what is in use,
-        so that would be lost."""
-        return LEAVE_UNCALIBRATED if self.remembered else None
+        """What to ask before the dialog is left without OK (Cancel, Esc):
+        ``(text, warning)``, or ``None`` to leave at once.
+
+        Only for a dialog the program opened by itself (:attr:`automatic`;
+        after **Calibrate...** the user knows what Cancel does).  A warning
+        (:data:`LEAVE_UNCALIBRATED`, No as the default) when it began with
+        what was left for an earlier image: **Calibrate...** begins with
+        what is in use, so that would be lost.  Else a plain question
+        (:data:`LEAVE_PIXEL_UNITS`, Yes as the default) if the image has no
+        pixel size; nothing to ask if it has one."""
+        if not self.automatic:
+            return None
+        if self.remembered:
+            return LEAVE_UNCALIBRATED, True
+        if self.scale is None or not self.scale.is_calibrated:
+            return LEAVE_PIXEL_UNITS, False
+        return None
 
     def check(self):
         """``None`` if the dialog can be accepted, else why not."""
