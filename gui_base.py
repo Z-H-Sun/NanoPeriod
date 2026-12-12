@@ -66,6 +66,7 @@ LABELS = {
     "ok": u"&OK",
     "cancel": u"&Cancel",
     "auto": u"&Auto",
+    "crop": u"C&rop",
     "bar_px": u"Scalebar length (&px)",
     "bar_nm": u"Scalebar length (&nm)",
     "pixel_size": u"Pixel &size (nm/px)",
@@ -358,8 +359,10 @@ class View(object):
         index)`` for a drop-down list of pixel sizes (its texts, and the one
         to show as chosen, -1 for none); ``set_info(items)`` for a few lines
         about the crop and the pixel size (``(title, text)`` pairs, one per
-        line, the title in bold), and ``set_message(text)`` for a
-        line of feedback.
+        line, the title in bold), ``set_message(text)`` for a line of
+        feedback, and ``set_crop(checked)`` for a check box
+        ``LABELS["crop"]`` beside the Auto button (whether OK crops the
+        image; the user's clicks go to ``editor.crop_changed(checked)``).
 
         Text boxes take numbers only, with a decimal point; what the user
         types is passed on by ``editor.field_edited(name, text)``, an entry

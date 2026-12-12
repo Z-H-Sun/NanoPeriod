@@ -905,6 +905,12 @@ class ImagePanel(object):
         2 at 175 % and 200 %), never less than one pixel."""
         return max(1.0, math.floor(2.0 * self._device_ratio() + 0.5) / 2.0)
 
+    def _image_per_screen(self):
+        """Image pixels per screen pixel, as the image is shown now."""
+        origin, unit = self.ax.transData.transform([(0.0, 0.0), (1.0, 0.0)])
+        scale = abs(unit[0] - origin[0])
+        return 1.0 / scale if scale > 0 else 1.0
+
     def _set_cursor(self, shape):
         if shape != self._cursor:
             self._cursor = shape

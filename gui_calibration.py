@@ -53,6 +53,7 @@ import math
 
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.patches import Polygon
 
 import calibration
 import databar
@@ -109,6 +110,15 @@ PREFERRED = u"preferred"
 #: What the enlarged view says without a region.
 NO_REGION_TEXT = u"No scalebar region\nDrag on the left image to select"
 
+#: The boxes Auto outlines in the enlarged view (see BarPanel.show_boxes):
+#: around the label it read and around the bar (with the dark stroke of a
+#: highlighted outline).
+LABEL_BOX_COLOR = "#ff3b30"
+BAR_BOX_COLOR = "#2f80ff"
+#: How far they stand outside what they enclose, in logical pixels (scaled
+#: with the screen, as the outlines are), so as not to cover it.
+BOX_GAP = 1
+
 #: Messages of the dialog.
 NO_BAR = u"No scalebar found in the selected region."
 NO_REGION = u"Select the scalebar region first."
@@ -120,6 +130,8 @@ FOUND = u"Scalebar found: %s over %s px."
 LEAVE_UNCALIBRATED = (u"This image is not calibrated yet. Leaving the dialog now will lose your "
                       u"selection of the crop border line and the scalebar region, etc.\n\n"
                       u"Exit the calibration editor anyway?")
+#: The info's "Cropped:" line with Crop unchecked.
+CROP_OFF = u"nothing (Crop is off); whole frame used"
 #: Asked otherwise before such a dialog is left without OK, if the image has
 #: no pixel size.
 LEAVE_PIXEL_UNITS = u"This image is not calibrated yet. Leave the dialog and use pixel units?"
@@ -318,6 +330,8 @@ class FramePanel(ImagePanel):
         #: The side of the border line the region is on (see Border.side):
         #: the cut-off side.  Kept for an empty region, which has no center.
         self.region_side = 1
+        #: Whether to mark the side that is cut off (Crop checked).
+        self.show_cuts = True
         self._hot_border = False
         self._margin_side = None            # "horizontal" or "vertical" during a drag
 
@@ -438,10 +452,10 @@ class FramePanel(ImagePanel):
 
     def _cut_extent(self, border, view):
         """From where to where (along the line's normal, within the view)
-        the frame is cut off, or ``None`` if nothing is."""
+        the frame is cut off, or ``None`` if nothing is (or Crop is off)."""
         height, width = self._shape
         extent = height if border.horizontal else width
-        if border.position <= 0 or border.position >= extent:
+        if not self.show_cuts or border.position <= 0 or border.position >= extent:
             return None
         if self._gesture == "border":
             side = self._region_sides.get(border.horizontal, self.region_side)
@@ -464,11 +478,6 @@ class FramePanel(ImagePanel):
             return None
         # The triangles may be larger than the handles the margin allows for.
         return box.padded(0.5 * (TRIANGLE_SIZE + TRIANGLE_EDGE) * self.figure.dpi / 72.0)
-
-    def _image_per_screen(self):
-        origin, unit = self.ax.transData.transform([(0.0, 0.0), (1.0, 0.0)])
-        scale = abs(unit[0] - origin[0])
-        return 1.0 / scale if scale > 0 else 1.0
 
     # -- where the pointer is -------------------------------------------------
     def _margin_at(self, x, y):
@@ -653,6 +662,72 @@ class BarPanel(ImagePanel):
             on_wheel=self.zoom_view, on_zoom=lambda rect: self.set_view(None),
             regions=False, lines=True, line_buttons=(1, 3), interpolation="nearest",
             ruler_options=dict(axis_aligned=True, step=BAR_STEP))
+        self.boxes = []                     # (Rect, colour) shown, see show_boxes
+        self._box_artists = []
+
+    # -- what Auto read --------------------------------------------------------
+    def show_boxes(self, boxes):
+        """Outline what Auto read: *boxes* are ``(Rect, colour)`` in region
+        coordinates (the label's in :data:`LABEL_BOX_COLOR`, the bar's in
+        :data:`BAR_BOX_COLOR`), each drawn as a region's highlighted frame is
+        (``_style_outline``, ``_frame``: two units of colour between two dark
+        ones, on whole screen pixels), in its own colour.  They go when the
+        mouse next moves over the picture (when the dialog's message goes),
+        or with :meth:`clear_boxes`, or with a new picture."""
+        self.boxes = list(boxes)
+        self._refresh()
+
+    def clear_boxes(self):
+        if self.boxes:
+            self.boxes = []
+            self._refresh()
+
+    def show_image(self, gray, limits, quick=False):
+        super(BarPanel, self).show_image(gray, limits, quick)
+        self.boxes = []
+        self._box_artists = []
+        for _ in range(2):                  # label and bar
+            # Closed polygons, like the region's frame: a line that only
+            # returns to its start has two butt ends there and no corner.
+            pair = [Polygon(np.zeros((4, 2)), closed=True, fill=False, animated=True,
+                            zorder=zorder, snap=False, joinstyle="miter", visible=False)
+                    for zorder in (8.5, 8.6)]
+            for artist in pair:
+                self.ax.add_patch(artist)
+                self._overlay.append(artist)
+            self._box_artists.append(pair)
+        self._place_overlay()
+
+    def _place_overlay(self):
+        super(BarPanel, self)._place_overlay()
+        if not self._box_artists or self._box_artists[0][0].figure is None:
+            return
+        for index, (back, line) in enumerate(self._box_artists):
+            # Drawn as a region's highlighted frame is (widths and stroke,
+            # on whole screen pixels), in the box's own colour.
+            stroke, _ = self._style_outline(back, line, None, None, True)
+            shown = index < len(self.boxes)
+            if shown:
+                rect, colour = self.boxes[index]
+                # BOX_GAP logical pixels further out, in image coordinates.
+                gap = BOX_GAP * self._line_unit() * self._image_per_screen()
+                corners = self._frame(RotatedRect.from_bounds(rect.x0 - gap, rect.y0 - gap,
+                                                              rect.x1 + gap, rect.y1 + gap), True)
+                back.set_xy(corners)
+                line.set_xy(corners)
+                back.set_edgecolor(stroke)
+                line.set_edgecolor(colour)
+            back.set_visible(shown)
+            line.set_visible(shown)
+
+    def _extra_outline_points(self):
+        return [np.asarray(pair[0].get_xy(), dtype=float)
+                for pair in self._box_artists if pair[0].get_visible()]
+
+    def _on_motion(self, event):
+        # The boxes go with the message that stands in for the tip.
+        self.clear_boxes()
+        super(BarPanel, self)._on_motion(event)
 
 
 # ---------------------------------------------------------------------------
@@ -674,8 +749,14 @@ class CalibrationEditor(object):
     memory : dict, optional
         What :meth:`memory` returned after an earlier dialog (for another
         image), and *remembered*: which of its parts to begin with instead of
-        *layout* and *scale*: ``"crop"`` (the border line) and ``"scale"``
-        (region, bar line and the three numbers).
+        *layout* and *scale*: ``"crop"`` (the border line and whether to
+        crop) and ``"scale"`` (region, bar line and the three numbers).
+        (The program also passes what the dialog was left with for this same
+        image, so that Calibrate... begins there again.)
+    automatic : bool, optional
+        Whether the program opened the dialog by itself as the image was
+        loaded (by default: if anything is *remembered*); see
+        :meth:`leave_question`.
 
     The view calls :meth:`attach` with its canvases and fields, then
     :meth:`field_edited` when the user types, :meth:`source_chosen` when a
@@ -684,7 +765,8 @@ class CalibrationEditor(object):
     :meth:`result` and :meth:`memory`.
     """
 
-    def __init__(self, image, layout, scale, detected=None, memory=None, remembered=()):
+    def __init__(self, image, layout, scale, detected=None, memory=None, remembered=(),
+                 automatic=None):
         self.image = image
         self.shape = tuple(image.shape[:2])
         self.scale = scale
@@ -699,18 +781,25 @@ class CalibrationEditor(object):
         #: (counted as entered by the user), not the bar's label over its
         #: length (counted as the scale bar's) or nothing.
         self.pixel_typed = False
+        #: Whether the px box holds the length of the marked bar line (they
+        #: are linked: a length typed into the box removes the line).
+        self.px_from_line = False
         self._layout_cache = (None, None)
         self.metadata = metadata.pixel_size_from_metadata(image.texts, self.shape)
         #: Whether the program opened the dialog by itself, as an image was
         #: loaded (it then names what is missing in *remembered*, memory or
         #: not), rather than for Calibrate... (see :meth:`leave_question`).
-        self.automatic = bool(remembered)
+        self.automatic = bool(remembered) if automatic is None else bool(automatic)
         remembered = set(remembered) if memory else set()
         #: The parts of *memory* the dialog began with.
-        self.remembered = remembered
+        self.remembered = remembered if self.automatic else set()
 
         self.border = (self._remembered_border(memory) if "crop" in remembered
                        else Border.from_layout(layout).clamped(self.shape))
+        #: Whether OK crops the image at the border line (the Crop check
+        #: box); without, the whole frame is used, and the border line only
+        #: tells on which side the scale bar region is.
+        self.crop = bool(memory.get("crop", True)) if "crop" in remembered else True
         bar = scale.scalebar if scale is not None else None
         if "scale" in remembered:
             self.pixel_typed = bool(memory.get("typed"))
@@ -735,6 +824,9 @@ class CalibrationEditor(object):
                 "pixel": format_number(own, PIXEL_DIGITS),
             }
             self.choice = self._choice_of(scale)
+        # (Wherever a dialog begins with a bar line, its px box is that
+        # line's length.)
+        self.px_from_line = self.line is not None
 
     def _choice_of(self, scale):
         """Which entry of the list (see :meth:`sources`) a calibration in use
@@ -811,8 +903,10 @@ class CalibrationEditor(object):
         self.frame = FramePanel(frame_view, on_border_changed=self._border_changed,
                                 on_roi_changed=self._region_changed)
         self.bar = BarPanel(bar_view, on_line_changed=self._line_changed)
+        self.frame.show_cuts = self.crop
         self.frame.show_frame(self.image.gray, self._limits(), self.border, self.region,
                               self.region_side)
+        fields.set_crop(self.crop)
         self._show_region()
         for name in FIELDS:
             fields.set_text(name, self.texts[name])
@@ -909,7 +1003,7 @@ class CalibrationEditor(object):
         kept = layout.content
         items = [(u"Dimensions:", u"%d\u00d7%d px (%d\u00d7%d px retained)" % (
                      width, height, kept.width, kept.height)),
-                 (u"Cropped:", layout.describe()),
+                 (u"Cropped:", layout.describe() if self.crop else CROP_OFF),
                  (u"Pixel size:", scale.describe())]
         return items + list(scale.notes)
 
@@ -943,6 +1037,7 @@ class CalibrationEditor(object):
             return
         if is_empty(self.region):
             self.line = None
+            self.px_from_line = False
             return
         x0, y0, x1, y1 = self.region.bounds()
         # (On half pixels, inside.)
@@ -952,9 +1047,20 @@ class CalibrationEditor(object):
         if clipped == line:
             return
         self.line = clipped
+        self.px_from_line = clipped is not None
         if clipped is not None:
             self._set_text("px", format_number(clipped.length, LENGTH_DIGITS))
             self._update_pixel()
+
+    def crop_changed(self, checked):
+        """The Crop check box was clicked: whether OK crops the image (see
+        :attr:`crop`).  Only the marks of what is cut off follow on the
+        canvas."""
+        self.crop = bool(checked)
+        if self.frame is not None:
+            self.frame.show_cuts = self.crop
+            self.frame._refresh()
+        self._changed()
 
     def source_chosen(self, index):
         """A pixel size was chosen from the list (see :meth:`sources`): the
@@ -972,7 +1078,12 @@ class CalibrationEditor(object):
             return
         if line is None:
             if final:
+                # Removed: the boxes keep their numbers, no longer the bar's.
                 self.line = self._line_preview = None
+                if self.px_from_line:
+                    self.px_from_line = False
+                    self.pixel_typed = parse_number(self.texts["pixel"]) is not None
+                    self._changed()
             return
         x0, y0 = self._origin()
         frame_line = Ruler(line.x0 + x0, line.y0 + y0, line.x1 + x0, line.y1 + y0)
@@ -980,6 +1091,7 @@ class CalibrationEditor(object):
             self.line, self._line_preview = frame_line, None
         else:
             self._line_preview = frame_line
+        self.px_from_line = True
         self._set_text("px", format_number(frame_line.length, LENGTH_DIGITS))
         self._update_pixel()
         self._changed()
@@ -1000,38 +1112,58 @@ class CalibrationEditor(object):
             self.choice = "bar"
             self.pixel_typed = True
         else:
+            if name == "px" and self.px_from_line:
+                # A length of one's own: the marked line no longer measures
+                # it, and goes (they are no longer linked).
+                self._drop_line()
             self._update_pixel()
         self._changed()
 
+    def _drop_line(self):
+        """Remove the bar line (the px box keeps its text)."""
+        self.line = self._line_preview = None
+        self.px_from_line = False
+        if self.bar is not None and self.bar.interaction is not None:
+            self._quiet = True
+            try:
+                self.bar.set_line(None)
+            finally:
+                self._quiet = False
+
     def _update_pixel(self):
-        """The pixel size of the bar, label over length, if both are known
-        (no longer a typed one, see :attr:`pixel_typed`)."""
+        """The pixel size, label over length, if both are known: the scale
+        bar's if the length is the marked line's (:attr:`px_from_line`), else
+        the user's (see :attr:`pixel_typed`)."""
         px, nm = parse_number(self.texts["px"]), parse_number(self.texts["nm"])
         if px is not None and nm is not None:
             self._set_text("pixel", format_number(nm / px, PIXEL_DIGITS))
-            self.pixel_typed = False
+            self.pixel_typed = not self.px_from_line
 
     def auto(self):
-        """Put the border line where it was detected, and look for the scale
-        bar in the region (its line and the numbers follow if found).  Both
-        pictures show everything again first: what is detected may lie
-        outside what was in view."""
+        """Put the border line where it was detected, if a panel was
+        detected (else it stays where the user put it, e.g. above a bar
+        drawn over the micrograph), and look for the scale bar in the region
+        (its line and the numbers follow if found).  Both pictures show
+        everything again first: what is detected may lie outside what was in
+        view."""
         if self.frame is not None and self.frame.view_rect is not None:
             self.frame.set_view(None)
-        if self.bar is not None and self.bar.interaction is not None \
-                and self.bar.view_rect is not None:
-            self.bar.set_view(None)
-        self.border = Border.from_layout(self.detected).clamped(self.shape)
-        # A region the line now runs through is cut down to its side.
-        clipped = self.border.clip(self.region, self.region_side)
-        if clipped != self.region:
-            self.region = clipped
+        if self.bar is not None and self.bar.interaction is not None:
+            self.bar.clear_boxes()                   # (what the last Auto read)
+            if self.bar.view_rect is not None:
+                self.bar.set_view(None)
+        if self.detected.has_panel:
+            self.border = Border.from_layout(self.detected).clamped(self.shape)
+            # A region the line now runs through is cut down to its side.
+            clipped = self.border.clip(self.region, self.region_side)
+            if clipped != self.region:
+                self.region = clipped
+                if self.frame is not None:
+                    self.frame.set_roi(clipped)
+                self._keep_line_in_region()
+                self._show_region()
             if self.frame is not None:
-                self.frame.set_roi(clipped)
-            self._keep_line_in_region()
-            self._show_region()
-        if self.frame is not None:
-            self.frame.set_border(self.border)
+                self.frame.set_border(self.border)
         try:
             self._auto_bar()
         finally:
@@ -1051,7 +1183,10 @@ class CalibrationEditor(object):
             where = area
         else:
             where = Rect(*self.region.pixel_bounds())
-        bar = scalebar.find_scalebar_in(self.image, where, self.tolerance, area=area)
+        # A bar drawn over the micrograph is looked for too, but only in a
+        # region the user selected (see scalebar.find_scalebar_in).
+        bar = scalebar.find_scalebar_in(self.image, where, self.tolerance, area=area,
+                                        overlay=not is_empty(self.region))
         if bar is None or bar.length_px <= 0:
             self._say(NO_BAR)
             return
@@ -1060,7 +1195,9 @@ class CalibrationEditor(object):
             self.frame.set_roi(self.region)
         (ax, ay), (bx, by) = bar.ends
         self.line = Ruler(ax, ay, bx, by)
+        self.px_from_line = True
         self._show_region()
+        self._show_what_was_read(bar)
         self._set_text("px", format_number(bar.length_px, LENGTH_DIGITS))
         if bar.label is None:
             self._say(NO_LABEL)
@@ -1069,6 +1206,20 @@ class CalibrationEditor(object):
         self._update_pixel()
         self._say(FOUND % (bar.label.text, format_number(bar.length_px, LENGTH_DIGITS))
                   if bar.label.confident else DOUBTFUL % bar.label.text)
+
+    def _show_what_was_read(self, bar):
+        """Outline in the enlarged view what Auto read: the label's box (if
+        it read one) and the bar's (see :meth:`BarPanel.show_boxes`).  The
+        region, the box around both with a margin, holds them."""
+        if self.bar is None or self.bar.interaction is None:
+            return
+        x0, y0 = self._origin()
+        boxes = []
+        if bar.label is not None and bar.label_rect is not None:
+            boxes.append((bar.label_rect.shifted(-x0, -y0), LABEL_BOX_COLOR))
+        if bar.rect is not None:
+            boxes.append((bar.rect.shifted(-x0, -y0), BAR_BOX_COLOR))
+        self.bar.show_boxes(boxes)
 
     # -- the outcome ---------------------------------------------------------
     def leave_question(self):
@@ -1121,13 +1272,15 @@ class CalibrationEditor(object):
 
     def _layout(self):
         """The crop as set: a :class:`databar.Layout` with the cut-off side
-        as its panel (made anew only when the crop changes)."""
+        as its panel, or the whole frame with Crop off (made anew only when
+        the crop changes)."""
         side = self.region_side
-        key = (self.border.horizontal, self.border.position, side)
+        key = (self.border.horizontal, self.border.position, side, self.crop)
         if self._layout_cache[0] == key:
             return self._layout_cache[1]
-        content = self.border.content(None, self.shape, side)
         height, width = self.shape
+        content = self.border.content(None, self.shape, side) if self.crop \
+            else Rect(0, 0, width, height)
         panels = []
         if content.as_tuple() != (0, 0, width, height):
             panel = Rect(*self.border.limits(side, self.shape))
@@ -1176,6 +1329,7 @@ class CalibrationEditor(object):
             "texts": dict(self.texts),
             "typed": self.pixel_typed,
             "choice": self.choice,
+            "crop": self.crop,
         }
 
     # -- beginning with what was left for another image ------------------------
@@ -1260,5 +1414,5 @@ class CalibrationEditor(object):
         texts["px"] = format_number(px, LENGTH_DIGITS) if px is not None else u""
         if px is not None and nm is not None:
             texts["pixel"] = format_number(nm / px, PIXEL_DIGITS)
-            self.pixel_typed = False
+            self.pixel_typed = line is None         # (from the line: the bar's)
         return region, side, line, texts

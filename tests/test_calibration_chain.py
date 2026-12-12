@@ -314,6 +314,99 @@ def test_soft_line_alone_is_not_a_shorter_bar():
         assert bar is None or bar.length_px == pytest.approx(48, abs=1.5), (quality, bar)
 
 
+#: Scale bars drawn over the micrograph: ink, mean level and texture contrast
+#: of the micrograph.
+OVERLAYS = {"white on dark": ((255, 255, 255), 110, 25),
+            "white on bright": ((255, 255, 255), 160, 25),
+            "black on light": ((0, 0, 0), 180, 30),
+            "yellow on grey": ((255, 230, 0), 120, 25)}
+
+
+@pytest.mark.parametrize("quality", [None, 90])
+@pytest.mark.parametrize("factor", [1.0, 1.7])
+@pytest.mark.parametrize("name", sorted(OVERLAYS))
+def test_overlaid_bar_is_found_by_auto(name, factor, quality):
+    """A bar and label drawn over the micrograph, of any colour, light or
+    dark, as in publications: no panel is detected, but Auto (a region
+    around them) finds the bar, measures it within a pixel and a half and
+    reads its label; the passes for a panel alone do not."""
+    ink, mean, contrast = OVERLAYS[name]
+    picture = synthetic.render_overlay(ink, mean, contrast, factor)
+    if quality is not None:
+        picture = _jpeg(picture, quality)
+    image = SEMImage.from_array(picture)
+    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+    assert not layout.panels and scalebar.find_scalebar(image, layout) is None
+    rect = Rect(*[int(round(v * factor)) for v in (20, 210, 170, 272)])
+    bar = scalebar.find_scalebar_in(image, rect)
+    assert bar is not None and bar.label is not None and bar.label.confident, bar
+    assert bar.label.text == u"500 nm" and bar.length_px == pytest.approx(120 * factor, abs=1.5)
+    alone = scalebar.find_scalebar_in(image, rect, overlay=False)
+    assert alone is None or alone.label is None or not alone.label.confident
+
+
+def test_overlay_sample():
+    """overlay_test.png (skipped if absent): a white bar and label drawn over
+    the micrograph; Auto reads them in a tight region and in a loose one,
+    also after another round of JPEG; loading finds nothing."""
+    import os
+    from conftest import SAMPLE_DIR
+    path = os.path.join(SAMPLE_DIR, "overlay_test.png")
+    if not os.path.exists(path):
+        pytest.skip("sample image overlay_test.png is not available")
+    loaded = SEMImage.load(path)
+    layout = databar.analyze_layout(loaded.codes, loaded.gray, loaded.max_level)
+    assert not layout.panels and scalebar.find_scalebar(loaded, layout) is None
+    picture = np.asarray(Image.open(path).convert("RGB"))
+    for image in (loaded, SEMImage.from_array(_jpeg(picture, 50))):
+        for rect in (Rect(30, 400, 215, 485), Rect(0, 300, 400, 498)):
+            bar = scalebar.find_scalebar_in(image, rect)
+            assert bar is not None and bar.label is not None and bar.label.confident
+            assert bar.label.text == u"200 nm" and bar.length_px == pytest.approx(137.5, abs=1.5)
+
+
+@pytest.mark.parametrize("name, length", [("overlay_test2.png", 36.5), ("overlay_test3.png", 42.0)])
+def test_black_overlay_on_light_and_dark(name, length):
+    """overlay_test2/3.png (skipped if absent): a short black bar (solid;
+    capped with thick ticks, measured between their centres) on a light
+    part of the micrograph, its label "50 nm" much wider than the bar and
+    partly on a dark part.  As the dialog asks for it (the label anywhere
+    below the border line): read whole, whether the region holds the bar
+    alone or the bar and its label, wherever the border line is."""
+    import os
+    from conftest import SAMPLE_DIR
+    path = os.path.join(SAMPLE_DIR, name)
+    if not os.path.exists(path):
+        pytest.skip("sample image %s is not available" % name)
+    image = SEMImage.load(path)
+    height, width = image.shape[:2]
+    for border in (265, 240):
+        area = Rect(0, border, width, height)
+        for rect in (Rect(450, 304, 512, height), Rect(390, 270, width, height)):
+            bar = scalebar.find_scalebar_in(image, rect, area=area)
+            assert bar is not None and bar.label is not None and bar.label.confident, (border, rect)
+            assert bar.label.text == u"50 nm" and bar.length_px == pytest.approx(length, abs=1)
+            assert bar.label_rect.x0 <= 401                # the whole label, "5" included
+
+
+def test_label_wider_than_its_search_zone():
+    """A label much wider than its short bar and not centred on it (the bar
+    under its right end) reaches out of the zone searched above the bar
+    (the bar's width and 40 pixels either way): it is followed along its
+    line and read whole."""
+    from PIL import ImageDraw, ImageFont
+    micro = synthetic.to_uint8(synthetic.noise((120, 400), mean=120.0, sigma=4.0, seed=3))
+    frame = Image.fromarray(micro).convert("RGB")
+    draw = ImageDraw.Draw(frame)
+    draw.text((230, 30), u"500 nm", fill=(255, 255, 255),
+              font=ImageFont.truetype(synthetic.FONT, 30))
+    draw.rectangle((320, 80, 355, 88), fill=(255, 255, 255))       # 36 px, under "nm"
+    image = SEMImage.from_array(np.asarray(frame))
+    bar = scalebar.find_scalebar_in(image, Rect(312, 74, 362, 94), area=Rect(0, 0, 400, 120))
+    assert bar is not None and bar.label is not None and bar.label.confident
+    assert bar.label.text == u"500 nm" and bar.label_rect.x0 <= 235
+
+
 @pytest.mark.parametrize("name, length", [("zoom_test_s.jpg", 33.0), ("zoom_test_l.jpg", 109.0)])
 def test_resized_jpeg_samples(name, length):
     """Two pictures of one micrograph at different sizes, saved as JPEG

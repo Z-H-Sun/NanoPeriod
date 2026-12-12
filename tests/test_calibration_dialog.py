@@ -1091,3 +1091,113 @@ def test_a_marked_bar_is_never_an_entered_pixel_size(program, two_scales):
     assert controller.calibrate_dialog() is True
     assert controller.calibration.source == calibration.SOURCE_SCALEBAR
     assert seen["memory_typed"] is False
+
+
+@pytest.fixture(scope="module")
+def overlay_path(tmp_path_factory):
+    """A micrograph with a white bar and label drawn over it: no panel."""
+    path = str(tmp_path_factory.mktemp("frames") / "overlay.png")
+    from PIL import Image
+    Image.fromarray(synthetic.render_overlay((255, 255, 255))).save(path)
+    return path
+
+
+def test_bar_drawn_over_the_micrograph(program, overlay_path):
+    """The workflow for a bar drawn over the micrograph: the border line put
+    above it, Crop unticked (no marks of a cut), a region around bar and
+    label, Auto: the bar is read, and the border line stays (no panel was
+    detected).  OK keeps the whole frame; Calibrate... begins there again."""
+    from gui_calibration import CROP_OFF
+    controller, view = program
+    assert controller.open_image(overlay_path)
+    assert not controller.layout.panels and not controller.calibration.is_calibrated
+    seen = {}
+
+    def act(dialog):
+        editor = dialog.editor
+        frame = editor.frame
+        assert dialog.crop.isChecked() and editor.crop
+        x = margin_x(frame)
+        drag(frame, (x, 300), (x, 200))                         # the border line above the bar
+        assert editor.border == Border(True, 200) and editor.region_side == 1
+        assert len(frame._cut_marks[0].get_xydata())            # (what Crop would cut off)
+        dialog.crop.click()
+        assert not editor.crop and not len(frame._cut_marks[0].get_xydata())
+        assert info(editor, u"Cropped:") == CROP_OFF
+        drag(frame, (20, 210), (170, 275))                       # around label and bar
+        dialog.auto.click()
+        assert editor.border == Border(True, 200)                # kept: no panel detected
+        assert dialog.bar_tip.text_shown().startswith(u"Scalebar found: 500 nm")
+        assert abs(parse_number(dialog.fields["px"].text()) - 120) <= 1.5
+        assert dialog.fields["nm"].text() == u"500"
+        seen["region"] = editor.region.bounds()
+        # What Auto read is outlined in the enlarged view: the label in red,
+        # the bar in blue (region coordinates, inside the region), drawn as a
+        # highlighted frame is (two units of colour on four dark ones) ...
+        from gui_calibration import BAR_BOX_COLOR, LABEL_BOX_COLOR
+        from gui_qt import BAR_TIP
+        bar = editor.bar
+        assert [colour for _, colour in bar.boxes] == [LABEL_BOX_COLOR, BAR_BOX_COLOR]
+        height, width = bar._shape
+        for rect, _ in bar.boxes:
+            assert 0 <= rect.x0 < rect.x1 <= width and 0 <= rect.y0 < rect.y1 <= height
+        label_box, bar_box = (rect for rect, _ in bar.boxes)
+        assert label_box.y1 <= bar_box.y0                     # the label above the bar
+        bar.canvas.draw()
+        back, line = bar._box_artists[0]
+        assert line.get_visible() and line.get_path().codes[-1] == line.get_path().CLOSEPOLY
+        assert back.get_linewidth() == pytest.approx(2 * line.get_linewidth())
+        # ... until the mouse moves over it, with the message under it.
+        mouse(bar, "motion_notify_event", 2, 2)
+        assert bar.boxes == [] and not bar._box_artists[0][1].get_visible()
+        assert dialog.bar_tip.text_shown() == BAR_TIP
+        return True
+
+    in_dialog(view, act)
+    assert controller.calibrate_dialog() is True
+    assert controller.layout.content == Rect(0, 0, 400, 300) and not controller.layout.panels
+    assert controller.calibration.source == "scalebar"
+
+    def again(dialog):
+        editor = dialog.editor
+        assert not dialog.crop.isChecked() and not editor.crop
+        assert editor.border == Border(True, 200) and editor.region.bounds() == seen["region"]
+        assert not len(editor.frame._cut_marks[0].get_xydata())
+        assert editor.leave_question() is None                  # (Calibrate...: not automatic)
+        return False
+
+    in_dialog(view, again)
+    assert controller.calibrate_dialog() is False
+
+
+def test_typing_a_length_unlinks_the_bar_line(program, two_scales):
+    """The px box shows the marked line's length; a length typed into it
+    removes the line (they are no longer linked), and the pixel size that
+    follows is the user's.  A new line links them again; removing the line
+    unlinks them too."""
+    controller, view = program
+    assert controller.open_image(two_scales[0])
+
+    def act(dialog):
+        editor = dialog.editor
+        bar = editor.bar
+        type_into(dialog, "nm", "500")
+        height, width = bar._shape
+        drag(bar, (0.1 * width, 1.5), (0.5 * width, 1.5))
+        assert editor.px_from_line and bar.line is not None and editor.line is not None
+        assert u"scalebar, 500 nm over" in info(editor, u"Pixel size:")
+        type_into(dialog, "px", "40")
+        assert not editor.px_from_line and bar.line is None and editor.line is None
+        assert dialog.fields["pixel"].text() == u"12.5"
+        assert editor.pixel_typed and u"entered by the user" in info(editor, u"Pixel size:")
+        assert editor.source_entries()[0][0].startswith(u"Entered: ")
+        drag(bar, (0.1 * width, 1.5), (0.5 * width, 1.5))       # linked again
+        assert editor.px_from_line and not editor.pixel_typed
+        assert u"scalebar, 500 nm over" in info(editor, u"Pixel size:")
+        line = bar.line
+        mouse(bar, "button_press_event", 0.5 * (line.x0 + line.x1), line.y0, dblclick=True)
+        assert bar.line is None and not editor.px_from_line and editor.pixel_typed
+        return False
+
+    in_dialog(view, act)
+    assert controller.calibrate_dialog() is False

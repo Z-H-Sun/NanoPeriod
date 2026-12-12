@@ -959,6 +959,12 @@ class _CalibrationDialog(QtWidgets.QDialog):
         self.auto.setToolTip(u"Reset the image zoom and the crop border line, and\n"
                              u"redo the scalebar measurement in the selected region")
         buttons_row.addWidget(self.auto)
+        self.crop = QtWidgets.QCheckBox(LABELS["crop"])
+        self.crop.setChecked(True)
+        self.crop.setToolTip(u"Crop out the annotation panel beyond the border line in the "
+                             u"main window.\nUntick for a scalebar drawn over the image itself.")
+        self.crop.toggled.connect(lambda checked: self.editor.crop_changed(bool(checked)))
+        buttons_row.addWidget(self.crop)
         buttons = QtWidgets.QDialogButtonBox()
         buttons_row.addWidget(buttons, 1)
         self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
@@ -994,6 +1000,13 @@ class _CalibrationDialog(QtWidgets.QDialog):
 
     def set_message(self, text):
         self.bar_tip.show_text(text or BAR_TIP)
+
+    def set_crop(self, checked):
+        self.crop.blockSignals(True)            # (no toggled: that is the user's)
+        try:
+            self.crop.setChecked(bool(checked))
+        finally:
+            self.crop.blockSignals(False)
 
     def set_info(self, items):
         # One line per (title, text); the title in bold.  (Rich text: the

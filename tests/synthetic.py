@@ -131,6 +131,27 @@ def render_panel(width, height=70, label=u"200 nm", bar_pixels=48, font_pixels=1
     return np.asarray(picture).copy()
 
 
+def render_overlay(ink, mean=110.0, contrast=25.0, factor=1.0, seed=7):
+    """A micrograph (400 x 300 px, ring texture) with a solid scale bar of
+    120 px and its label "500 nm" drawn over it in the colour *ink*, as in
+    figures of publications: no panel, no end ticks.  The bar spans x 30 to
+    150 and y 255 to 263, the label stands above it from y 220.  With
+    *factor*, the picture is enlarged with smoothing.
+
+    Returns
+    -------
+    ndarray of uint8, shape (h, w, 3)
+    """
+    micro = ring_texture((300, 400), 0.08, 0.008, seed=seed, mean=mean, contrast=contrast)
+    picture = Image.fromarray(to_uint8(micro)).convert("RGB")
+    draw = ImageDraw.Draw(picture)
+    draw.text((30, 220), u"500 nm", fill=tuple(ink), font=ImageFont.truetype(FONT, 22))
+    draw.rectangle((30, 255, 149, 262), fill=tuple(ink))
+    if factor != 1.0:
+        picture = picture.resize((int(400 * factor), int(300 * factor)), Image.BILINEAR)
+    return np.asarray(picture)
+
+
 def compose(micrograph, panel, position="bottom"):
     """Stack a grey micrograph and a panel into one RGB frame.
 

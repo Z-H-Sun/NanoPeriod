@@ -27,6 +27,13 @@ and colour are tested tolerantly, and its ends are the contrast-weighted
 centres of its ticks.  The text is read from the same ink as in the first
 pass.
 
+Only for a region the user selected (**Auto** in the calibration dialog,
+:func:`find_scalebar_in`), and only when neither pass reads a bar with
+confidence in any orientation, a third pass looks for a bar drawn over the
+micrograph itself, without a background of its own
+(:func:`find_overlay_bar_candidates`): it finds the ink by its colour
+instead, and reads the label from glyphs of that colour.
+
 How long is a capped bar?
 -------------------------
 From the **centre of one end tick to the centre of the other**.  On the Zeiss
@@ -88,6 +95,8 @@ MAX_CANDIDATES = 6
 #: MAX_WORDS words are tried.
 WORD_GAP = 0.3
 MAX_WORDS = 4
+#: ... and the nearest MAX_LINES lines of text above or below the bar.
+MAX_LINES = 3
 
 
 class ScaleBar(object):
@@ -376,7 +385,24 @@ def _weighted_centre(weights):
     return float(np.dot(np.arange(weights.size) + 0.5, weights)) / total
 
 
-def _soft_bar_shape(component, weight):
+#: The soft bar's ends are weighed over this many columns beyond the ink's
+#: box on either side (an anti-aliased or blurred end lies partly there).
+END_PIXELS = 2
+
+
+def _padded_weight(weight, labels, index, box, pad=END_PIXELS):
+    """*weight* over the component *index* of *labels* and the unlabelled
+    pixels around it (not other marks), over its *box* widened by *pad*
+    columns on either side (zeros beyond the area)."""
+    rows = box[0]
+    start, stop = box[1].start - pad, box[1].stop + pad
+    window = slice(max(0, start), min(weight.shape[1], stop))
+    part = labels[rows, window]
+    values = weight[rows, window] * ((part == index) | (part == 0))
+    return np.pad(values, ((0, 0), (window.start - start, stop - window.stop)), mode="constant")
+
+
+def _soft_bar_shape(component, weight, pad=0):
     """Decide whether a component of the soft ink is a scale bar, as
     :func:`_bar_shape` does for sharp ones, but tolerantly: one-pixel holes
     are closed first, the line is the thickest band of rows inked over at
@@ -385,15 +411,16 @@ def _soft_bar_shape(component, weight):
 
     The ends are not taken from the mask's edges, which move with the
     threshold when the bar is blurred, but from *weight* (each pixel's
-    contrast above the noise): a tick's centre is the weighted centre of its
-    columns, a plain bar's length the area of its column profile relative
-    to the profile's middle.  They are put on half pixels, like the bar line
-    of the calibration dialog.
+    contrast above the noise), which reaches *pad* columns beyond the
+    component on either side (:func:`_padded_weight`): a tick's centre is
+    the weighted centre of its columns, a plain bar's length the area of its
+    column profile relative to the profile's middle.  They are put on half
+    pixels, like the bar line of the calibration dialog.
 
     Returns
     -------
     None or (capped, x0, x1, y)
-        As :func:`_bar_shape`.
+        As :func:`_bar_shape`, relative to the component's box.
     """
     height, width = component.shape
     padded = np.pad(component, 1, mode="constant")
@@ -416,11 +443,12 @@ def _soft_bar_shape(component, weight):
         if width < 3 * height:
             return None
         profile = line_weight.sum(axis=0).astype(float)
-        plateau = float(np.median(profile[width // 4:width - width // 4] if width >= 4
-                                  else profile))
-        middle = _weighted_centre(profile)
+        inner = profile[pad:pad + width]
+        plateau = float(np.median(inner[width // 4:width - width // 4] if width >= 4 else inner))
+        middle = _weighted_centre(np.clip(profile, 0.0, plateau) if plateau > 0 else profile)
         if plateau <= 0 or middle is None:
             return None
+        middle -= pad
         length = float(np.clip(profile / plateau, 0.0, 1.0).sum())
         return False, half(middle - 0.5 * length), half(middle + 0.5 * length), y
 
@@ -433,11 +461,11 @@ def _soft_bar_shape(component, weight):
     if good < (1.0 - SOFT_RAGGED) * len(others):
         return None
     ticks = weight[others]
-    left = _weighted_centre(ticks[:, :limit].sum(axis=0))
-    right = _weighted_centre(ticks[:, width - limit:].sum(axis=0))
+    left = _weighted_centre(ticks[:, :pad + limit].sum(axis=0))
+    right = _weighted_centre(ticks[:, pad + width - limit:].sum(axis=0))
     if left is None or right is None:
         return None
-    return True, half(left), half(width - limit + right), y
+    return True, half(left - pad), half(width - limit + right), y
 
 
 def _mostly_one_colour(colours, noise, background):
@@ -503,8 +531,8 @@ def find_soft_bar_candidates(rgb, background):
             continue
         component = labels[box] == index + 1
         # Its pixels and the fainter ones around it (not other marks).
-        own = component | (labels[box] == 0)
-        shape = _soft_bar_shape(component, weight[box] * own)
+        shape = _soft_bar_shape(component, _padded_weight(weight, labels, index + 1, box),
+                                END_PIXELS)
         if shape is None:
             continue
         capped, x0, x1, y = shape
@@ -523,6 +551,202 @@ def find_soft_bar_candidates(rgb, background):
                            "y": box[0].start + y, "box": box, "label": index + 1})
     candidates.sort(key=lambda c: (not c["capped"], -(c["x1"] - c["x0"])))
     return candidates, labels, frames
+
+
+# ---------------------------------------------------------------------------
+# Third pass (Auto only): a bar drawn over the micrograph
+# ---------------------------------------------------------------------------
+#: An overlaid bar and its label have no background of their own: they are
+#: found by their ink instead, against the micrograph around each pixel (its
+#: median colour within OVERLAY_WINDOW pixels): a bar or label may stand
+#: partly on a dark and partly on a bright part of the micrograph, and black
+#: on dark grey is ink there, the dark grey is not.  The micrograph is only
+#: looked at around the user's region: as far again as the region is large,
+#: and OVERLAY_REACH pixels at least (the label may stand beside the bar).
+OVERLAY_WINDOW = 51
+OVERLAY_REACH = 80
+#: Ink colours are those of pixels in the region that differ from the
+#: micrograph around them by at least OVERLAY_MIN_CONTRAST (largest of R, G,
+#: B) and OVERLAY_SPREADS times the micrograph's typical difference: the
+#: 25th percentile of the region's (a region around a bar alone, as the user
+#: should select it, may be more than half bar) ...
+OVERLAY_MIN_CONTRAST = 40
+OVERLAY_SPREADS = 4.0
+#: ... and are *flat*: like their neighbour to the left or right, or above
+#: or below, within this many levels (a drawn shape is one colour, a
+#: micrograph rarely repeats itself) ...
+OVERLAY_FLAT = 10
+#: ... grouped into at most this many colours, each within this many levels
+#: of the most frequent colour of its group ...
+OVERLAY_COLOURS = 3
+OVERLAY_GROUP = 32
+#: ... and ink of a colour is what lies within this share of the contrast
+#: between the colour and the micrograph around it (blurred and compressed
+#: edges partly); for the label a smaller share first, so that the darkest
+#: (brightest) spots of the micrograph stay off its glyphs, whose strokes
+#: are of the full colour.
+OVERLAY_INK_SHARE = 0.5
+OVERLAY_TEXT_SHARE = 0.3
+
+
+def _local_colour(rgb, size=OVERLAY_WINDOW):
+    """The median colour within *size* pixels around each pixel, channel
+    by channel (on a grid three pixels apart, which is plenty for the
+    micrograph behind a drawing)."""
+    step = 3
+    height, width = rgb.shape[:2]
+    coarse = rgb[::step, ::step].astype(np.float32)
+    middle = np.empty_like(coarse)
+    for channel in range(coarse.shape[2]):
+        middle[..., channel] = ndimage.median_filter(coarse[..., channel],
+                                                     size=max(3, size // step), mode="nearest")
+    return np.repeat(np.repeat(middle, step, axis=0), step, axis=1)[:height, :width]
+
+
+def _flat(rgb, tolerance):
+    """Pixels like a horizontal or vertical neighbour, within *tolerance*."""
+    colours = rgb.astype(np.int16)
+    flat = np.zeros(rgb.shape[:2], dtype=bool)
+    across = np.abs(np.diff(colours, axis=1)).max(axis=2) <= tolerance
+    down = np.abs(np.diff(colours, axis=0)).max(axis=2) <= tolerance
+    flat[:, 1:] |= across
+    flat[:, :-1] |= across
+    flat[1:, :] |= down
+    flat[:-1, :] |= down
+    return flat
+
+
+def _ink_colours(rgb, selected, background):
+    """The colours drawn over the micrograph in the *selected* pixels: up to
+    :data:`OVERLAY_COLOURS`, the most frequent first, judged against the
+    micrograph around each pixel (*background*, see :func:`_local_colour`)."""
+    pixels = rgb[selected].astype(np.float32)
+    if pixels.shape[0] == 0:
+        return []
+    behind = background[selected]
+    deviation = np.abs(pixels - behind).max(axis=1)
+    far = deviation >= max(OVERLAY_MIN_CONTRAST,
+                           OVERLAY_SPREADS * np.percentile(deviation, 25))
+    flat = far & _flat(rgb, OVERLAY_FLAT)[selected]
+    candidates, behind = pixels[flat], behind[flat]
+    colours = []
+    while candidates.shape[0] >= MIN_BAR_PIXELS and len(colours) < OVERLAY_COLOURS:
+        # The most frequent colour (to OVERLAY_GROUP / 4 levels), and what
+        # lies near it.
+        step = OVERLAY_GROUP // 4
+        keys, counts = np.unique((candidates // step).astype(np.int16), axis=0,
+                                 return_counts=True)
+        seed = keys[np.argmax(counts)] * step + step // 2
+        near = np.abs(candidates - seed).max(axis=1) <= OVERLAY_GROUP // 2
+        colour = np.median(candidates[near], axis=0)
+        contrast = float(np.median(np.abs(behind[near] - colour).max(axis=1)))
+        if near.sum() >= MIN_BAR_PIXELS and contrast >= OVERLAY_MIN_CONTRAST:
+            colours.append(colour)
+        candidates, behind = candidates[~near], behind[~near]
+    return colours
+
+
+def _without_specks(mask):
+    """*mask* without components of fewer than three pixels."""
+    labels, count = ndimage.label(mask, structure=_EIGHT_CONNECTED)
+    if not count:
+        return mask
+    sizes = ndimage.sum(mask, labels, index=np.arange(1, count + 1))
+    specks = [i + 1 for i, size in enumerate(sizes) if size < 3]
+    return mask & ~np.isin(labels, specks) if specks else mask
+
+
+def find_overlay_bar_candidates(rgb, selected):
+    """Find bars drawn over the micrograph in the *selected* pixels of an
+    area (the user's region), however coloured, light or dark: the third
+    pass (Auto only, see ``find_scalebar_in``).
+
+    Neither a panel's background nor its noise can be relied on: the bar
+    and its label are found by their own colour (:func:`_ink_colours`),
+    against the micrograph around them (:func:`_local_colour`).  For each
+    colour, the ink is what lies near it compared with the micrograph
+    around, weighted by how near (an anti-aliased or blurred pixel counts in
+    part); bars are shaped as in the soft pass (:func:`_soft_bar_shape`: a
+    solid bar or a capped one), a solid one standing clear at its ends, and
+    bars must lie in the selection.  Only the surroundings of the selection
+    are looked at (:data:`OVERLAY_REACH`).
+
+    Returns
+    -------
+    list of (candidates, labels, texts)
+        One entry per ink colour: the candidates and component labels as
+        :func:`find_bar_candidates` gives them, and the ink of that colour
+        without specks for the label: strictly, and as loosely as the bar.
+    """
+    rows, columns = np.nonzero(selected)
+    if rows.size == 0:
+        return []
+    height, width = selected.shape
+    y0, y1, x0, x1 = rows.min(), rows.max() + 1, columns.min(), columns.max() + 1
+    reach = max(OVERLAY_REACH, y1 - y0, x1 - x0)
+    near = (slice(max(0, y0 - reach), min(height, y1 + reach)),
+            slice(max(0, x0 - reach), min(width, x1 + reach)))
+    background = np.zeros(rgb.shape, dtype=np.float32)
+    background[near] = _local_colour(rgb[near])
+    looked = np.zeros(selected.shape, dtype=bool)
+    looked[near] = True
+    colours = _ink_colours(rgb, selected, background)
+    shortest = max(MIN_BAR_PIXELS, MIN_BAR_FRACTION * selected.sum(axis=1).max())
+    found = []
+    for colour in colours:
+        distance = np.abs(rgb.astype(np.float32) - colour).max(axis=2)
+        around = np.abs(background - colour).max(axis=2) * looked
+        valid = around >= OVERLAY_MIN_CONTRAST
+        weight = np.clip(1.0 - distance / np.maximum(around, 1.0), 0.0, 1.0) * valid
+        ink = (distance <= OVERLAY_INK_SHARE * around) & valid
+        # The label's ink: strictly near the colour (else as loosely as the
+        # bar's, for glyphs whose colour compression has smeared), without
+        # specks of the micrograph that happen to have it.
+        texts = [_without_specks((distance <= share * around) & valid)
+                 for share in (OVERLAY_TEXT_SHARE, OVERLAY_INK_SHARE)]
+        # The bars of the ink as it is; then with parts one pixel apart
+        # taken together (an anti-aliased column between a tick and the line
+        # may fall short of the ink), each measured on its own ink.  (Not
+        # first: over a bright micrograph, specks a pixel away would spoil
+        # the bar's shape.)
+        # (A colour without bars is kept for its text: JPEG may give the
+        # thin strokes of coloured glyphs a paler colour than the bar's.)
+        plain, _ = ndimage.label(ink, structure=_EIGHT_CONNECTED)
+        found.append((_overlay_bars(plain, weight, selected, shortest), plain, texts))
+        joined, _ = ndimage.label(ndimage.binary_dilation(ink, structure=_EIGHT_CONNECTED),
+                                  structure=_EIGHT_CONNECTED)
+        joined *= ink
+        candidates = _overlay_bars(joined, weight, selected, shortest)
+        if candidates:
+            found.append((candidates, joined, texts))
+    return found
+
+
+def _overlay_bars(labels, weight, selected, shortest):
+    """The bar candidates among the components *labels* of an overlay's ink
+    (see :func:`find_overlay_bar_candidates`): at least *shortest* pixels
+    wide, reaching into the *selected* pixels, shaped as a bar."""
+    candidates = []
+    for index, wide in enumerate(ndimage.find_objects(labels)):
+        if wide is None:
+            continue
+        inked = np.nonzero(labels[wide] == index + 1)
+        box = (slice(wide[0].start + inked[0].min(), wide[0].start + inked[0].max() + 1),
+               slice(wide[1].start + inked[1].min(), wide[1].start + inked[1].max() + 1))
+        if box[1].stop - box[1].start < shortest or not selected[box].any():
+            continue
+        component = labels[box] == index + 1
+        shape = _soft_bar_shape(component, _padded_weight(weight, labels, index + 1, box),
+                                END_PIXELS)
+        if shape is None:
+            continue
+        capped, x0, x1, y = shape
+        if not capped and not _stands_clear(weight, box, 1.0):
+            continue
+        candidates.append({"capped": capped, "x0": box[1].start + x0, "x1": box[1].start + x1,
+                           "y": box[0].start + y, "box": box, "label": index + 1})
+    candidates.sort(key=lambda c: (not c["capped"], -(c["x1"] - c["x0"])))
+    return candidates
 
 
 # ---------------------------------------------------------------------------
@@ -570,11 +794,33 @@ def _label_clusters(text, zone, anchor, words=False):
     if not bands:
         return []
     if placement == "above":
-        band = bands[-1]                          # the line nearest to the bar
+        nearest = bands[::-1]                     # the line nearest to the bar first
     elif placement == "below":
-        band = bands[0]
+        nearest = bands
     else:                                         # beside: the tallest line level with the bar
-        band = max(bands, key=lambda b: b[1] - b[0])
+        nearest = [max(bands, key=lambda b: b[1] - b[0])]
+    # With words (Auto) also the next lines out, MAX_LINES in all: a speck
+    # of the micrograph nearer to an overlaid bar may pass for a line.
+    # The line is followed over the whole width, not only the zone's: a
+    # label wider than the zone (much wider than a short bar, or not
+    # centred on it) is read whole; its clusters must reach into the zone.
+    rows = text[y0:y1]
+    found = []
+    for band in nearest[:MAX_LINES if words else 1]:
+        found.extend(_line_clusters(rows, (y0, y1, 0, text.shape[1]), band, anchor, words,
+                                    keep=(x0, x1)))
+    if placement in ("above", "below"):
+        found.extend(_turned_label_clusters(window, (y0, x0), (bar_x0 - x0, bar_x1 - x0),
+                                            placement))
+    return found
+
+
+def _line_clusters(window, zone, band, anchor, words, keep=None):
+    """The candidate labels of one line of text (the rows *band* of
+    *window*), see :func:`_label_clusters`; only clusters that reach into
+    the columns *keep* (``(x0, x1)``, panel coordinates) if given."""
+    y0, y1, x0, x1 = zone
+    bar_x0, bar_x1, placement = anchor
     line = window[band[0]:band[1]]
     line_height = band[1] - band[0]
 
@@ -588,6 +834,10 @@ def _label_clusters(text, zone, anchor, words=False):
             clusters[-1][1] = int(stop)
         else:
             clusters.append([int(start), int(stop)])
+    if keep is not None:
+        clusters = [c for c in clusters if c[0] < keep[1] - x0 and c[1] > keep[0] - x0]
+        if not clusters:
+            return []
 
     lo, hi = bar_x0 - x0, bar_x1 - x0
     centre = 0.5 * (lo + hi)
@@ -627,8 +877,6 @@ def _label_clusters(text, zone, anchor, words=False):
         mask = mask[rows[0]:rows[-1] + 1]
         found.append((mask, Rect(x0 + left, y0 + band[0] + rows[0],
                                  x0 + right, y0 + band[0] + rows[-1] + 1)))
-    if placement in ("above", "below"):
-        found.extend(_turned_label_clusters(window, (y0, x0), (lo, hi), placement))
     return found
 
 
@@ -715,7 +963,7 @@ class _Area(object):
         self.rect, self.background, self.tolerance = rect, int(background), int(tolerance)
 
 
-def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None):
+def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None, overlay=True):
     """Locate and read a scale bar inside the rectangle *rect* of the frame
     (a region the user selected).
 
@@ -727,6 +975,10 @@ def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None):
     the bar, its label may also be a part of a longer line of text (see
     *words* in :func:`_label_clusters`).
 
+    With *overlay*, if neither pass for a panel reads a bar with confidence,
+    a third one looks for a bar drawn over the micrograph itself, without a
+    background of its own (see :func:`find_overlay_bar_candidates`).
+
     Parameters
     ----------
     image : sem_image.SEMImage
@@ -735,6 +987,8 @@ def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None):
         Noise of the background in 8-bit levels (see ``databar.DataBar``).
     area : Rect, optional
         Where the label may be; it should contain *rect*.
+    overlay : bool
+        Whether to look for an overlaid bar too.
 
     Returns
     -------
@@ -754,27 +1008,40 @@ def find_scalebar_in(image, rect, tolerance=0, classifier=None, area=None):
         area = rect
     values, counts = np.unique(image.codes[area.slices], return_counts=True)
     return _best_bar(image, [_Area(area, values[np.argmax(counts)], tolerance)], classifier,
-                     within=rect, words=True)
+                     within=rect, words=True, overlay=overlay)
 
 
-def _best_bar(image, panels, classifier, within=None, words=False):
+def _panel_turns(panel):
+    """The quarter turns to try for a panel: a wide one as it is, else upside
+    down; a tall one turned by a quarter either way.  (The image may have
+    been turned by a multiple of 90 degrees; the bar's length does not
+    change.)  The other two ways come last, for a bar drawn across a tall
+    panel or along a wide one."""
+    return (0, 2, 1, 3) if panel.rect.width >= panel.rect.height else (1, 3, 0, 2)
+
+
+def _best_bar(image, panels, classifier, within=None, words=False, overlay=False):
     """The best bar of all *panels* (see :func:`find_scalebar`), of those
     inside the frame rectangle *within* if given (*words*: see
-    :func:`_label_clusters`)."""
+    :func:`_label_clusters`); with *overlay*, failing a confident reading,
+    an overlaid bar inside *within* (see :func:`_read_overlay`)."""
     best, best_rank = None, -1
     for panel in panels:
-        # A wide panel is read as it is, else upside down; a tall one turned
-        # by a quarter either way.  (The image may have been turned by a
-        # multiple of 90 degrees; the bar's length does not change.)  The
-        # other two ways come last, for a bar drawn across a tall panel or
-        # along a wide one.
-        turns = (0, 2, 1, 3) if panel.rect.width >= panel.rect.height else (1, 3, 0, 2)
-        for quarter_turns in turns:
+        for quarter_turns in _panel_turns(panel):
             bar, rank = _read_panel(image, panel, quarter_turns, classifier, within, words)
             if rank > best_rank:
                 best, best_rank = bar, rank
             if best_rank == 2:
                 return best
+    if overlay and within is not None:
+        # Only now, after every way of reading a panel has failed.
+        for panel in panels:
+            for quarter_turns in _panel_turns(panel):
+                bar, rank = _read_overlay(image, panel, quarter_turns, classifier, within, words)
+                if rank > best_rank:
+                    best, best_rank = bar, rank
+                if best_rank == 2:
+                    return best
     return best
 
 
@@ -818,6 +1085,46 @@ def _read_panel(image, panel, quarter_turns, classifier, within=None, words=Fals
                                      classifier, within, words, to_frame, shape)
         if rank > best_rank:
             best, best_rank = bar, rank
+    return best, best_rank
+
+
+def _read_overlay(image, panel, quarter_turns, classifier, within, words):
+    """Find and read a bar drawn over the micrograph inside the frame
+    rectangle *within*, in the area *panel* turned by *quarter_turns* (as
+    :func:`_read_panel`): the third pass (see
+    :func:`find_overlay_bar_candidates`).  Each candidate's label is read
+    from the ink of its own colour (strictly, then loosely), else from the
+    ink of every colour found.
+
+    Returns
+    -------
+    (ScaleBar or None, int)
+        As :func:`_read_panel`.
+    """
+    region = panel.rect.slices
+    rgb = np.ascontiguousarray(np.rot90(image.rgb(region), quarter_turns))
+    shape = (panel.rect.height, panel.rect.width)
+
+    def to_frame(rect):
+        return _turned_back(rect, quarter_turns, shape).shifted(panel.rect.x0, panel.rect.y0)
+
+    selected = np.zeros(shape, dtype=bool)
+    selected[max(0, within.y0 - panel.rect.y0):max(0, within.y1 - panel.rect.y0),
+             max(0, within.x0 - panel.rect.x0):max(0, within.x1 - panel.rect.x0)] = True
+    selected = np.ascontiguousarray(np.rot90(selected, quarter_turns))
+    inks = find_overlay_bar_candidates(rgb, selected)
+    every = np.zeros(rgb.shape[:2], dtype=bool)
+    for _, _, texts in inks:
+        every |= texts[0]
+    best, best_rank = None, -1
+    for candidates, labels, texts in inks:
+        for writing in list(texts) + [every]:
+            bar, rank = _read_candidates(candidates, labels, writing, panel, quarter_turns,
+                                         classifier, within, words, to_frame, shape)
+            if rank > best_rank:
+                best, best_rank = bar, rank
+            if best_rank == 2:
+                return best, best_rank
     return best, best_rank
 
 

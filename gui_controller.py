@@ -217,6 +217,7 @@ class Controller(object):
         self._result_context = None
         self._analyzed = None               # (image, region in micrograph coordinates) of the result
         self._detected = None               # the layout as detected, for the calibration dialog
+        self._dialog_state = None           # what the dialog was left with for this image
         #: What the calibration dialog was left with last (see
         #: CalibrationEditor.memory), offered when a later image cannot be
         #: cropped or calibrated by itself.
@@ -273,6 +274,7 @@ class Controller(object):
             return False
         self.image, self.layout, self.calibration = image, layout, scale
         self._detected = layout
+        self._dialog_state = None
         self.micrograph = image.gray[layout.content.slices]
         self.viewport = None
         self.result = None
@@ -355,6 +357,7 @@ class Controller(object):
         *text* on the canvas.  (The result window keeps showing the last
         analysis; that does not need the image.)"""
         self.image = self.layout = self.calibration = self._detected = None
+        self._dialog_state = None
         self.micrograph = self.gray = self.viewport = None
         self._wheel_aspect = None
         self.physical_unit = False
@@ -582,6 +585,10 @@ class Controller(object):
             Parts (``"crop"``, ``"scale"``) to begin with as the dialog was
             left for an earlier image, instead of what is in use now.
 
+        Without *remembered* (Calibrate...), the dialog begins as it was left
+        with OK for this image, if it was: the crop in use alone does not
+        tell where the border line was with Crop off, nor the region.
+
         Returns
         -------
         bool or None
@@ -589,13 +596,18 @@ class Controller(object):
         """
         if self.image is None:
             return None
-        editor = CalibrationEditor(self.image, self.layout, self.calibration,
-                                   detected=self._detected, memory=self.calibration_memory,
-                                   remembered=remembered)
+        if not remembered and self._dialog_state is not None:
+            editor = CalibrationEditor(self.image, self.layout, self.calibration,
+                                       detected=self._detected, memory=self._dialog_state,
+                                       remembered=("crop", "scale"), automatic=False)
+        else:
+            editor = CalibrationEditor(self.image, self.layout, self.calibration,
+                                       detected=self._detected, memory=self.calibration_memory,
+                                       remembered=remembered)
         if not self.view.ask_calibration(editor):
             return False
         layout, scale = editor.result()
-        self.calibration_memory = editor.memory()
+        self.calibration_memory = self._dialog_state = editor.memory()
         self._apply_calibration(layout, scale)
         return True
 
