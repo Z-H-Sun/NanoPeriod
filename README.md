@@ -152,7 +152,8 @@ menus have no such letters.)
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
-| **Theme** | **Default**, Grayscale, Viridis, Inferno, Other... | colors of the left plot and its color bar; display only. "Other..." opens a list of all color maps of Matplotlib with a color bar of the selected one (the `---` line stands for Default) |
+| **Theme** | Light, Dark | the color scheme of the plots only (background, texts, axes, grid, the measured profile, and the colors of the four presets below); the windows keep theirs. It starts as the program's own: dark when the system is in dark mode, else light |
+| | **Default**, Grayscale, Viridis, Inferno, Other... | colors of the left plot and its color bar; display only. The four presets follow the scheme: much power is dark in Light and bright in Dark, so that the weak background, most of the picture, stays close to the background of the plot (in Light they are the reversed color maps, e.g. `viridis_r`; in Dark the plain ones, e.g. `viridis`; Default is the blue ramp `default` in Light and `default_dark`, which rises from the dark background to light blue, in Dark). "Other..." opens a list of all color maps as they are, with a color bar of the selected one (the `---` line stands for Default): Matplotlib's (`viridis`, `gray_r`, ...) and the two blue ramps `default` and `default_dark`, which stay the same in both schemes |
 | | Fitted line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
 | **Graph** | **Show grid**, **Show legend** (options, on by default) | grid lines of the right plot; the legends of both plots. Without the legends a hidden line cannot be brought back (see below), which a message says when they are switched off |
 | | Full range (an option, off by default) | show the whole 2D spectrum in the left plot, in the same colors, and the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
@@ -201,6 +202,14 @@ The picture is the plot alone, as it is shown: a PNG image with a
 transparent background at 300 or 96 DPI, or an SVG drawing with editable
 text or with the text converted to outlines.
 
+For a publication-style figure (a paper, a poster, slides on white), choose
+Theme > Light before saving: the texts and axes are then dark and read on a
+white page. In Dark they are light and would all but vanish there, since the
+background is transparent either way. Use a preset (Default, Grayscale,
+Viridis, Inferno) so that the spectrum is dark where the power is high, or
+pick an exact color map with Other... if the journal asks for one. A figure
+saved with `--no-gui --figure` is light unless `--plot-mode dark` is given.
+
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at
 the peak position (together with its shaded band of one standard deviation)
@@ -226,14 +235,27 @@ first range. The labels of the color bar keep the same number of decimals all
 the while. The range stays while the same spectrum is redrawn (another menu
 choice) and is shown as such in Save 2D...; a new analysis starts afresh.
 
-The same choices can be made on the command line with `--integration N`
-(0 to 3), `--logscale xy|y|none` (which axes of the profile are logarithmic)
-and `--colormap NAME`, also together with `--no-gui` and `--figure`; `--pixel`
-gives the result in pixels (switches "Physical unit" off); `--no-grid` and
-`--no-legend` switch the grid lines and the legends off, and `--font NAME` sets
-the font family of the plots (an unknown name falls back to the default). `NAME` is
-`default`, `grayscale` or any color map of Matplotlib (`viridis`, `plasma`,
-...); an unknown name falls back to `default`.
+The same choices can be made on the command line. They set the menus of the
+result window to begin with, and apply to `--no-gui` with `--figure` as well:
+
+| Option | Menu | Meaning |
+|---|---|---|
+| `--integration N` | Integration | fit the Gaussian to k^N I(k), N = 0 (default) to 3 |
+| `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
+| `--pixel` | Scale | results in pixels ("Physical unit" off) |
+| `--plot-mode light\|dark` | Theme | color scheme of the plots; by default as the system is set up (light with `--no-gui`) |
+| `--colormap NAME` | Theme | colors of the spectrum, case-sensitive (see below); default `Default` |
+| `--no-grid`, `--no-legend` | Graph | no grid lines in the profile; no legends |
+| `--font NAME` | Graph | font family of the plots, upper or lower case alike; an unknown name falls back to the default font |
+
+For `--colormap`, a capitalized preset (`Default`, `Grayscale`, `Viridis`,
+`Inferno`) follows the plot mode, while any other name is a color map as it
+is: `default`, `default_dark` and their reverses `..._r` (the blue ramps of
+Default in Light and in Dark), `grayscale` (that is,
+`gray`), or any color map of Matplotlib (`viridis`, `plasma`, `inferno_r`,
+...). Only the first letter of a preset tells the two apart: `--plot-mode
+light --colormap Viridis` is `viridis_r`, while `--colormap viridis` is
+`viridis` in either mode. An unknown name falls back to `Default`.
 
 ## How it works
 

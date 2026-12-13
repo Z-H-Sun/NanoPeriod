@@ -765,8 +765,9 @@ def test_result_menus(loaded):
     import plotting
     controller, view, panel = loaded
     assert (controller.weighting, controller.profile_scale, controller.colormap) \
-        == (0, "log-linear", "default")
-    controller.set_colormap("viridis")                        # before any result: remembered
+        == (0, "log-linear", "Default")
+    assert controller.result_scheme == "light"                # (off-screen: no dark mode)
+    controller.set_colormap("Viridis")                        # before any result: remembered
     view._analyze.click()
     window, figure = view._result_window, view._result_canvas.figure
     # (Axes of the figure: spectrum, profile, colour bar.)
@@ -779,7 +780,8 @@ def test_result_menus(loaded):
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     # No line before "Other...", one after it; three full stops, not an ellipsis.
     assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
-        == ["&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...", "", "&Fitted line..."]
+        == ["&Light", "D&ark", "", "&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...",
+            "", "&Fitted line..."]
     assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
         == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
             "Save &2D...", "Save &1D..."]
@@ -796,9 +798,10 @@ def test_result_menus(loaded):
 
     assert checked(view._weighting_actions) == [0]
     assert checked(view._scale_actions) == ["log-linear"]
-    assert checked(view._colormap_actions) == ["viridis"]
+    assert checked(view._colormap_actions) == ["Viridis"]
     spectrum_axes, profile_axes = figure.get_axes()[0], figure.get_axes()[1]
-    assert spectrum_axes.images[0].get_cmap().name == "viridis"
+    # A preset on a light figure: much power is dark.
+    assert spectrum_axes.images[0].get_cmap().name == "viridis_r"
     assert (profile_axes.get_yscale(), profile_axes.get_xscale()) == ("log", "linear")
 
     # Integration: the fit is redone for the weighted curve; everything follows.
@@ -818,24 +821,24 @@ def test_result_menus(loaded):
     view._scale_actions["log-log"].trigger()
     axes = figure.get_axes()
     assert (axes[1].get_yscale(), axes[1].get_xscale()) == ("log", "log")
-    assert controller.result is weighted and axes[0].images[0].get_cmap().name == "viridis"
+    assert controller.result is weighted and axes[0].images[0].get_cmap().name == "viridis_r"
     view._scale_actions["linear-linear"].trigger()
     assert (figure.get_axes()[1].get_yscale(), figure.get_axes()[1].get_xscale()) \
         == ("linear", "linear")
 
     # Colormap: only the spectrum changes.
-    view._colormap_actions["grayscale"].trigger()
-    assert figure.get_axes()[0].images[0].get_cmap().name == "gray"
-    assert controller.result is weighted and checked(view._colormap_actions) == ["grayscale"]
+    view._colormap_actions["Grayscale"].trigger()
+    assert figure.get_axes()[0].images[0].get_cmap().name == "gray_r"
+    assert controller.result is weighted and checked(view._colormap_actions) == ["Grayscale"]
     # "Other..." opens a dialog; cancelled, the choice stays as it was.
     view._colormap_actions[None].trigger()
-    assert controller.colormap == "grayscale" and checked(view._colormap_actions) == ["grayscale"]
+    assert controller.colormap == "Grayscale" and checked(view._colormap_actions) == ["Grayscale"]
 
     # The choices hold for the next analysis, of another region.
     panel.set_roi(RotatedRect.from_bounds(40, 30, 380, 270))
     again = controller.analyze()
     assert again.weighting == 2 and again.shape == (240, 340)
-    assert figure.get_axes()[0].images[0].get_cmap().name == "gray"
+    assert figure.get_axes()[0].images[0].get_cmap().name == "gray_r"
     assert figure.get_axes()[1].get_yscale() == "linear"
     view._weighting_actions[0].trigger()
     assert controller.result.weighting == 0 and "Gaussian fitted to I(k)" in view._result_details.text()
@@ -844,8 +847,13 @@ def test_result_menus(loaded):
     controller.set_colormap("plasma")
     assert figure.get_axes()[0].images[0].get_cmap().name == "plasma"
     assert checked(view._colormap_actions) == [None]
-    view._colormap_actions["default"].trigger()
-    assert controller.colormap == "default" and checked(view._colormap_actions) == ["default"]
+    # A small initial is the colour map as it is, not the preset.
+    controller.set_colormap("viridis")
+    assert figure.get_axes()[0].images[0].get_cmap().name == "viridis"
+    assert checked(view._colormap_actions) == [None]
+    view._colormap_actions["Default"].trigger()
+    assert controller.colormap == "Default" and checked(view._colormap_actions) == ["Default"]
+    assert figure.get_axes()[0].images[0].get_cmap().name == "default"
 
     for call, bad in ((controller.set_weighting, 5), (controller.set_profile_scale, "linear-log"),
                       (controller.set_colormap, "no such map")):
@@ -996,17 +1004,18 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
     controller, view, panel = loaded
     view._analyze.click()
     figure = view._result_canvas.figure
-    for name in ("default", "grayscale", "viridis", "inferno", "gray_r"):
+    for name in ("Default", "Grayscale", "Viridis", "Inferno", "default", "gray_r"):
         controller.set_colormap(name)
         ax = figure.get_axes()[0]
         # Matplotlib's "Customize" dialog offers the labelled lines of the axes.
         lines = [line for line in ax.get_lines() if not line.get_label().startswith("_")]
         assert [line.get_label() for line in lines] == [u"Fitted peak position $k_0$"]
-        # Always the colour of the fit, with a translucent white outline.
+        # Always the colour of the fit, with a translucent outline in the
+        # background colour of the figure.
         assert to_hex(lines[0].get_color()) == plotting.SERIES_FIT
         (stroke,) = lines[0].get_path_effects()
-        assert stroke._gc["foreground"] == plotting.RING_STROKE
-        assert plotting.RING_STROKE[:3] == (1.0, 1.0, 1.0) and 0 < plotting.RING_STROKE[3] < 1
+        assert to_hex(stroke._gc["foreground"]) == plotting.PALETTES[controller.result_scheme]["surface"]
+        assert stroke._gc["alpha"] == plotting.RING_STROKE_ALPHA and 0 < plotting.RING_STROKE_ALPHA < 1
         assert stroke._gc["linewidth"] == pytest.approx(
             lines[0].get_linewidth() + 2.0 * plotting.RING_STROKE_WIDTH)
         assert ax.get_xlim()[0] == pytest.approx(-ax.get_xlim()[1], rel=0.05)   # view unchanged
@@ -1216,18 +1225,39 @@ def answer(view, action):
 def test_colormap_names_and_colors():
     import plotting
     names = plotting.colormap_names()
-    assert names[:5] == ["default", "grayscale", "viridis", "inferno", None]
+    assert names[:5] == ["Default", "Grayscale", "Viridis", "Inferno", None]
     rest = names[5:]
     assert None not in rest and len(rest) == len(set(rest)) > 50
-    assert "viridis" not in rest and "plasma" in rest and "gray_r" in rest and "gray" in rest
+    # The colour maps as they are, those of the presets among them.
+    for name in ("viridis", "inferno", "gray", "gray_r", "plasma", "default", "default_dark"):
+        assert name in rest
+    # The reverses of our own ramps are not listed, but can be given by name.
+    assert "default_r" not in rest and "default_dark_r" not in rest
     assert rest == sorted(rest, key=lambda name: (name.lower(), name))
     assert all(plotting.colormap_exists(name) for name in names if name)
-    for name in ("default", "grayscale", "plasma", "magma_r"):
+    for name in ("Default", "default", "grayscale", "plasma", "magma_r"):
         colors = plotting.colormap_colors(name)
         assert colors.shape == (256, 3) and colors.dtype == np.uint8
-    assert tuple(plotting.colormap_colors("grayscale", 3)[0]) == (0, 0, 0)
-    assert tuple(plotting.colormap_colors("grayscale", 3)[-1]) == (255, 255, 255)
-    assert tuple(plotting.colormap_colors("default", 2)[0]) == (255, 255, 255)   # light = little
+
+    def ends(name, scheme="light"):
+        colors = plotting.colormap_colors(name, 2, scheme)
+        return tuple(colors[0]), tuple(colors[-1])
+
+    # Presets: little power close to the background, much power dark on a
+    # light figure and bright on a dark one.
+    assert ends("Grayscale") == ((255, 255, 255), (0, 0, 0))
+    assert ends("Grayscale", "dark") == ((0, 0, 0), (255, 255, 255))
+    assert ends("Viridis") == ends("viridis_r") and ends("Viridis", "dark") == ends("viridis")
+    assert ends("Inferno") == ends("inferno_r") and ends("Inferno", "dark") == ends("inferno")
+    assert ends("Default") == ((255, 255, 255), (8, 42, 92))
+    assert ends("Default", "dark") == ((46, 46, 46), (204, 227, 253))
+    # Small initials: as they are, in either scheme; "_r" is the exact reverse.
+    assert ends("grayscale", "dark") == ends("grayscale") == ((0, 0, 0), (255, 255, 255))
+    assert ends("default", "dark") == ends("default") == ends("Default")
+    assert ends("default_r") == ends("default")[::-1]
+    assert ends("default_dark") == ends("Default", "dark")
+    assert ends("default_dark_r") == ends("default_dark")[::-1]
+    assert not plotting.colormap_exists("VIRIDIS") and not plotting.colormap_exists("Plasma")
 
 
 def test_colormap_dialog(loaded):
@@ -1236,14 +1266,16 @@ def test_colormap_dialog(loaded):
     controller, view, panel = loaded
     view._analyze.click()
     figure = view._result_canvas.figure
-    controller.set_colormap("inferno")
+    controller.set_colormap("Inferno")
 
     def look(dialog):
         assert isinstance(dialog, _ColormapDialog) and dialog.parent() is view._result_window
         rows = [dialog.list.item(i).text() for i in range(dialog.list.count())]
         assert rows[:6] == ["Default", "Grayscale", "Viridis", "Inferno", "---", rows[5]]
         assert rows[5:] == plotting.colormap_names()[5:]
-        assert dialog.list.currentItem().text() == "Inferno" and dialog.chosen() == "inferno"
+        assert dialog.list.currentItem().text() == "Inferno" and dialog.chosen() == "Inferno"
+        # The lower-case colour maps are listed too (as they are).
+        assert "inferno" in rows[5:] and "viridis" in rows[5:]
         assert (dialog.ok.text(), dialog.cancel.text()) == ("&OK", "&Cancel")
         assert dialog.ok.isDefault() and not dialog.cancel.isDefault()
         # The bar shows the selected colour map, its high end at the top.
@@ -1266,31 +1298,31 @@ def test_colormap_dialog(loaded):
     def separator(dialog):
         assert dialog.chosen() == "plasma"                    # opens on the current one
         dialog.list.setCurrentRow(4)
-        assert dialog.list.currentItem().text() == "---" and dialog.chosen() == "default"
+        assert dialog.list.currentItem().text() == "---" and dialog.chosen() == "Default"
         return True
 
     answer(view, separator)
-    assert controller.choose_colormap() and controller.colormap == "default"
-    assert view._colormap_actions["default"].isChecked()
+    assert controller.choose_colormap() and controller.colormap == "Default"
+    assert view._colormap_actions["Default"].isChecked()
 
     # One of the first four chosen in the dialog marks its own menu entry.
     answer(view, lambda dialog: dialog.list.setCurrentRow(1) or True)
     view._colormap_actions[None].trigger()
-    assert controller.colormap == "grayscale" and view._colormap_actions["grayscale"].isChecked()
+    assert controller.colormap == "Grayscale" and view._colormap_actions["Grayscale"].isChecked()
 
     # Cancel (or Esc): nothing changes, and the mark returns to where it was.
     answer(view, lambda dialog: dialog.list.setCurrentRow(9) and False)
     view._colormap_actions[None].trigger()
-    assert controller.colormap == "grayscale" and view._colormap_actions["grayscale"].isChecked()
+    assert controller.colormap == "Grayscale" and view._colormap_actions["Grayscale"].isChecked()
     assert not view._colormap_actions[None].isChecked()
 
     # A double click on a name is the same as selecting it and pressing OK.
-    dialog = _ColormapDialog(view._result_window, plotting.colormap_names(), "default",
+    dialog = _ColormapDialog(view._result_window, plotting.colormap_names(), "Default",
                              plotting.colormap_colors)
     dialog.list.setCurrentRow(2)
     dialog.list.itemDoubleClicked.emit(dialog.list.item(2))
     assert qt.dialog_accepted(dialog)
-    assert dialog.chosen() == "viridis"
+    assert dialog.chosen() == "Viridis"
     dialog.deleteLater()
 
 
@@ -1342,6 +1374,96 @@ def test_fit_color(loaded):
     assert controller.fit_color == "#008000" and colors() == {"#008000"}
     with pytest.raises(ValueError):
         controller.set_fit_color("no such colour")
+
+
+def test_dark_and_light_result_figure(loaded, tmp_path):
+    """Theme > Light / Dark recolor the result figure only; the mark starts at
+    the program's own dark mode."""
+    import plotting
+    from matplotlib.colors import to_hex
+    from PIL import Image
+    controller, view, panel = loaded
+    start = "dark" if controller.backend.dark_mode() else "light"
+    assert controller.result_scheme == start
+    view._analyze.click()
+    figure = view._result_canvas.figure
+    # Light and Dark come first, then a separator, then the colour maps.
+    from gui_base import LABELS
+    theme = [action.menu() for action in view._result_window.menuBar().actions()
+             if action.text() == LABELS["menu_theme"]][0]
+    entries = theme.actions()
+    assert [entry.text() for entry in entries[:2]] == [u"&Light", u"D&ark"]
+    assert entries[:2] == [view._scheme_actions["light"], view._scheme_actions["dark"]]
+    assert entries[2].isSeparator()
+    assert entries[3] is view._colormap_actions["Default"]
+    assert view._scheme_actions[start].isChecked()
+
+    def looks(scheme):
+        colors = plotting.PALETTES[scheme]
+        spectrum, profile = figure.nanoperiod_axes
+        assert to_hex(figure.get_facecolor()) == colors["surface"]
+        assert to_hex(profile.get_facecolor()) == colors["surface"]
+        assert to_hex(profile.nanoperiod_title.get_color()) == colors["ink"]
+        assert to_hex(profile.xaxis.label.get_color()) == colors["ink_secondary"]
+        assert to_hex(profile.get_lines()[0].get_color()) == colors["data"]
+        assert to_hex(figure.nanoperiod_heading.get_color()) == colors["ink"]
+        # The Default preset: the light ramp, or the dark one from the surface.
+        image = figure.nanoperiod_spectrum[0]
+        assert image.get_cmap().name == ("default_dark" if scheme == "dark" else "default")
+
+    view._scheme_actions["dark"].trigger()
+    assert controller.result_scheme == "dark" and view._scheme_actions["dark"].isChecked()
+    looks("dark")
+    # The fit keeps the user's colour; hidden entries are faint in this scheme too.
+    assert to_hex(plotting.fit_artists(figure)[1][2][0].get_color()) == controller.fit_color
+    controller.result_panel.set_visible("baseline", False)
+    texts = dict((text.get_text(), to_hex(text.get_color()))
+                 for text in figure.nanoperiod_axes[1].get_legend().get_texts())
+    assert texts["Baseline"] == plotting.PALETTES["dark"]["ink_hidden"]
+    controller.result_panel.set_visible("baseline", True)
+    # The scheme holds for other options and the next analysis.
+    view._scale_actions["log-log"].trigger()
+    controller.analyze()
+    looks("dark")
+    # The presets follow the scheme; colour maps as they are do not.
+    controller.set_colormap("Viridis")
+    assert figure.nanoperiod_spectrum[0].get_cmap().name == "viridis"
+    controller.set_colormap("viridis_r")
+    assert figure.nanoperiod_spectrum[0].get_cmap().name == "viridis_r"
+    view._scheme_actions["light"].trigger()
+    assert figure.nanoperiod_spectrum[0].get_cmap().name == "viridis_r"
+    controller.set_colormap("Viridis")
+    assert figure.nanoperiod_spectrum[0].get_cmap().name == "viridis_r"
+    controller.set_colormap("Default")
+    looks("light")
+    # Saved plots have a transparent background in either scheme.
+    for scheme in ("light", "dark"):
+        controller.set_result_scheme(scheme)
+        path = str(tmp_path / (scheme + ".png"))
+        plotting.save_plot(figure, "profile", path, dpi=50)
+        assert Image.open(path).convert("RGBA").getpixel((0, 0))[3] == 0
+    # The main window is not affected.
+    assert to_hex(panel.figure.get_facecolor()) == "#2e2e2e"
+    with pytest.raises(ValueError):
+        controller.set_result_scheme("sepia")
+
+
+def test_dark_mode_follows_the_toolkit(loaded):
+    from gui_qt import QtCore, QtGui
+    controller, view, panel = loaded
+    hints = QtGui.QGuiApplication.styleHints()
+    if not hasattr(hints, "setColorScheme"):
+        pytest.skip("Qt cannot choose its color scheme before 6.8")
+    before = hints.colorScheme()
+    try:
+        hints.setColorScheme(QtCore.Qt.ColorScheme.Dark)
+        if hints.colorScheme() != QtCore.Qt.ColorScheme.Dark:
+            pytest.skip("this platform ignores the requested color scheme")
+        assert controller.backend.dark_mode()
+        hints.setColorScheme(QtCore.Qt.ColorScheme.Light)
+        assert not controller.backend.dark_mode()
+    finally:
+        hints.setColorScheme(before)
 
 
 def test_underlined_letters_and_shortcuts(loaded, qtbot):

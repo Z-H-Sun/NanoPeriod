@@ -12,7 +12,8 @@ Design notes
 * The spectrum is drawn on a logarithmic colour scale and has a colour bar.
   The default is a single-hue ramp (light = little power, dark = much
   power): one hue, monotonic, readable with any colour vision and in print
-  (:data:`SPECTRUM_COLORS`).  :data:`COLORMAPS` offers a few alternatives.
+  (:data:`SPECTRUM_COLORS`).  :data:`PRESET_COLORMAPS` offers a few
+  alternatives, which (like the default) turn round in the dark scheme.
 * The profile shows the curve the Gaussian was fitted to, ``k**n I(k)`` with
   the weighting ``n`` of the result (see :mod:`spectrum`).
 * The profile is drawn with a logarithmic power axis and a linear frequency
@@ -57,13 +58,15 @@ from compat import (constrained_figure, enable_constrained_layout, freeze_layout
 from spectrum import MIN_PEAK_BIN
 
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
-           "SPECTRUM_COLORS", "COLORMAPS", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
+           "SPECTRUM_COLORS", "DARK_SPECTRUM_COLORS", "PRESET_COLORMAPS", "OWN_COLORMAPS",
+           "COLORMAP_ALIASES", "resolve_colormap", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
            "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
            "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
            "fit_spectrum_title", "settle_layout", "defer_layout", "keep_layout",
-           "note_picture", "NOTE_BOX", "NOTE_TEXT", "NOTE_SIZES"]
+           "note_picture", "NOTE_BOX", "NOTE_TEXT", "NOTE_SIZES", "SCHEMES",
+           "DEFAULT_SCHEME", "PALETTES"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
 SURFACE = "#ffffff"
@@ -73,13 +76,20 @@ INK_HIDDEN = "#b5b5b5"          # legend entry of a line that is hidden
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 SERIES_DATA = "#257de0"         # categorical slot 1: the measured profile
+DARK_SURFACE = "#2e2e2e"
+DARK_INK = "#efefef"
+DARK_INK_SECONDARY = "#a6a6a6"
+DARK_INK_HIDDEN = "#5f5f5f"
+DARK_GRID = "#404040"
+DARK_AXIS = "#626262"
+DARK_SERIES_DATA = "#338ced"
 #: Categorical slot 2: what the fit drew (the circle in the spectrum; the
 #: Gaussian, its baseline, the line at the peak position and its band in the
 #: profile).  This is the default of the ``fit_color`` arguments below.
 SERIES_FIT = "#f47230"
-#: Outline around the circle in the spectrum: colour (white, 40% transparent)
-#: and width in points on either side of the line.
-RING_STROKE = (1.0, 1.0, 1.0, 0.6)
+#: Outline around the circle in the spectrum: color (same as figure background,
+#: 40% transparent) and width in points on both sides of the line.
+RING_STROKE_ALPHA = 0.6
 RING_STROKE_WIDTH = 1.5
 
 # -- sizes, in points: fixed, since the layout is made for them (never taken
@@ -123,14 +133,49 @@ FIT_PARTS = ("circle", "fit", "center", "baseline")
 #: One-hue ramp for the power spectrum, light (low) to dark (high).
 SPECTRUM_COLORS = ("#ffffff", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd",
                    "#1757ac", "#0e3d7e", "#082a5c")
+#: The same hue for a dark figure, from its background (low) up to light blue
+#: (high), so that the weak background recedes as it does on white.  Not the
+#: exact reverse of the ramp above (that is ``"default_r"``): it starts at the
+#: dark surface of the figure and stops short of white.
+DARK_SPECTRUM_COLORS = ("#2e2e2e", "#082a5c", "#0e3d7e", "#1757ac", "#2370cd",
+                        "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd")
 
-#: Colour maps offered for the power spectrum: name -> Matplotlib colour map
-#: (``None`` is the ramp of :data:`SPECTRUM_COLORS`).  Any other name is
-#: handed to Matplotlib as it is.
-COLORMAPS = {"default": None, "grayscale": "gray", "viridis": "viridis", "inferno": "inferno"}
-DEFAULT_COLORMAP = "default"
-#: The same, in the order in which they are offered first.
-FEATURED_COLORMAPS = ("default", "grayscale", "viridis", "inferno")
+#: Color schemes of a result figure: light (the colors above) and dark, for a
+#: window in dark mode (where a white figure would glare).  The dark surface
+#: is that of the image panels (``gui_image_panel.BACKGROUND``); the inks and
+#: the chrome are the reference palette's dark steps, a little lighter where
+#: that surface (lighter than the palette's own) would swallow them; the
+#: measured profile takes the dark step of its hue.  The color of the fit is
+#: the user's (``fit_color``) and the same in both.  The colors of the spectrum
+#: depend on the scheme too, see :data:`PRESET_COLORMAPS`.
+SCHEMES = ("light", "dark")
+DEFAULT_SCHEME = "light"
+PALETTES = {
+    "light": dict(surface=SURFACE, ink=INK, ink_secondary=INK_SECONDARY,
+                  ink_hidden=INK_HIDDEN, grid=GRID, axis=AXIS, data=SERIES_DATA),
+    "dark": dict(surface=DARK_SURFACE, ink=DARK_INK, ink_secondary=DARK_INK_SECONDARY,
+                 ink_hidden=DARK_INK_HIDDEN, grid=DARK_GRID, axis=DARK_AXIS, data=DARK_SERIES_DATA)
+}
+
+#: Colors of the power spectrum.  The presets of the menu (capitalized) follow
+#: the scheme: much power is dark on a light figure and bright on a dark one,
+#: while little power, which is most of the picture, is close to the
+#: background.  Name -> (colour map in the light scheme, in the dark one).
+PRESET_COLORMAPS = {"Default": ("default", "default_dark"), "Grayscale": ("gray_r", "gray"),
+                    "Viridis": ("viridis_r", "viridis"), "Inferno": ("inferno_r", "inferno")}
+#: The presets in the order in which they are offered first.
+FEATURED_COLORMAPS = ("Default", "Grayscale", "Viridis", "Inferno")
+DEFAULT_COLORMAP = "Default"
+#: Any other name is a colour map as it is, in either scheme: one of
+#: Matplotlib's (``"viridis"``, ``"magma_r"``, ...), one of our own ramps
+#: (``"default"`` of :data:`SPECTRUM_COLORS`, ``"default_dark"`` of
+#: :data:`DARK_SPECTRUM_COLORS`, and as Matplotlib does, their exact reverses
+#: ``"..._r"``), or a preset with a small initial (``"grayscale"`` is
+#: ``"gray"``).  Only the first letter of a preset's name tells which is meant.
+OWN_COLORMAPS = {"default": SPECTRUM_COLORS, "default_dark": DARK_SPECTRUM_COLORS}
+OWN_COLORMAPS.update(dict((name + "_r", colors[::-1])
+                          for name, colors in list(OWN_COLORMAPS.items())))
+COLORMAP_ALIASES = {"grayscale": "gray"}
 #: Axis scales offered for the profile: name -> (power axis logarithmic?,
 #: frequency axis logarithmic?).
 SCALES = {"log-log": (True, True), "log-linear": (True, False), "linear-linear": (False, False)}
@@ -212,9 +257,10 @@ def fit_artists(figure):
 
 def colormap_exists(name):
     """Whether *name* can be used as the colour map of the spectrum: a key of
-    :data:`COLORMAPS` or the name of a colour map registered with Matplotlib
-    (``"plasma"``, ``"magma_r"``, ...)."""
-    if name in COLORMAPS:
+    :data:`PRESET_COLORMAPS` or :data:`COLORMAP_ALIASES`, one of
+    :data:`OWN_COLORMAPS`, or the name of a colour map registered with
+    Matplotlib (``"plasma"``, ``"magma_r"``, ...)."""
+    if name in PRESET_COLORMAPS or name in COLORMAP_ALIASES or name in OWN_COLORMAPS:
         return True
     try:
         get_colormap(name)
@@ -230,56 +276,81 @@ def colormap_names():
     -------
     list of (str or None)
         :data:`FEATURED_COLORMAPS`, then ``None`` (a separator), then all
-        other colour maps registered with Matplotlib in alphabetical order,
-        reversed variants (``..._r``) included.
+        colour maps as they are in alphabetical order: those registered with
+        Matplotlib, reversed variants (``..._r``) included (``"viridis"`` as
+        well: unlike the preset ``"Viridis"`` it does not depend on the
+        scheme), and our own ``"default"`` and ``"default_dark"``.
     """
-    others = sorted((name for name in registered_colormaps() if name not in FEATURED_COLORMAPS),
+    # (Not the reverses of our own ramps: "default_r" is close to
+    # "default_dark", and "default_dark_r" of little use.  They can still be
+    # given by name.)
+    own = [name for name in OWN_COLORMAPS if not name.endswith("_r")]
+    others = sorted(set(registered_colormaps()) | set(own),
                     key=lambda name: (name.lower(), name))
     return list(FEATURED_COLORMAPS) + [None] + others
 
 
-def colormap_colors(name, count=256):
+def colormap_colors(name, count=256, scheme=DEFAULT_SCHEME):
     """The colours of a colour map from its low end to its high end.
 
     Parameters
     ----------
     name : str
-        A key of :data:`COLORMAPS` or the name of a Matplotlib colour map.
+        See :func:`colormap_exists`.
     count : int
+    scheme : str
+        For a preset: the scheme whose colour map is meant.
 
     Returns
     -------
     ndarray of uint8, shape (count, 3)
         Red, green, blue; e.g. for drawing a colour bar in a dialog.
     """
-    target = _spectrum_cmap(name)
+    target = _spectrum_cmap(name, scheme)
     if not callable(target):                                # a name, not a colour map
         target = get_colormap(target)
     colors = np.asarray(target(np.linspace(0.0, 1.0, int(count))))[:, :3]
     return np.rint(255.0 * np.clip(colors, 0.0, 1.0)).astype(np.uint8)
 
 
-def _spectrum_cmap(name):
-    """The colour map for a name of :data:`COLORMAPS` (or of Matplotlib)."""
-    target = COLORMAPS.get(name, name)
-    if target is None:
-        return LinearSegmentedColormap.from_list("nanoperiod_power", SPECTRUM_COLORS)
+def resolve_colormap(name, scheme=DEFAULT_SCHEME):
+    """The name of the colour map meant by *name* (see :func:`colormap_exists`)
+    in the *scheme*: a preset becomes that scheme's colour map, an alias the
+    colour map it stands for; any other name stays as it is."""
+    if name in PRESET_COLORMAPS:
+        return PRESET_COLORMAPS[name][scheme == "dark"]
+    return COLORMAP_ALIASES.get(name, name)
+
+
+def _spectrum_cmap(name, scheme=DEFAULT_SCHEME):
+    """The colour map for *name* in the *scheme* (see :func:`resolve_colormap`):
+    a colour map of our own, or the name of one of Matplotlib's."""
+    target = resolve_colormap(name, scheme)
+    if target in OWN_COLORMAPS:
+        return LinearSegmentedColormap.from_list(target, OWN_COLORMAPS[target])
     return target
+
+
+def _palette(figure):
+    """The colors of a figure's scheme (see :data:`PALETTES`), as chosen by
+    :func:`draw_result`; light for any other figure."""
+    return PALETTES[getattr(figure, "nanoperiod_scheme", DEFAULT_SCHEME)]
 
 
 def _style_axes(ax):
     """Recessive axes: hairline grid, grey spines, neutral tick labels."""
-    ax.set_facecolor(SURFACE)
-    ax.grid(True, color=GRID, linewidth=GRID_WIDTH, zorder=0)
+    colors = _palette(ax.figure)
+    ax.set_facecolor(colors["surface"])
+    ax.grid(True, color=colors["grid"], linewidth=GRID_WIDTH, zorder=0)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
-        ax.spines[side].set_color(AXIS)
+        ax.spines[side].set_color(colors["axis"])
         ax.spines[side].set_linewidth(AXIS_WIDTH)
     _style_ticks(ax)
-    ax.xaxis.label.set_color(INK_SECONDARY)
-    ax.yaxis.label.set_color(INK_SECONDARY)
+    ax.xaxis.label.set_color(colors["ink_secondary"])
+    ax.yaxis.label.set_color(colors["ink_secondary"])
 
 
 def _style_ticks(ax):
@@ -287,10 +358,12 @@ def _style_ticks(ax):
     (on a logarithmic axis, with labels when zoomed in) and the offset text
     of an axis ("1e5", or "+4e-2" far zoomed in) are set here too, instead
     of taking Matplotlib's defaults."""
-    ax.tick_params(colors=INK_SECONDARY, labelsize=SMALL_SIZE, **MAJOR_TICKS)
-    ax.tick_params(which="minor", colors=INK_SECONDARY, labelsize=SMALL_SIZE, **MINOR_TICKS)
+    colors = _palette(ax.figure)
+    ax.tick_params(colors=colors["ink_secondary"], labelsize=SMALL_SIZE, **MAJOR_TICKS)
+    ax.tick_params(which="minor", colors=colors["ink_secondary"], labelsize=SMALL_SIZE,
+                   **MINOR_TICKS)
     for axis in (ax.xaxis, ax.yaxis):
-        axis.get_offset_text().set(fontsize=SMALL_SIZE, color=INK_SECONDARY)
+        axis.get_offset_text().set(fontsize=SMALL_SIZE, color=colors["ink_secondary"])
 
 
 def _nice(value):
@@ -468,8 +541,9 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     if the result has it; the result then keeps it (``result.whole(keep=
     True)``) until ``result.forget_whole()``.
 
-    *colormap* is a key of :data:`COLORMAPS` or the name of any Matplotlib
-    colour map.  The color range is that of the central part either way.
+    *colormap* is a preset of :data:`PRESET_COLORMAPS` (whose colours depend
+    on the scheme of the figure) or any colour map (see
+    :func:`colormap_exists`).  The color range is that of the central part either way.
 
     The orientation matches the image: the frequency axes point right and
     down, so a feature of the spectrum lies in the direction in which the
@@ -477,6 +551,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
 
     Returns the image artist (for a colour bar).
     """
+    colors = _palette(ax.figure)
     length, per_length, pixels_per_unit = _frequency_unit(result)
     view = result.view
     whole = result.whole(keep=True) if full_range and hasattr(result, "whole") else None
@@ -500,7 +575,8 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     high = min(max(high, low + 0.5), float(log_power.max()))
     if shown is not view:
         log_power = np.log10(np.maximum(shown, np.float32(floor)))
-    image = ax.imshow(log_power, cmap=_spectrum_cmap(colormap), vmin=low, vmax=high,
+    scheme = getattr(ax.figure, "nanoperiod_scheme", DEFAULT_SCHEME)
+    image = ax.imshow(log_power, cmap=_spectrum_cmap(colormap, scheme), vmin=low, vmax=high,
                       origin="upper",
                       extent=(left, right, bottom, top), interpolation="nearest",
                       aspect="equal")
@@ -514,7 +590,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
                     label=u"Fitted peak position $k_0$")
     circle.set_path_effects([
         patheffects.withStroke(linewidth=LINE_WIDTH + 2.0 * RING_STROKE_WIDTH,
-                               foreground=RING_STROKE)])
+                               foreground=colors["surface"], alpha=RING_STROKE_ALPHA)])
     ax.set_autoscale_on(False)                  # the view is that of the image
     ax.add_line(circle)
     ax.nanoperiod_fit_artists = [("circle", [circle])]
@@ -525,20 +601,21 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
                        bbox_to_anchor=(1.0, 1.0), borderaxespad=0.0, borderpad=0.2,
                        frameon=False, fontsize=SMALL_SIZE, handlelength=2.2, handletextpad=0.8)
     for text in legend.get_texts():
-        text.set_color(INK_SECONDARY)
+        text.set_color(colors["ink_secondary"])
     # As many ticks as their labels leave room for (a zoomed-in part has long
     # labels in little room).
     ax.xaxis.set_major_locator(_FittingLocator(5))
     ax.yaxis.set_major_locator(_FittingLocator(5))
     ax.set_xlabel(u"$k_x$ (%s)" % per_length, fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
     ax.set_ylabel(u"$k_y$ (%s)" % per_length, fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
-    ax.set_title(u"Power spectrum", loc="left", color=INK, fontsize=TITLE_SIZE, pad=TITLE_PAD)
+    ax.set_title(u"Power spectrum", loc="left", color=colors["ink"], fontsize=TITLE_SIZE,
+                 pad=TITLE_PAD)
     _style_ticks(ax)
     for spine in ax.spines.values():
-        spine.set_color(AXIS)
+        spine.set_color(colors["axis"])
         spine.set_linewidth(AXIS_WIDTH)
-    ax.xaxis.label.set_color(INK_SECONDARY)
-    ax.yaxis.label.set_color(INK_SECONDARY)
+    ax.xaxis.label.set_color(colors["ink_secondary"])
+    ax.yaxis.label.set_color(colors["ink_secondary"])
 
     def read_out(x, y):
         q = math.hypot(x, y)
@@ -567,6 +644,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         linear frequency, the default), ``"log-log"`` or ``"linear-linear"``.
         The fit itself is always made on linear power.
     """
+    colors = _palette(ax.figure)
     log_scale, log_frequency = SCALES[scale]
     length, per_length, pixels_per_unit = _frequency_unit(result)
     fit = result.fit
@@ -602,11 +680,11 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         ax.grid(False)
     # A closed frame on the right, without ticks (the top is the spacing axis).
     ax.spines["right"].set_visible(True)
-    ax.spines["right"].set_color(AXIS)
+    ax.spines["right"].set_color(colors["axis"])
     ax.spines["right"].set_linewidth(AXIS_WIDTH)
     band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                       zorder=1)
-    ax.plot(q[start:], profile[start:], color=SERIES_DATA,
+    ax.plot(q[start:], profile[start:], color=colors["data"],
             linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
             label=u"%s profile" % curve)
     window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
@@ -633,7 +711,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         if index != result.primary and peak.frequency * pixels_per_unit <= q_max and height < top:
             ax.plot([peak.frequency * pixels_per_unit],
                     [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
-                    markersize=PEAK_MARKER_SIZE, color=INK_SECONDARY, markeredgecolor=SURFACE,
+                    markersize=PEAK_MARKER_SIZE, color=colors["ink_secondary"],
+                    markeredgecolor=colors["surface"],
                     markeredgewidth=PEAK_MARKER_EDGE, linestyle="none", zorder=5)
 
     if log_frequency:
@@ -647,7 +726,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     ax.set_ylabel(u"Azimuthally averaged power %s (a.u.)" % curve, fontsize=LABEL_SIZE,
                   labelpad=LABEL_PAD)
     # (draw_result puts the heading of the figure at the height of this title.)
-    ax.nanoperiod_title = ax.set_title(u"Azimuthal profile", loc="left", color=INK,
+    ax.nanoperiod_title = ax.set_title(u"Azimuthal profile", loc="left", color=colors["ink"],
                                        fontsize=TITLE_SIZE, pad=TITLE_PAD)
     # The numbers are in the heading of the figure; the dotted line and the
     # shaded band mark k0 and k0 +- sigma, and the top axis reads them off as
@@ -692,7 +771,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         for line in hidden:
             line.set_visible(False)
         for text in legend.get_texts():
-            text.set_color(INK_SECONDARY)
+            text.set_color(colors["ink_secondary"])
         return legend
 
     ax.nanoperiod_place_legend = place_legend
@@ -710,10 +789,10 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         upper.xaxis.set_major_locator(FixedLocator(ticks))
         upper.xaxis.set_minor_locator(FixedLocator([]))
         upper.xaxis.set_major_formatter(FuncFormatter(lambda v, _: units.format_number(v, 3)))
-        upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=INK_SECONDARY,
+        upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=colors["ink_secondary"],
                          fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
         _style_ticks(upper)
-        upper.spines["top"].set_color(AXIS)
+        upper.spines["top"].set_color(colors["axis"])
         upper.spines["top"].set_linewidth(AXIS_WIDTH)
 
     def read_out(x, y):
@@ -868,7 +947,8 @@ def _spectrum_title(ax):
 def _raise_spectrum_title(figure, higher):
     """Put the title of the spectrum on the line of its legend, or one line
     higher (*higher*)."""
-    figure.nanoperiod_axes[0].set_title(u"Power spectrum", loc="left", color=INK,
+    colors = _palette(figure)
+    figure.nanoperiod_axes[0].set_title(u"Power spectrum", loc="left", color=colors["ink"],
                                         fontsize=TITLE_SIZE,
                                         pad=TITLE_PAD + (LEGEND_LINE if higher else 0.0))
     figure.nanoperiod_title_raised = bool(higher)
@@ -992,7 +1072,8 @@ def fit_spectrum_title(figure, renderer=None):
 
 
 def new_figure(figsize=(11.5, 4.9)):
-    """An empty figure of the right size and layout for :func:`draw_result`.
+    """An empty figure of the right size and layout for :func:`draw_result`
+    (which also gives it the background of its color scheme).
 
     Returns
     -------
@@ -1000,19 +1081,19 @@ def new_figure(figsize=(11.5, 4.9)):
         A figure without a canvas; attach one to show or save it.
     """
     from matplotlib.figure import SubplotParams
-    return constrained_figure(LAYOUT_PADS, figsize=figsize, facecolor=SURFACE,
+    return constrained_figure(LAYOUT_PADS, figsize=figsize,
                               subplotpars=SubplotParams(**SUBPLOT_PARAMS))
 
 
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
                   colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT, grid=True, legend=True,
-                  full_range=False):
+                  full_range=False, scheme=DEFAULT_SCHEME):
     """Build a new figure showing *result* (see :func:`draw_result`), with an
     Agg canvas, drawn once to place the title of the spectrum
     (:func:`fit_spectrum_title`)."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     figure = draw_result(new_figure(figsize), result, title, scale, colormap, fit_color, grid,
-                         legend, full_range)
+                         legend, full_range, scheme)
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
     if fit_spectrum_title(figure, canvas.get_renderer()):
@@ -1109,6 +1190,7 @@ def style_legends(figure):
     shown or not as a whole (``draw_result(..., legend=...)``), and the entry
     of a part of the fit that is hidden (see :func:`fit_artists`) is written
     in a fainter color."""
+    colors = _palette(figure)
     show = getattr(figure, "nanoperiod_show_legend", True)
     for name, ax, artists in fit_artists(figure):
         legend = ax.get_legend()
@@ -1117,7 +1199,8 @@ def style_legends(figure):
         legend.set_visible(show)
         for text in legend.get_texts():
             if text.get_text() == artists[0].get_label():
-                text.set_color(INK_SECONDARY if artists[0].get_visible() else INK_HIDDEN)
+                text.set_color(colors["ink_secondary"] if artists[0].get_visible()
+                               else colors["ink_hidden"])
 
 
 #: The plots of a result figure that can be saved on their own, by name.
@@ -1145,7 +1228,8 @@ def save_plot(figure, which, path, dpi=None, outlines=False):
         ``"spectrum"`` or ``"profile"``.
     path : str
         The file to write: ``.png`` gives a PNG image with a transparent
-        background, ``.svg`` an SVG drawing.
+        background, ``.svg`` an SVG drawing.  (In the dark scheme the texts
+        are light; for a white page draw the figure light.)
     dpi : float, optional
         Resolution of a PNG image (default: :data:`PNG_DPI`).
     outlines : bool
@@ -1192,7 +1276,8 @@ def save_plot(figure, which, path, dpi=None, outlines=False):
 
 
 def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAULT_COLORMAP,
-                fit_color=SERIES_FIT, grid=True, legend=True, full_range=False):
+                fit_color=SERIES_FIT, grid=True, legend=True, full_range=False,
+                scheme=DEFAULT_SCHEME):
     """Draw the result into *figure*, replacing whatever it showed before.
 
     A window can thus keep one figure (and its canvas and toolbar) and have
@@ -1218,8 +1303,12 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     scale : str
         Axis scales of the profile, a key of :data:`SCALES`.
     colormap : str
-        Colours of the spectrum, a key of :data:`COLORMAPS` (or the name of a
-        Matplotlib colour map).
+        Colours of the spectrum: a preset of :data:`PRESET_COLORMAPS`, which
+        depends on *scheme*, or any colour map (see :func:`colormap_exists`).
+    scheme : str
+        ``"light"`` or ``"dark"`` (:data:`SCHEMES`): the background, texts,
+        frames and grid of the figure, the color of the measured profile and
+        the default colors of the spectrum (:data:`PALETTES`).
 
     Returns
     -------
@@ -1231,7 +1320,12 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         # they were made while it was on, and clearing the figure frees their
         # places in it only while it is on.  settle_layout switched it off.
         enable_constrained_layout(figure)
+    if scheme not in PALETTES:
+        raise ValueError("Unknown color scheme: %r" % (scheme,))
     figure.clear()
+    figure.nanoperiod_scheme = scheme
+    colors = PALETTES[scheme]
+    figure.set_facecolor(colors["surface"])
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
     figure.nanoperiod_axes = (spectrum_axes, profile_axes)
@@ -1239,10 +1333,10 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     # The color bar is attached to the spectrum itself (not to its cell of the
     # layout), so it is exactly as high as the picture at any size of the figure.
     bar = figure.colorbar(image, cax=spectrum_axes.inset_axes(COLORBAR_BOX))
-    bar.set_label(u"log$_{10}$ power (a.u.)", color=INK_SECONDARY, fontsize=LABEL_SIZE,
+    bar.set_label(u"log$_{10}$ power (a.u.)", color=colors["ink_secondary"], fontsize=LABEL_SIZE,
                   labelpad=LABEL_PAD)
     _style_ticks(bar.ax)
-    bar.outline.set_edgecolor(AXIS)
+    bar.outline.set_edgecolor(colors["axis"])
     bar.outline.set_linewidth(AXIS_WIDTH)
     figure.nanoperiod_spectrum = (image, bar)   # for changing the color range
     draw_profile(profile_axes, result, scale, fit_color, grid, full_range)
@@ -1265,7 +1359,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
 
     text = profile_axes.annotate(heading(result, title), xy=(0.01, 0.0),
                                  xycoords=("figure fraction", baseline),
-                                 ha="left", va="baseline", color=INK, fontsize=TITLE_SIZE,
+                                 ha="left", va="baseline", color=colors["ink"], fontsize=TITLE_SIZE,
                                  annotation_clip=False)
     text.set_in_layout(False)
     figure.nanoperiod_heading = text

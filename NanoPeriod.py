@@ -7,9 +7,10 @@ Usage::
     python NanoPeriod.py [image]                  start the program (optionally with an image)
     python NanoPeriod.py --no-gui image [image..] analyse whole micrographs and print the results
 
-``--integration N``, ``--logscale xy|y|none``, ``--colormap NAME``, ``--pixel``,
-``--no-grid``, ``--no-legend`` and ``--font NAME`` make the choices of the menus
-of the result window; they apply to ``--no-gui`` (and its ``--figure``) as well.
+``--integration N``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
+``--colormap NAME``, ``--pixel``, ``--no-grid``, ``--no-legend`` and
+``--font NAME`` make the choices of the menus of the result window; they apply
+to ``--no-gui`` (and its ``--figure``) as well.
 
 Install: ``python -m pip install -r requirements.txt`` plus one Qt binding
 (PyQt6 recommended).
@@ -88,12 +89,14 @@ LOGSCALES = {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
 
 
 def _colormap(name):
-    """The colour map asked for with ``--colormap``, or ``"default"`` (with a
-    remark) if Matplotlib does not know it."""
+    """The colour map asked for with ``--colormap``, or ``"Default"`` (with a
+    remark) if there is no such colour map.  Upper and lower case matter:
+    ``Viridis`` is the preset, which follows the plot mode, ``viridis``
+    Matplotlib's colour map as it is."""
     import plotting
     if plotting.colormap_exists(name):
         return name
-    print(u"Unknown color map %r; using the default." % (name,), file=sys.stderr)
+    print(u"Unknown color map %r; using Default." % (name,), file=sys.stderr)
     return plotting.DEFAULT_COLORMAP
 
 
@@ -130,10 +133,18 @@ def build_parser():
     parser.add_argument("--logscale", choices=sorted(LOGSCALES), default="y",
                         help="logarithmic axes of the profile: xy (frequency and power), "
                              "y (power only, the default) or none (menu Scale)")
-    parser.add_argument("--colormap", default="default", metavar="NAME",
-                        help="colors of the 2-D spectrum: default, grayscale, or the name of "
-                             "any Matplotlib color map (viridis, inferno, ...); an unknown "
-                             "name falls back to default (menu Theme)")
+    parser.add_argument("--plot-mode", choices=("light", "dark"), metavar="light|dark",
+                        help="color scheme of the plots: light or dark (Light and Dark in "
+                             "the menu Theme); by default as the system is set up (light "
+                             "with --no-gui)")
+    parser.add_argument("--colormap", default="Default", metavar="NAME",
+                        help="colors of the 2-D spectrum, case-sensitive: a preset, which "
+                             "follows the plot mode (Default, the default; Grayscale, "
+                             "Viridis, Inferno), or a color map as it is: default, "
+                             "default_dark (and their _r), grayscale, or the name of any "
+                             "Matplotlib color map (viridis, "
+                             "inferno_r, ...); an unknown name falls back to Default "
+                             "(menu Theme)")
     parser.add_argument("--pixel", action="store_true",
                         help="give the result in pixels even if the pixel size is known "
                              "(switches off Physical unit in the menu Scale)")
@@ -196,7 +207,8 @@ def run_batch(arguments):
                                             scale=LOGSCALES[arguments.logscale],
                                             colormap=_colormap(arguments.colormap),
                                             grid=not arguments.no_grid,
-                                            legend=not arguments.no_legend)
+                                            legend=not arguments.no_legend,
+                                            scheme=arguments.plot_mode or "light")
             FigureCanvasAgg(figure)
             figure.savefig(arguments.figure, dpi=150)
             print(u"    figure: %s" % arguments.figure)
@@ -217,6 +229,8 @@ def run_gui(arguments):
     # The choices of the menus of the result window, to begin with.
     controller.set_weighting(arguments.integration)
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
+    if arguments.plot_mode:                 # else as the system is set up
+        controller.set_result_scheme(arguments.plot_mode)
     controller.set_colormap(_colormap(arguments.colormap))
     controller.set_result_physical_unit(not arguments.pixel)
     controller.set_show_grid(not arguments.no_grid)

@@ -41,7 +41,8 @@ from matplotlib.colors import to_hex
 import gui_image_panel
 import gui_qt_compat
 import plotting
-from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, WEIGHTING_CHOICES, Backend,
+from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, SCHEME_CHOICES, WEIGHTING_CHOICES,
+                      Backend,
                       View)
 
 __all__ = ["QtBackend", "QtView"]
@@ -347,6 +348,7 @@ class _LazyCanvas(qt.FigureCanvas):
     def paintEvent(self, event):
         if self._picture is None:
             super(_LazyCanvas, self).paintEvent(event)
+            self._paint_margin()
         else:
             painter = QtGui.QPainter(self)
             # The canvas paints all of itself: fill what the picture leaves
@@ -357,6 +359,25 @@ class _LazyCanvas(qt.FigureCanvas):
             painter.end()
         # (Clipped to the part being repainted, like what was painted under it.)
         self._paint_note()
+
+    def _paint_margin(self):
+        """Paint what the figure leaves free on the right and at the bottom
+        in its background color.  At a scaling such as 125 % the widget can
+        be a device pixel wider or higher than the figure's picture, and
+        Matplotlib erases what it repaints with the painter's background,
+        white, before drawing the picture over it: a white line along the
+        edge of a dark figure."""
+        ratio = qt.pixel_ratio(self)
+        # The picture has whole pixels: Agg truncates the figure's size.
+        width = int(self.figure.bbox.width) / ratio
+        height = int(self.figure.bbox.height) / ratio
+        if width >= self.width() and height >= self.height():
+            return
+        painter = QtGui.QPainter(self)
+        color = QtGui.QColor(to_hex(self.figure.get_facecolor()))
+        painter.fillRect(QtCore.QRectF(width, 0.0, self.width() - width, self.height()), color)
+        painter.fillRect(QtCore.QRectF(0.0, height, self.width(), self.height() - height), color)
+        painter.end()
 
     def _picture_rect(self):
         """Where the last picture is painted: as large as fits into the
@@ -1457,10 +1478,13 @@ class QtView(View):
         self._result_physical.setCheckable(True)
         self._result_physical.triggered.connect(
             lambda checked=False: controller.set_result_physical_unit(checked))
-        # Theme: the colour maps ("Other..." opens the list of all of them and
-        # is the marked entry while one of those is in use), and the colour
-        # of the fit.
+        # Theme: light or dark figure (the windows stay as they are), the
+        # colour maps ("Other..." opens the list of all of them and is the
+        # marked entry while one of those is in use), and the colour of the fit.
         theme_menu = bar.addMenu(LABELS["menu_theme"])
+        self._scheme_actions = self._choice_menu(
+            theme_menu, SCHEME_CHOICES, controller.set_result_scheme)
+        theme_menu.addSeparator()
         self._colormap_actions = self._choice_menu(
             theme_menu, COLORMAP_CHOICES, controller.set_colormap,
             other=(LABELS["other_colormap"], controller.choose_colormap))
@@ -1527,14 +1551,15 @@ class QtView(View):
         return actions
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
-                           physical_available=True):
+                           physical_available=True, scheme=None):
         if self._result_window is None:
             return
         self._result_physical.setChecked(bool(physical_unit))
         self._result_physical.setEnabled(bool(physical_available))
         for actions, value in ((self._weighting_actions, weighting),
                                (self._scale_actions, scale),
-                               (self._colormap_actions, colormap)):
+                               (self._colormap_actions, colormap),
+                               (self._scheme_actions, scheme)):
             # A value without an entry of its own belongs to "Other...".
             # (Clicking an entry checks it at once; this puts the mark back
             # where the controller says it belongs.)
@@ -1618,6 +1643,15 @@ class QtBackend(Backend):
             self.application.processEvents()
         else:
             self.application.processEvents(_NO_USER_INPUT)
+
+    def dark_mode(self):
+        # Qt 6.5 and later know the color scheme (the system's, or one the
+        # application chose); before, a dark window background tells.
+        hints = getattr(self.application, "styleHints", None)
+        scheme = getattr(hints(), "colorScheme", None) if hints is not None else None
+        if scheme is not None:
+            return scheme() == QtCore.Qt.ColorScheme.Dark
+        return self.application.palette().color(_WINDOW_ROLE).lightness() < 128
 
     def double_click_interval(self):
         # Qt knows the platform's setting on Windows, macOS and the usual

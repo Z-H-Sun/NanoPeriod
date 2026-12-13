@@ -269,7 +269,7 @@ class ResultPanel(object):
     # ------------------------------------------------------------------
     def draw(self, result, title=None, scale=plotting.DEFAULT_SCALE,
              colormap=plotting.DEFAULT_COLORMAP, fit_color=plotting.SERIES_FIT,
-             grid=True, legend=True, full_range=False):
+             grid=True, legend=True, full_range=False, scheme=plotting.DEFAULT_SCHEME):
         """Redraw the figure for *result* (see :func:`plotting.draw_result`);
         parts that were hidden stay hidden, and so does the color range if
         the spectrum is the same."""
@@ -277,7 +277,7 @@ class ResultPanel(object):
         if self._spectrum is not None and self._spectrum is getattr(result, "view", None):
             kept = self._range_fractions()
         plotting.draw_result(self.figure, result, title, scale, colormap, fit_color, grid,
-                             legend, full_range)
+                             legend, full_range, scheme)
         self._targets = None
         self._spectrum = getattr(result, "view", None)
         image = self._image()

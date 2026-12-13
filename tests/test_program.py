@@ -86,7 +86,8 @@ def test_batch_mode(frame, tmp_path, capsys):
     import spectrum
     from sem_image import SEMImage
     weighted = spectrum.analyze(SEMImage.load(frame).gray[:300], 2.0, weighting=2)
-    for logscale, colormap in (("xy", "grayscale"), ("none", "plasma"), ("y", "default")):
+    for logscale, colormap in (("xy", "grayscale"), ("none", "plasma"), ("y", "default"),
+                               ("y", "Viridis")):
         assert NanoPeriod.main(["--no-gui", frame, "--integration", "2", "--logscale", logscale,
                                 "--colormap", colormap, "--figure", figure]) == 0
         captured = capsys.readouterr()
@@ -115,10 +116,18 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert (options.no_grid, options.no_legend, options.font) == (False, False, None)
     # An unknown colour map is not an error: the default is used, with a remark.
     assert NanoPeriod.main(["--no-gui", frame, "--colormap", "no such map", "--figure", figure]) == 0
-    assert "using the default" in capsys.readouterr().err
-    assert NanoPeriod._colormap("magma_r") == "magma_r" and NanoPeriod._colormap("?") == "default"
+    assert "using Default" in capsys.readouterr().err
+    assert NanoPeriod._colormap("magma_r") == "magma_r" and NanoPeriod._colormap("?") == "Default"
+    # Upper and lower case matter: "Viridis" is the preset, "VIRIDIS" nothing.
+    assert NanoPeriod._colormap("Viridis") == "Viridis"
+    assert NanoPeriod._colormap("VIRIDIS") == "Default"
+    capsys.readouterr()
+    # --plot-mode: light or dark; by default none (the system's, light with --no-gui).
+    assert options.plot_mode is None and options.colormap == "Default"
+    assert NanoPeriod.main(["--no-gui", frame, "--plot-mode", "dark", "--figure", figure]) == 0
+    assert not capsys.readouterr().err and os.path.getsize(figure) > 10000
     assert NanoPeriod.LOGSCALES == {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
-    for bad in (["--integration", "4"], ["--logscale", "x"]):
+    for bad in (["--integration", "4"], ["--logscale", "x"], ["--plot-mode", "Dark"]):
         with pytest.raises(SystemExit):
             NanoPeriod.main(["--no-gui", frame] + bad)
     capsys.readouterr()

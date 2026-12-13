@@ -182,10 +182,14 @@ class Controller(object):
     profile_scale : str
         Axis scales of the profile, a key of ``plotting.SCALES``.
     colormap : str
-        Colours of the spectrum, a key of ``plotting.COLORMAPS`` (or the name
-        of a Matplotlib colour map).
+        Colours of the spectrum: a preset of ``plotting.PRESET_COLORMAPS``
+        (capitalized, following ``result_scheme``) or any colour map as it is
+        (see ``plotting.colormap_exists``).
     fit_color : str
         Colour of what the fit drew, ``"#rrggbb"``.
+    result_scheme : str
+        Color scheme of the result figure, ``"light"`` or ``"dark"``; it
+        starts as the program's own dark mode (``Backend.dark_mode``).
     result_physical_unit : bool
         Present results in physical units (True, the default) or in pixels.
         ``result`` itself always carries the pixel size of the image.
@@ -228,6 +232,8 @@ class Controller(object):
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
+        # The result figure is dark in a dark program, where white would glare.
+        self.result_scheme = "dark" if backend.dark_mode() else "light"
         self.show_grid = True               # grid lines in the profile
         self.show_legend = True             # legends of both plots
         self.full_range = False             # the whole spectrum and profile, not the peak's neighborhood
@@ -709,12 +715,23 @@ class Controller(object):
         self._show_result()
 
     def set_colormap(self, colormap):
-        """Choose the colours of the 2-D spectrum: a key of
-        ``plotting.COLORMAPS`` or the name of any colour map Matplotlib
-        knows (which the menu shows as "Other...")."""
+        """Choose the colours of the 2-D spectrum: a preset of
+        ``plotting.PRESET_COLORMAPS`` (capitalized; it follows the scheme of
+        the figure), or any colour map as it is (``plotting.colormap_exists``:
+        Matplotlib's, or "default" / "default_r"), which the menu shows as
+        "Other..."."""
         if not plotting.colormap_exists(colormap):
             raise ValueError("Unknown color map: %r" % (colormap,))
         self.colormap = colormap
+        self._show_result()
+
+    def set_result_scheme(self, scheme):
+        """Choose the color scheme of the result figure, ``"dark"`` or
+        ``"light"`` (``plotting.SCHEMES``).  Only that figure changes, not
+        the windows."""
+        if scheme not in plotting.SCHEMES:
+            raise ValueError("Unknown color scheme: %r" % (scheme,))
+        self.result_scheme = scheme
         self._show_result()
 
     def set_result_physical_unit(self, enabled):
@@ -857,8 +874,9 @@ class Controller(object):
             True if a colour map was chosen, False if the dialog was cancelled
             (the current one stays, and stays marked in the menu).
         """
+        scheme = self.result_scheme             # the presets as they would look now
         name = self.view.ask_colormap(plotting.colormap_names(), self.colormap,
-                                      plotting.colormap_colors)
+                                      lambda name: plotting.colormap_colors(name, scheme=scheme))
         if not name:
             self._show_result_options()
             return False
@@ -888,7 +906,8 @@ class Controller(object):
     def _show_result_options(self):
         calibrated = self.result is None or self.result.is_calibrated
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
-                                     self.result_physical_unit and calibrated, calibrated)
+                                     self.result_physical_unit and calibrated, calibrated,
+                                     self.result_scheme)
         self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range)
 
     def _show_result(self):
@@ -906,7 +925,7 @@ class Controller(object):
                 self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
             self.result_panel.draw(result, name, self.profile_scale, self.colormap,
                                    self.fit_color, self.show_grid, self.show_legend,
-                                   self.full_range)
+                                   self.full_range, self.result_scheme)
             self.view.show_result(u"%s – NanoPeriod Results" % name,
                                   *self._result_text(result))
             self._set_status(u"Result: %s" % result.summary())

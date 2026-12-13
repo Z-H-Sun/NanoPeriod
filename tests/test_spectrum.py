@@ -256,7 +256,7 @@ def test_profile_scales_and_labels():
     from matplotlib.figure import Figure
     image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
     result = spectrum.analyze(image, 2.5)
-    assert plotting.DEFAULT_SCALE == "log-linear" and plotting.DEFAULT_COLORMAP == "default"
+    assert plotting.DEFAULT_SCALE == "log-linear" and plotting.DEFAULT_COLORMAP == "Default"
     for scale, (log_power, log_frequency) in plotting.SCALES.items():
         for n in spectrum.WEIGHTINGS:
             figure = Figure()
@@ -280,15 +280,23 @@ def test_spectrum_colormaps():
     image = synthetic.ring_texture((400, 600), 0.08, 0.008, seed=10)
     result = spectrum.analyze(image, 2.5)
     names, limits = {}, set()
-    for key in plotting.COLORMAPS:
-        figure = plotting.result_figure(result, colormap=key)
-        FigureCanvasAgg(figure)
-        figure.canvas.draw()
-        shown = figure.get_axes()[0].images[0]
-        names[key] = shown.get_cmap().name
-        limits.add(tuple(shown.get_clim()))
-    assert names == {"default": "nanoperiod_power", "grayscale": "gray", "viridis": "viridis",
-                     "inferno": "inferno"}
+    for key in plotting.FEATURED_COLORMAPS + ("default", "grayscale", "viridis"):
+        for scheme in plotting.SCHEMES:
+            figure = plotting.result_figure(result, colormap=key, scheme=scheme)
+            FigureCanvasAgg(figure)
+            figure.canvas.draw()
+            shown = figure.get_axes()[0].images[0]
+            names[key, scheme] = shown.get_cmap().name
+            limits.add(tuple(shown.get_clim()))
+    # The presets follow the scheme; the others are as they are.
+    assert names == {("Default", "light"): "default", ("Default", "dark"): "default_dark",
+                     ("Grayscale", "light"): "gray_r", ("Grayscale", "dark"): "gray",
+                     ("Viridis", "light"): "viridis_r", ("Viridis", "dark"): "viridis",
+                     ("Inferno", "light"): "inferno_r", ("Inferno", "dark"): "inferno",
+                     ("default", "light"): "default", ("default", "dark"): "default",
+                     ("grayscale", "light"): "gray", ("grayscale", "dark"): "gray",
+                     ("viridis", "light"): "viridis", ("viridis", "dark"): "viridis"}
+    figure = plotting.result_figure(result)
     assert len(limits) == 1                                  # only the colours differ
     assert plotting.colormap_exists("plasma") and plotting.colormap_exists("grayscale")
     assert not plotting.colormap_exists("no such map")

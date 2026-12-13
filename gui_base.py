@@ -32,7 +32,8 @@ from importlib import import_module
 
 from compat import pixel_ratio
 
-__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "COLORMAP_CHOICES", "LABELS", "View",
+__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
+           "LABELS", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
 
 #: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
@@ -88,13 +89,20 @@ WEIGHTING_CHOICES = ((0, u"I(k)\t[&0]"), (1, u"kI(k)\t[&1]"), (2, u"k\u00b2I(k)\
 #: (``Controller.set_profile_scale``).
 SCALE_CHOICES = (("log-log", u"Log-lo&g"), ("log-linear", u"&Log-linear"),
                  ("linear-linear", u"L&inear-linear"))
-#: "Theme": colours of the 2-D spectrum (``Controller.set_colormap``).  These
+#: "Theme", first: the color scheme of the result figure, light or dark
+#: (``Controller.set_result_scheme``), followed by a separator.  It concerns
+#: that figure only, not the windows; it starts as the program's own dark
+#: mode (``Backend.dark_mode``).
+SCHEME_CHOICES = (("light", u"&Light"), ("dark", u"D&ark"))
+#: "Theme", then: colours of the 2-D spectrum (``Controller.set_colormap``).  These
 #: are followed by "Other...", which calls ``Controller.choose_colormap()``
 #: and is the marked entry whenever another colour map is in use, and, below
 #: a separator, by "Fitted Line...", which calls
 #: ``Controller.choose_fit_color()``.
-COLORMAP_CHOICES = (("default", u"&Default"), ("grayscale", u"&Grayscale"),
-                    ("viridis", u"&Viridis"), ("inferno", u"&Inferno"))
+#: The values are the presets of ``plotting.PRESET_COLORMAPS``, whose colors
+#: follow the scheme of the figure.
+COLORMAP_CHOICES = (("Default", u"&Default"), ("Grayscale", u"&Grayscale"),
+                    ("Viridis", u"&Viridis"), ("Inferno", u"&Inferno"))
 
 
 class BackendUnavailable(RuntimeError):
@@ -187,7 +195,9 @@ class View(object):
     result menu "Scale"         ``set_profile_scale(str)``; its last entry,
                                 the option "Physical unit", calls
                                 ``set_result_physical_unit(bool)``
-    result menu "Theme"         ``set_colormap(str)``; ``choose_colormap()``
+    result menu "Theme"         ``set_result_scheme(str)`` for "Dark" and
+                                "Light"; ``set_colormap(str)``;
+                                ``choose_colormap()``
                                 for "Other..."; ``choose_fit_color()`` for
                                 "Fitted line..."
     result menu "Graph"         the options "Show grid", "Show legend" and
@@ -200,7 +210,8 @@ class View(object):
     ==========================  ===========================================
 
     The entries of the three menus are :data:`WEIGHTING_CHOICES`,
-    :data:`SCALE_CHOICES` and :data:`COLORMAP_CHOICES`; all other texts are
+    :data:`SCALE_CHOICES`, :data:`SCHEME_CHOICES` and
+    :data:`COLORMAP_CHOICES`; all other texts are
     in :data:`LABELS`.
     """
 
@@ -463,10 +474,11 @@ class View(object):
         raise NotImplementedError
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
-                           physical_available=True):
+                           physical_available=True, scheme=None):
         """Mark the current choices in the menus of the result window (without
         notifying the controller).  A *colormap* that is not among
-        :data:`COLORMAP_CHOICES` marks "Other...".  *physical_unit* is the
+        :data:`COLORMAP_CHOICES` marks "Other...".  *scheme* is one of
+        :data:`SCHEME_CHOICES` (``None``: leave the mark as it is).  *physical_unit* is the
         state of the option "Physical unit" at the end of the "Scale" menu;
         it is disabled if not *physical_available* (uncalibrated image).
         May be called before the result window exists, in which case nothing
@@ -518,6 +530,12 @@ class Backend(object):
         anything in the meantime.
         """
         raise NotImplementedError
+
+    def dark_mode(self):
+        """Whether the program's windows are drawn dark (the toolkit's
+        color scheme, which normally follows the system's).  False if the
+        toolkit cannot tell."""
+        return False
 
     def double_click_interval(self):
         """Longest time between the two clicks of a double click, in
