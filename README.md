@@ -54,7 +54,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | Esc while dragging | cancel |
 | **Full viewport**, or a middle click on the image | select everything that is displayed again |
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
-| **Auto contrast** | automatic brightness/contrast (display only) |
+| **Auto contrast** | automatic brightness/contrast (display only); on by default |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
 | **Analyze** (Ctrl+Enter) | analyze the region; the result window opens |
 
@@ -157,7 +157,7 @@ menus have no such letters.)
 | | Fitted line... | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
 | **Graph** | **Show grid**, **Show legend** (options, on by default) | grid lines of the right plot; the legends of both plots. Without the legends a hidden line cannot be brought back (see below), which a message says when they are switched off |
 | | Full range (an option, off by default) | show the whole 2D spectrum in the left plot, in the same colors, and the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
-| | Font... | choose the font family of all text in both plots (sizes and styles stay as they are) |
+| | Font... | choose the font family of all text in both plots (sizes and styles stay as they are). A sample above the box shows the named family, or the name under the mouse while a list is open; the lists always drop down, as far as the screen allows |
 | | Save 2D..., Save 1D... | save the numbers or a picture of the left or the right plot (see below) |
 
 Both Save entries offer the numbers first, then the plot as a picture.

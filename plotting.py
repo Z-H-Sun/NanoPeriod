@@ -188,12 +188,16 @@ MAX_SPECTRUM_SHARE = 1.0 / 2.25
 MIN_SPECTRUM_SHARE = 0.25
 SPECTRUM_EXTRA_INCHES = 0.5
 
-#: Spacing of the constrained layout, Matplotlib's defaults: around the plots
-#: 0.04167 inches (3 points, rounded as Matplotlib has it), between them 2 %
-#: of the figure; and where the plots are before the layout runs (it starts
-#: from there, which moves the result a little).  Set here rather than taken
-#: from Matplotlib's settings.
-LAYOUT_PADS = dict(w_pad=0.04167, h_pad=0.04167, wspace=0.02, hspace=0.02)
+#: Spacing of the constrained layout: around the plots 0.08 inches, which is
+#: 8 pixels on the screen (Matplotlib shows 100 dots per inch of the figure,
+#: at 100 % scaling), as much as the margins of the toolbar and the texts
+#: below the figure in the result window, which itself has none (Matplotlib's
+#: default is 0.04167 inches); between the plots 2 % of the figure
+#: (Matplotlib's default).  The heading of the figure keeps the same distance
+#: from its left edge.  Then where the plots are before the layout runs (it
+#: starts from there, which moves the result a little).  Set here rather than
+#: taken from Matplotlib's settings.
+LAYOUT_PADS = dict(w_pad=0.08, h_pad=0.08, wspace=0.02, hspace=0.02)
 SUBPLOT_PARAMS = dict(left=0.125, right=0.9, bottom=0.11, top=0.88, wspace=0.2, hspace=0.2)
 #: Distance of a title from its axes (Matplotlib's default), and the height of
 #: one line of a legend above the axes, in points.
@@ -1357,8 +1361,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
             line.get_text(), line.get_fontproperties(), False)[2]
         return Bbox.from_bounds(box.x0, box.y0 + descent, box.width, 1.0)
 
-    text = profile_axes.annotate(heading(result, title), xy=(0.01, 0.0),
-                                 xycoords=("figure fraction", baseline),
+    text = profile_axes.annotate(heading(result, title), xy=(LAYOUT_PADS["w_pad"], 0.0),
+                                 xycoords=(figure.dpi_scale_trans, baseline),
                                  ha="left", va="baseline", color=colors["ink"], fontsize=TITLE_SIZE,
                                  annotation_clip=False)
     text.set_in_layout(False)

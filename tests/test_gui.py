@@ -158,22 +158,27 @@ def test_open_crops_calibrates_and_selects_everything(loaded):
     assert view._physical.isChecked() and view._physical.isEnabled()
     assert view._status.text() == \
         "Left drag: select a region; right drag: measure a line. Wheel: zoom."
-    # The displayed picture is the cropped micrograph, in grey, as saved.
+    # The displayed picture is the cropped micrograph, in grey, with
+    # automatic contrast (on by default).
     assert panel._image.get_array().shape == MICRO_SHAPE
     assert panel._image.get_cmap().name == "gray"
-    assert tuple(panel._image.get_clim()) == (0.0, 255.0)
+    assert controller.auto_contrast and view._contrast.isChecked()
+    assert tuple(panel._image.get_clim()) == pytest.approx(
+        __import__("display").auto_contrast_limits(controller.gray))
 
 
 def test_auto_contrast_changes_the_display_only(loaded, qtbot):
     controller, view, panel = loaded
     before = controller.gray.copy()
-    view._contrast.click()                    # as the user would
+    assert controller.auto_contrast           # on by default
     low, high = panel._image.get_clim()
-    assert controller.auto_contrast and 0 < low < high < 255
+    assert 0 < low < high < 255
     assert (low, high) == pytest.approx(__import__("display").auto_contrast_limits(controller.gray))
+    view._contrast.click()                    # off, as the user would
+    assert not controller.auto_contrast and tuple(panel._image.get_clim()) == (0.0, 255.0)
     assert np.array_equal(controller.gray, before)
     view._contrast.click()
-    assert tuple(panel._image.get_clim()) == (0.0, 255.0)
+    assert controller.auto_contrast and tuple(panel._image.get_clim()) == (low, high)
 
 
 def test_real_mouse_events_create_a_region(loaded, qtbot):
@@ -2662,6 +2667,152 @@ def test_font(loaded):
     finally:
         plotting.use_font(None)
     assert dict((key, matplotlib.rcParams[key]) for key in before) == before
+
+
+def test_font_dialog_previews_and_drops_down(loaded, qtbot):
+    """The sample shows the family named in the box (or named last); while a
+    list is open, the name under the mouse, else the list's current entry;
+    however a list closes, the named family again.  The sample is above the
+    box, and the lists always drop down, no lower than the screen allows."""
+    import plotting
+    from gui_qt import DROP_DOWN_ROWS, QtCore, QtWidgets, _drop_below, _FontDialog, qt
+    controller, view, panel = loaded
+    view._analyze.click()
+    families = plotting.font_families()
+    serif = [name for name in ("DejaVu Serif", "DejaVu Sans Mono") if name in families][0]
+    mono = [name for name in ("DejaVu Sans Mono", "Courier New") if name in families
+            and name != serif][0]
+    dialog = _FontDialog(view._result_window, families, "DejaVu Sans")
+    leave = qt.enum(QtCore.QEvent, "Type", "Leave")
+
+    def sample():
+        return dialog.sample.font().family()
+
+    try:
+        box = dialog.combo
+        assert dialog.layout().indexOf(dialog.sample) < dialog.layout().indexOf(box)
+        dialog.show()
+        list_view = box.view()
+        highlighted = qt.text_highlighted(box)
+        # Signals from a list that is not open change nothing.
+        list_view.entered.emit(box.model().index(families.index(serif), 0))
+        highlighted.emit(serif)
+        assert sample() == "DejaVu Sans"
+
+        # The box's list: the name under the mouse (in any style: hovering
+        # need not make it the current entry), the one chosen with the arrow
+        # keys, the current entry when the mouse leaves the list.
+        box.showPopup()
+        assert list_view.window().isVisible() and list_view.hasMouseTracking()
+        list_view.entered.emit(box.model().index(families.index(serif), 0))
+        assert sample() == serif and dialog.chosen() == "DejaVu Sans"
+        highlighted.emit(mono)
+        assert sample() == mono
+        list_view.setCurrentIndex(box.model().index(families.index(mono), 0))
+        list_view.entered.emit(box.model().index(families.index(serif), 0))
+        QtWidgets.QApplication.sendEvent(list_view.viewport(), QtCore.QEvent(leave))
+        assert sample() == mono
+        # Closed without a choice (hidePopup here; Esc or a click elsewhere
+        # close the pop-up window without the box's hidePopup): the named one.
+        box.hidePopup()
+        assert sample() == "DejaVu Sans"
+        box.showPopup()
+        list_view.entered.emit(box.model().index(families.index(serif), 0))
+        list_view.window().hide()
+        assert sample() == "DejaVu Sans" and dialog.chosen() == "DejaVu Sans"
+
+        # Half typed: the sample keeps the family named last.
+        box.setEditText(u"dej")
+        assert dialog.chosen() is None and sample() == "DejaVu Sans"
+        box.setEditText(serif.lower())
+        assert sample() == serif
+        box.setEditText(u"dej")
+        assert sample() == serif
+        # The list of names matching what is typed, likewise.
+        popup = box.completer().popup()
+        assert popup.hasMouseTracking()
+        box.lineEdit().setFocus()
+        box.lineEdit().selectAll()
+        qtbot.keyClicks(box.lineEdit(), u"dejavu")
+        if not popup.isVisible():                       # (a platform may not show it)
+            box.completer().complete()
+        assert popup.isVisible()
+        named = dialog.chosen() or serif
+        match = popup.model().index(1, 0)
+        popup.entered.emit(match)
+        assert sample() == match.data()
+        popup.hide()
+        assert sample() == named
+
+        # Placing a list: right below the box, as high as Qt made it but no
+        # lower than the bottom of the screen, at least DROP_DOWN_ROWS rows.
+        popup = box.view().window()
+        screen = qt.available_geometry(box)
+        below = box.mapToGlobal(QtCore.QPoint(0, box.height())).y()
+        row = list_view.sizeHintForRow(0)
+        for top, height in ((below - 300, 200), (below + 50, 4000), (below - 40, 30)):
+            popup.setGeometry(10, top, 250, height)
+            _drop_below(popup, box, list_view)
+            geometry = popup.geometry()
+            assert geometry.top() == below and geometry.left() == 10
+            room = screen.bottom() + 1 - below
+            assert geometry.height() == min(height, max(room, geometry.height()))
+            if height >= 4000 and room > DROP_DOWN_ROWS * row + 20:
+                assert geometry.bottom() == screen.bottom()       # cut at the bottom of the screen
+    finally:
+        dialog.deleteLater()
+
+
+def test_dialogs_have_no_help_button(loaded):
+    """No "?" in the title bar of a dialog (Qt 5 adds it on Windows)."""
+    from gui_qt import QtWidgets, qt
+    controller, view, panel = loaded
+    hint = qt.qt_enum("WindowType", "WindowContextHelpButtonHint")
+    dialog = QtWidgets.QDialog(view.window)
+    dialog.setWindowFlags(dialog.windowFlags() | hint)       # as Qt 5 makes them
+    assert dialog.windowFlags() & hint
+    qt.without_help_button(dialog)
+    assert not dialog.windowFlags() & hint
+    qt.without_help_button(dialog)                            # nothing to do: unchanged
+    assert not dialog.windowFlags() & hint
+    # Every dialog of the program runs through _exec_dialog, which takes it off.
+    seen = []
+    original = qt.exec_
+    try:
+        qt.exec_ = lambda target: seen.append(bool(target.windowFlags() & hint))
+        other = QtWidgets.QDialog(view.window)
+        other.setWindowFlags(other.windowFlags() | hint)
+        type(view)._exec_dialog(view, other)
+    finally:
+        qt.exec_ = original
+    assert seen == [False]
+    dialog.deleteLater()
+    other.deleteLater()
+
+
+def test_result_figure_has_no_margin(loaded):
+    """The result figure reaches the edges of the window and the menu bar;
+    its own padding keeps its texts about as far from the edges as the
+    footer (toolbar and texts) is kept by its margins."""
+    import plotting
+    from gui_qt import RESULT_FOOTER_MARGINS
+    controller, view, panel = loaded
+    view._analyze.click()
+    canvas, content = view._result_canvas, view._result_window.centralWidget()
+    canvas.draw()
+    assert canvas.geometry().left() == canvas.geometry().top() == 0
+    assert canvas.width() == content.width()
+    assert view._result_toolbar.geometry().left() >= RESULT_FOOTER_MARGINS[0]
+    figure = canvas.figure
+    ratio = figure.dpi / 100.0                                # device pixels per screen pixel
+    pad = plotting.LAYOUT_PADS["w_pad"] * 100.0              # in screen pixels
+    assert pad == pytest.approx(RESULT_FOOTER_MARGINS[0], abs=1)
+    # What is drawn keeps about that distance from every edge of the canvas.
+    pixels = np.asarray(canvas.buffer_rgba())[:, :, :3].astype(int)
+    rows, cols = np.nonzero(np.abs(pixels - 255).sum(axis=2) > 60)
+    height, width = pixels.shape[:2]
+    for gap in (cols.min(), rows.min(), width - 1 - cols.max(), height - 1 - rows.max()):
+        assert pad - 3 <= gap / ratio <= pad + 4
 
 
 def test_messages_belong_to_the_window_they_arise_in(loaded):

@@ -75,6 +75,11 @@ PATH_MINIMUM_WIDTH = 150
 ANALYZE_PADDING = 20
 #: Smallest size of the result figure in the result window, in pixels.
 RESULT_MINIMUM = (620, 340)
+#: Margins (left, top, right, bottom) of the footer of the result window:
+#: the toolbar, the headline and the details below the figure.  The figure
+#: itself has none: its own padding (``plotting.LAYOUT_PADS``, about as wide)
+#: keeps its texts off the edges of the window.
+RESULT_FOOTER_MARGINS = (8, 0, 8, 8)
 IMAGE_FILTERS = u"Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp);;All files (*)"
 
 _CURSOR_SHAPES = {
@@ -541,11 +546,88 @@ class _ColormapDialog(QtWidgets.QDialog):
         self.bar.set_colors(self._colors(self.chosen()))
 
 
+#: A list that drops down from a box is at least this many rows high, even
+#: where the screen leaves less room below the box.
+DROP_DOWN_ROWS = 3
+
+
+def _drop_below(popup, anchor, view):
+    """Put the pop-up list *popup* (a top-level widget; *view* is the list in
+    it) right below *anchor*, never above it, as high as Qt made it but no
+    lower than the bottom of the screen (at least :data:`DROP_DOWN_ROWS`
+    rows).  Qt itself opens such a list above the box when there is little
+    room below, where it would cover what is above the box."""
+    below = anchor.mapToGlobal(QtCore.QPoint(0, anchor.height()))
+    room = qt.available_geometry(anchor).bottom() + 1 - below.y()
+    geometry = popup.geometry()
+    margins = popup.contentsMargins()
+    frame = 2 * view.frameWidth() + margins.top() + margins.bottom()
+    least = DROP_DOWN_ROWS * max(view.sizeHintForRow(0), 1) + frame
+    height = min(geometry.height(), max(room, least))
+    target = QtCore.QRect(geometry.x(), below.y(), geometry.width(), height)
+    if target != geometry:
+        popup.setGeometry(target)
+
+
+class _DropDownCombo(QtWidgets.QComboBox):
+    """A combo box whose list always drops down (see :func:`_drop_below`)."""
+
+    def showPopup(self):
+        super(_DropDownCombo, self).showPopup()
+        _drop_below(self.view().window(), self, self.view())
+
+
+class _DropDownFilter(QtCore.QObject):
+    """Keeps the pop-up list of a completer below its box (see
+    :func:`_drop_below`) however Qt places it while the text is typed."""
+
+    def __init__(self, anchor):
+        super(_DropDownFilter, self).__init__(anchor)
+        self._anchor = anchor
+        self._placing = False
+        self._placed = tuple(qt.enum(QtCore.QEvent, "Type", name)
+                             for name in ("Show", "Move", "Resize"))
+
+    def eventFilter(self, watched, event):
+        if event.type() in self._placed and not self._placing and watched.isVisible():
+            self._placing = True                # (placing it moves it: no recursion)
+            try:
+                _drop_below(watched, self._anchor, watched)
+            finally:
+                self._placing = False
+        return False
+
+
+class _EventHook(QtCore.QObject):
+    """Calls *callback* (no arguments) whenever *watched* gets an event of
+    one of the types *names* (names of ``QEvent.Type``), after nothing else
+    and without taking the event from it."""
+
+    def __init__(self, watched, names, callback):
+        super(_EventHook, self).__init__(watched)
+        self._types = tuple(qt.enum(QtCore.QEvent, "Type", name) for name in names)
+        self._callback = callback
+        watched.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() in self._types:
+            self._callback()
+        return False
+
+
 class _FontDialog(QtWidgets.QDialog):
     """Choose a font family: a combo box with all names, into which a name
     can also be typed (the list then narrows to the names that contain what
-    was typed), and a sample of the selected font below it.  Only the family
+    was typed), and a sample of the selected font above it.  Only the family
     is chosen, neither size nor style.
+
+    The sample shows the family named in the box, or the last one it named
+    while the text is no name (half typed).  While a list of names is open,
+    it shows the name under the mouse, or the list's current entry (the one
+    chosen with the arrow keys) when the mouse is not over the list.  However
+    the list closes (a click on a name, Enter, Esc, a click elsewhere), the
+    sample shows the family named in the box again.  The lists always drop
+    down, so they never cover the sample (see :func:`_drop_below`).
 
     OK is refused, with a message, while the text is not one of the names
     (upper and lower case do not matter).
@@ -566,7 +648,13 @@ class _FontDialog(QtWidgets.QDialog):
         self._families = list(families)
         self._by_lower = dict((name.lower(), name) for name in self._families)
         layout = QtWidgets.QVBoxLayout(self)
-        self.combo = QtWidgets.QComboBox()
+        # The sample comes first: the lists drop down from the box below it.
+        self.sample = QtWidgets.QLabel(self.SAMPLE)
+        self.sample.setMinimumHeight(48)
+        self.sample.setAlignment(qt.qt_enum("AlignmentFlag", "AlignCenter"))
+        layout.addWidget(self.sample, 1)
+        self._named = None                      # the family the box named last
+        self.combo = _DropDownCombo()
         self.combo.setEditable(True)
         self.combo.setInsertPolicy(qt.enum(QtWidgets.QComboBox, "InsertPolicy", "NoInsert"))
         self.combo.addItems(self._families)
@@ -579,11 +667,13 @@ class _FontDialog(QtWidgets.QDialog):
                                                 "PopupCompletion"))
             if hasattr(completer, "setFilterMode"):             # Qt 5.2 and later
                 completer.setFilterMode(qt.qt_enum("MatchFlag", "MatchContains"))
+            # Its list of matching names drops down too, and is previewed.
+            popup = completer.popup()
+            self._completer_filter = _DropDownFilter(self.combo)
+            popup.installEventFilter(self._completer_filter)
+            self._preview_list(popup, completer.highlighted[str])
         layout.addWidget(self.combo)
-        self.sample = QtWidgets.QLabel(self.SAMPLE)
-        self.sample.setMinimumHeight(48)
-        self.sample.setAlignment(qt.qt_enum("AlignmentFlag", "AlignCenter"))
-        layout.addWidget(self.sample, 1)
+        self._preview_list(self.combo.view(), qt.text_highlighted(self.combo))
 
         buttons = QtWidgets.QDialogButtonBox()
         self.ok = buttons.addButton(LABELS["ok"], _ACCEPT_ROLE)
@@ -594,10 +684,10 @@ class _FontDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
         _make_default(self.ok)                  # Enter; Esc cancels any QDialog
 
-        self.combo.editTextChanged.connect(self._show)
+        self.combo.editTextChanged.connect(self._text_changed)
         self.combo.setCurrentIndex(self._families.index(current) if current in self._families
                                    else 0)
-        self._show(self.combo.currentText())
+        self._text_changed()
         self.combo.setFocus()
         self.combo.lineEdit().selectAll()       # typing replaces the name at once
         # There is nothing to gain from another size: fixed, at one and a half
@@ -628,9 +718,50 @@ class _FontDialog(QtWidgets.QDialog):
         box.setText(message)
         qt.exec_(box)
 
-    def _show(self, text=None):
-        """Set the sample in the font that is named, if it is one."""
+    def _text_changed(self, text=None):
+        """The text in the box changed (typed, picked, or put in by a list):
+        show the family it names, else the one it named last."""
         family = self.chosen()
+        if family is not None:
+            self._named = family
+        self._preview(self._named)
+
+    def _show_named(self):
+        """Show the family named in the box (a list was closed)."""
+        self._preview(self._named)
+
+    def _preview_list(self, view, highlighted):
+        """Preview from the list *view* (in its own pop-up window) while it
+        is open: the entry under the mouse, else its current entry (which the
+        signal *highlighted* reports with its text), and the named family
+        when the list closes, however it closes.
+
+        Whether hovering makes an entry the current one depends on the style
+        (Fusion does, the Windows styles only paint it highlighted), so the
+        entry under the mouse is taken from ``entered``, which comes with
+        mouse tracking in any style.  A list may close without the box
+        hearing of it (Esc, a click elsewhere), so the closing is taken from
+        the pop-up window itself.  Signals that come while the list is not
+        open (as one closes) are ignored."""
+        window = view.window()
+
+        def current():
+            index = view.currentIndex()
+            return index.data() if index.isValid() else self._named
+
+        def show(name):
+            if window.isVisible():
+                self._preview(name)
+
+        view.setMouseTracking(True)
+        view.entered.connect(lambda index: show(index.data()))
+        highlighted.connect(show)
+        _EventHook(view.viewport(), ("Leave",), lambda: show(current()))
+        _EventHook(window, ("Hide",), self._show_named)
+
+    def _preview(self, family):
+        """Set the sample in *family* (a name of the list), if it is one."""
+        family = self._by_lower.get(str(family or u"").strip().lower())
         if family is None:
             return
         font = QtGui.QFont(self.sample.font())
@@ -1399,6 +1530,7 @@ class QtView(View):
     def _exec_dialog(self, dialog):
         """Run a modal dialog; True if it was accepted.  (Tests replace this
         method to answer the dialog without a user.)"""
+        qt.without_help_button(dialog)
         qt.exec_(dialog)
         return qt.dialog_accepted(dialog)
 
@@ -1441,14 +1573,23 @@ class QtView(View):
         self._result_window = QtWidgets.QMainWindow()
         self._result_window.resize(1180, 640)
         content = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(content)
-        layout.setContentsMargins(8, 8, 8, 8)
+        # The figure reaches the edges of the window and the menu bar: no
+        # strip of the window's color around it (with a white menu bar above
+        # and a white figure, as in some styles, that made four bands of
+        # alternating colors).  The figure's own padding keeps its texts off
+        # the edges, in its background color.  The footer keeps a margin.
+        outer = QtWidgets.QVBoxLayout(content)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
         canvas = _LazyCanvas(figure)            # not redrawn while the window is resized
         # Smaller than this the plots cannot be read (and a figure without
         # any area cannot be laid out at all).
         canvas.setMinimumSize(*RESULT_MINIMUM)
         canvas.setSizePolicy(_EXPANDING, _EXPANDING)
-        layout.addWidget(canvas, 1)
+        outer.addWidget(canvas, 1)
+        layout = QtWidgets.QVBoxLayout()
+        layout.setContentsMargins(*RESULT_FOOTER_MARGINS)
+        outer.addLayout(layout)
         self._result_toolbar = _ResultToolbar(canvas, content)
         layout.addWidget(self._result_toolbar)
         self._result_headline = self._label(selectable=True)

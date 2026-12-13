@@ -214,7 +214,7 @@ class Controller(object):
         self._wheel_aspect = None           # width / height of the view while the wheel zooms
         self.gray = None
         self.calibration = None
-        self.auto_contrast = False
+        self.auto_contrast = True           # automatic brightness/contrast, to begin with
         self.result = None
         self.result_panel = None            # created with the first result
         # Of the result: file name, width and height of the region (px), whole micrograph?

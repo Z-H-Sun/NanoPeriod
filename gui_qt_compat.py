@@ -136,6 +136,37 @@ class QtBinding(object):
         Qt 6 has only the first, fractional)."""
         return float(getattr(widget, "devicePixelRatioF", widget.devicePixelRatio)())
 
+    def without_help_button(self, window):
+        """Take the "?" (context help) button off the title bar of *window*,
+        before it is shown.  Qt 5 puts it on every dialog on Windows; the
+        application-wide switch for that (see :meth:`application`) came with
+        Qt 5.10 and only works if it is set before the application exists,
+        which another program embedding this one may have made.  Qt 6 does
+        not add the button, so nothing changes there."""
+        hint = self.qt_enum("WindowType", "WindowContextHelpButtonHint")
+        flags = window.windowFlags()
+        if flags & hint:
+            window.setWindowFlags(flags & ~hint)
+
+    @staticmethod
+    def text_highlighted(combo):
+        """The signal of a ``QComboBox`` that passes the text of the entry
+        highlighted in its list: ``textHighlighted`` (Qt 5.14 and later);
+        before, the overload of ``highlighted`` with the text (Qt 6 has only
+        the one with the row)."""
+        signal = getattr(combo, "textHighlighted", None)
+        return signal if signal is not None else combo.highlighted[str]
+
+    def available_geometry(self, widget):
+        """The part of the screen *widget* is on that windows may use (without
+        the task bar), a ``QRect`` in global coordinates.  (``QWidget.screen``
+        came with Qt 5.14; before, ``QDesktopWidget`` tells, which Qt 6
+        removed.)"""
+        screen = getattr(widget, "screen", None)
+        if screen is not None and screen() is not None:
+            return screen().availableGeometry()
+        return self.QtWidgets.QApplication.desktop().availableGeometry(widget)
+
     @staticmethod
     def text_width(metrics, text):
         """Advance width of *text* in a ``QFontMetrics``, logical pixels
@@ -163,6 +194,13 @@ class QtBinding(object):
                                  "setHighDpiScaleFactorRoundingPolicy", None)
                 if policy is not None and setter is not None:
                     setter(policy.PassThrough)
+                # Qt 5 gives every dialog a "?" button in its title bar on
+                # Windows (context help, which nothing here offers); Qt 6 no
+                # longer does.  Off for all dialogs, Qt's own included (5.10+;
+                # see also without_help_button).
+                if hasattr(self.Qt, "AA_DisableWindowContextHelpButton"):
+                    self.QtCore.QCoreApplication.setAttribute(
+                        self.Qt.AA_DisableWindowContextHelpButton)
             application = self.QtWidgets.QApplication(list(arguments))
         return application
 
