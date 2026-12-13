@@ -7,6 +7,9 @@ Usage::
     python NanoPeriod.py [image]                  start the program (optionally with an image)
     python NanoPeriod.py --no-gui image [image..] analyse whole micrographs and print the results
 
+``--ui-mode light|dark`` fixes the mode of the windows (by default they
+follow the system).
+
 ``--integration N``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
 ``--colormap NAME``, ``--pixel``, ``--no-grid``, ``--no-legend`` and
 ``--font NAME`` make the choices of the menus of the result window; they apply
@@ -133,10 +136,13 @@ def build_parser():
     parser.add_argument("--logscale", choices=sorted(LOGSCALES), default="y",
                         help="logarithmic axes of the profile: xy (frequency and power), "
                              "y (power only, the default) or none (menu Scale)")
+    parser.add_argument("--ui-mode", choices=("light", "dark"), metavar="light|dark",
+                        help="draw the windows light or dark; by default as the system is set "
+                             "up (with Qt 6 also following a change while the program runs)")
     parser.add_argument("--plot-mode", choices=("light", "dark"), metavar="light|dark",
                         help="color scheme of the plots: light or dark (Light and Dark in "
-                             "the menu Theme); by default as the system is set up (light "
-                             "with --no-gui)")
+                             "the menu Theme); by default as the windows are drawn, "
+                             "following a change of their mode (light with --no-gui)")
     parser.add_argument("--colormap", default="Default", metavar="NAME",
                         help="colors of the 2-D spectrum, case-sensitive: a preset, which "
                              "follows the plot mode (Default, the default; Grayscale, "
@@ -221,10 +227,14 @@ def run_gui(arguments):
     from gui_controller import Controller
 
     try:
-        backend = load_backend(arguments.gui)
+        backend = load_backend(arguments.gui, ui_mode=arguments.ui_mode)
     except BackendUnavailable as error:
         print(error, file=sys.stderr)
         return 1
+    # Before the controller exists: the plots start in the scheme of the UI mode.
+    problem = backend.set_ui_mode(arguments.ui_mode)
+    if problem:
+        print(u"--ui-mode %s: %s; ignored." % (arguments.ui_mode, problem), file=sys.stderr)
     controller = Controller(backend, arguments.pixel_size)
     # The choices of the menus of the result window, to begin with.
     controller.set_weighting(arguments.integration)

@@ -41,6 +41,7 @@ from matplotlib.colors import to_hex
 import gui_image_panel
 import gui_qt_compat
 import plotting
+from compat import drop_pending_draw
 from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, SCHEME_CHOICES, WEIGHTING_CHOICES,
                       Backend,
                       View)
@@ -57,6 +58,8 @@ _RGBA8888 = qt.enum(QtGui.QImage, "Format", "Format_RGBA8888")
 _SMOOTH_PIXMAPS = qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform")
 _BASE_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Base")
 _WINDOW_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Window")
+_APPLICATION_PALETTE_CHANGE = qt.enum(QtCore.QEvent, "Type", "ApplicationPaletteChange")
+_PALETTE_CHANGE = qt.enum(QtCore.QEvent, "Type", "PaletteChange")
 _MID_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Mid")
 _RICH_TEXT = qt.qt_enum("TextFormat", "RichText")
 _EXPANDING = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
@@ -81,6 +84,39 @@ RESULT_MINIMUM = (620, 340)
 #: keeps its texts off the edges of the window.
 RESULT_FOOTER_MARGINS = (8, 0, 8, 8)
 IMAGE_FILTERS = u"Micrographs (*.tif *.tiff *.png *.jpg *.jpeg *.bmp);;All files (*)"
+
+#: The UI mode where Qt cannot be told to draw dark (before Qt 6.8, or a
+#: light-only style): the Fusion style with this palette, role -> color
+#: (active and inactive), and the colors of disabled widgets.  The window is
+#: Windows' own dark gray.
+DARK_PALETTE = {"Window": "#1e1e1e", "WindowText": "#e8e8e8", "Base": "#1f1f1f",
+                "AlternateBase": "#2a2a2a", "ToolTipBase": "#3a3a3a", "ToolTipText": "#e8e8e8",
+                "Text": "#e8e8e8", "Button": "#3a3a3a", "ButtonText": "#e8e8e8",
+                "BrightText": "#ff6b6b", "Light": "#4a4a4a", "Midlight": "#404040",
+                "Mid": "#2a2a2a", "Dark": "#1a1a1a", "Shadow": "#000000",
+                "Highlight": "#2f80ed", "HighlightedText": "#ffffff",
+                "Link": "#6aabf1", "LinkVisited": "#9887ef", "PlaceholderText": "#8a8a8a"}
+DARK_DISABLED = {"WindowText": "#7a7a7a", "Text": "#7a7a7a", "ButtonText": "#7a7a7a",
+                 "Highlight": "#4a4a4a", "HighlightedText": "#9a9a9a"}
+#: The same for light, if Fusion's own palette is dark (it follows the system
+#: from Qt 6.5): a palette made from this window color.
+LIGHT_WINDOW = "#f0f0f0"
+#: Fusion draws the frames of these widgets in their window color made darker
+#: (about 140 %), and no palette role sets them apart: on a dark window they
+#: all but vanish (#1e1e1e gives #151515).  In dark mode with Fusion these
+#: classes get the application's palette with this window color instead,
+#: which gives frames of about #5a5a5a; they do not paint their background
+#: with the window color, so nothing else changes.
+FUSION_FRAMED = ("QLineEdit", "QCheckBox", "QComboBox", "QAbstractSpinBox", "QRadioButton")
+#: Styles that draw with the Windows theme and therefore only light: under a
+#: dark palette their controls stay light (a patchwork).  Styles that draw
+#: with whatever palette they are given.  (windows11 follows the color
+#: scheme; other styles are left as they are.)
+LIGHT_ONLY_STYLES = ("windowsvista", "windowsxp")
+PALETTE_STYLES = ("fusion", "windows")
+FUSION_FRAME_WINDOW = "#7e7e7e"
+#: Property of the text boxes that look read-only (see _looks_read_only).
+READ_ONLY_PROPERTY = "nanoperiod_read_only"
 
 _CURSOR_SHAPES = {
     "arrow": "ArrowCursor",
@@ -230,6 +266,13 @@ class _MainWindow(QtWidgets.QMainWindow):
         self._view.close_result()
         super(_MainWindow, self).closeEvent(event)
 
+    def event(self, event):
+        # A new application palette: a new UI mode (the system's color scheme
+        # changed, or the palette was set).
+        if event.type() == _APPLICATION_PALETTE_CHANGE:
+            self._view.ui_palette_changed()
+        return super(_MainWindow, self).event(event)
+
 
 class _ResultToolbar(qt.NavigationToolbar):
     """Matplotlib's toolbar without "Configure subplots".
@@ -240,6 +283,15 @@ class _ResultToolbar(qt.NavigationToolbar):
     """
 
     toolitems = [item for item in qt.NavigationToolbar.toolitems if item[0] != "Subplots"]
+
+    def changeEvent(self, event):
+        # Matplotlib colors the icons for the palette once, when the toolbar
+        # is built; a new UI mode gives the toolbar a new palette.  (Here,
+        # when the toolbar itself has it: after a change of the color scheme
+        # the application's palette is new well before the widgets' are.)
+        if event.type() == _PALETTE_CHANGE:
+            qt.refresh_toolbar_icons(self)
+        super(_ResultToolbar, self).changeEvent(event)
 
 
 class _LazyCanvas(qt.FigureCanvas):
@@ -406,8 +458,7 @@ class _LazyCanvas(qt.FigureCanvas):
             # The drawing Matplotlib asked for would only repeat the caller's.
             # (Its flag of a pending idle drawing; the queued call then does
             # nothing.)
-            if hasattr(self, "_draw_pending"):
-                self._draw_pending = False
+            drop_pending_draw(self)
         else:
             self._settle_draw = True
         self.update()
@@ -444,9 +495,7 @@ class _LazyCanvas(qt.FigureCanvas):
             else:
                 step = float(pixels.x())
             if step:
-                position = event.position().toPoint() if hasattr(event, "position") \
-                    else event.pos()
-                x, y = self.mouseEventCoords(position)
+                x, y = self.mouseEventCoords(qt.event_point(event))
                 scroll = MouseEvent("scroll_event", self, x, y, step=step, guiEvent=event)
                 scroll.sideways = True
                 self.callbacks.process("scroll_event", scroll)
@@ -665,8 +714,7 @@ class _FontDialog(QtWidgets.QDialog):
             completer.setCaseSensitivity(qt.qt_enum("CaseSensitivity", "CaseInsensitive"))
             completer.setCompletionMode(qt.enum(QtWidgets.QCompleter, "CompletionMode",
                                                 "PopupCompletion"))
-            if hasattr(completer, "setFilterMode"):             # Qt 5.2 and later
-                completer.setFilterMode(qt.qt_enum("MatchFlag", "MatchContains"))
+            qt.match_anywhere(completer)
             # Its list of matching names drops down too, and is previewed.
             popup = completer.popup()
             self._completer_filter = _DropDownFilter(self.combo)
@@ -996,11 +1044,75 @@ def _picture_group(tip):
 
 def _looks_read_only(box):
     """Give a read-only text box the window's background, as the path of the main window has,
-    so that it does not look as if it could be typed in. Also sets the cursor."""
+    so that it does not look as if it could be typed in. Also sets the cursor.
+    The box is marked (READ_ONLY_PROPERTY) so that a new UI mode gives it the
+    new window color (QtView.ui_palette_changed)."""
     palette = box.palette()
-    palette.setColor(_BASE_ROLE, palette.color(_WINDOW_ROLE))
+    palette.setColor(_BASE_ROLE, QtWidgets.QApplication.palette().color(_WINDOW_ROLE))
     box.setPalette(palette)
+    box.setProperty(READ_ONLY_PROPERTY, True)
     box.setCursor(QtGui.QCursor(qt.qt_enum("CursorShape", "IBeamCursor")))
+
+
+def _palette(colors, disabled=None):
+    """A ``QPalette`` from *colors* (role name -> color, for the active and
+    inactive groups) and *disabled* (the same for disabled widgets).  Roles
+    this Qt does not have are left out."""
+    palette = QtGui.QPalette()
+    group = qt.enum(QtGui.QPalette, "ColorGroup", "Disabled")
+    for name, color in colors.items():
+        try:
+            palette.setColor(qt.enum(QtGui.QPalette, "ColorRole", name), QtGui.QColor(color))
+        except AttributeError:                  # PlaceholderText came with Qt 5.12
+            continue
+    for name, color in (disabled or {}).items():
+        palette.setColor(group, qt.enum(QtGui.QPalette, "ColorRole", name), QtGui.QColor(color))
+    return palette
+
+
+def is_dark_palette(palette):
+    """Whether a palette is a dark one (its window color)."""
+    return palette.color(_WINDOW_ROLE).lightness() < 128
+
+
+def style_chosen():
+    """Whether the user chose the Qt style (``QT_STYLE_OVERRIDE``), which is
+    then kept.  WARNING: a ``-style`` argument is not looked at; the program
+    never passes one to the toolkit."""
+    return bool(os.environ.get("QT_STYLE_OVERRIDE", "").strip())
+
+
+def fusion_for_dark(application):
+    """Following a dark system (Qt 6): a light-only style of Qt's choosing
+    draws light (Qt 6 keeps windowsvista light) or a patchwork, so switch to
+    Fusion.  Fusion normally gets Qt's dark palette, which is kept, so that
+    a later change of the system's mode still reaches the program; if it
+    does not, or Qt's palette was light, it gets the program's own
+    (ui_palette).  A style the user chose is kept.  Returns whether the
+    style was switched."""
+    if (style_chosen() or qt.style_name(application.style()) not in LIGHT_ONLY_STYLES
+            or not qt.system_dark(application)):
+        return False
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    if application.setStyle("Fusion") is None:
+        return False
+    if not is_dark_palette(QtWidgets.QApplication.palette()):
+        application.setPalette(palette if is_dark_palette(palette)
+                               else ui_palette(True, application.style()))
+    return True
+
+
+def ui_palette(dark, style):
+    """The palette for the UI mode where Qt is not asked for a color scheme
+    (see ``QtBackend.set_ui_mode``), to go with the Fusion *style*:
+    DARK_PALETTE; for light, the style's own, or one made from LIGHT_WINDOW
+    if that is dark (Fusion's follows the system from Qt 6.5)."""
+    if dark:
+        return _palette(DARK_PALETTE, DARK_DISABLED)
+    palette = style.standardPalette()
+    if is_dark_palette(palette):
+        palette = QtGui.QPalette(QtGui.QColor(LIGHT_WINDOW))
+    return palette
 
 
 #: The tips under the two pictures of the calibration dialog, and their
@@ -1038,7 +1150,7 @@ class _CalibrationDialog(QtWidgets.QDialog):
 
     def __init__(self, parent, view, editor):
         super(_CalibrationDialog, self).__init__(parent)
-        self.setWindowTitle(u"%s \u2013 NanoPeriod Image Calibration Editor" % editor.image.name)
+        self.setWindowTitle(u"%s - NanoPeriod Image Calibration Editor" % editor.image.name)
         self.editor = editor
         layout = QtWidgets.QHBoxLayout(self)
         frame_tip = _Tip(FRAME_TIP, 1, elide=False)
@@ -1109,7 +1221,9 @@ class _CalibrationDialog(QtWidgets.QDialog):
         buttons_row = QtWidgets.QHBoxLayout()
         self.auto = QtWidgets.QPushButton(LABELS["auto"])
         self.auto.setToolTip(u"Reset the image zoom and the crop border line, and\n"
-                             u"redo the scalebar measurement in the selected region")
+                             u"redo the scalebar measurement in the selected region\n"
+                             u"Note: For better auto scalebar measurement, select\n"
+                             u"the region containing the scalebar only, not its label")
         buttons_row.addWidget(self.auto)
         self.crop = QtWidgets.QCheckBox(LABELS["crop"])
         self.crop.setChecked(True)
@@ -1247,6 +1361,9 @@ class QtView(View):
         self._watching_result_screen = False
         self._cursor_shape = None
         self._watching_screen = False
+        self._ui_state = None                   # (window color, style) of the last refresh
+        self._ui_refresh_pending = False
+        self._framed = False                    # class palettes set for Fusion's frames
 
         self.window = _MainWindow(self)
         central = QtWidgets.QWidget()
@@ -1336,6 +1453,73 @@ class QtView(View):
             width = min(width, available.width() - 40)
             height = min(height, available.height() - 80)
         self.window.resize(width, height)
+
+        # A new UI mode while the program runs (rare): the windows' palette
+        # changes, which the main window hears of; from Qt 6.5 the color
+        # scheme also says so itself.  The first refresh sets up Fusion's
+        # frames for the mode the program starts in.
+        changed = qt.color_scheme_changed(QtWidgets.QApplication.instance())
+        if changed is not None:
+            changed.connect(lambda *scheme: self.ui_palette_changed())
+        self._refresh_ui_mode()
+
+    # -- UI mode -----------------------------------------------------------
+    def ui_palette_changed(self):
+        """The application's palette changed (a new UI mode, or a class
+        palette set by :meth:`_refresh_ui_mode` itself): refresh once, after
+        the events of the change have been handled."""
+        if not self._ui_refresh_pending:
+            self._ui_refresh_pending = True
+            QtCore.QTimer.singleShot(0, self._refresh_ui_mode)
+
+    def _refresh_ui_mode(self):
+        """Bring what does not follow a new palette by itself in line with
+        the application's palette, if its window color or the style changed
+        since the last time (the toolbar's icons see to themselves, see
+        _ResultToolbar):
+
+        * Fusion's frames (FUSION_FRAMED) in dark mode, by class palettes;
+          the application's palette again otherwise, once they were set;
+        * the read-only text boxes (_looks_read_only): the window color as
+          their background;
+        * the plots, which follow the UI mode unless their scheme was chosen
+          (``Controller.ui_mode_changed``; not at the first refresh, when
+          the controller set its scheme from the mode itself).
+
+        The class palettes come first: what follows reads the application's
+        window color, not a widget's.  Setting them changes palettes again;
+        the state compared then shows nothing new, so this ends there."""
+        self._ui_refresh_pending = False
+        application = QtWidgets.QApplication.instance()
+        # Following the system, which turned dark: Fusion instead of a
+        # light-only style (this changes the style, which the state shows).
+        backend = getattr(self.controller, "backend", None)
+        if qt.follows_system_live and getattr(backend, "ui_mode", None) is None:
+            fusion_for_dark(application)
+        palette = QtWidgets.QApplication.palette()
+        window = palette.color(_WINDOW_ROLE)
+        style = qt.style_name(application.style())
+        state = (window.name(), style)
+        if state == self._ui_state:
+            return
+        first = self._ui_state is None
+        self._ui_state = state
+        dark = is_dark_palette(palette)
+        fusion_dark = dark and style == "fusion"
+        if fusion_dark or self._framed:
+            framed = QtGui.QPalette(palette)
+            if fusion_dark:
+                framed.setColor(_WINDOW_ROLE, QtGui.QColor(FUSION_FRAME_WINDOW))
+            for name in FUSION_FRAMED:
+                QtWidgets.QApplication.setPalette(framed, name)
+            self._framed = True
+        for widget in QtWidgets.QApplication.allWidgets():
+            if widget.property(READ_ONLY_PROPERTY):
+                box = widget.palette()
+                box.setColor(_BASE_ROLE, window)
+                widget.setPalette(box)
+        if not first:
+            self.controller.ui_mode_changed(dark)
 
     # -- construction helpers ----------------------------------------------
     def _button(self, layout, text, callback, shortcut, tip):
@@ -1753,8 +1937,11 @@ class QtBackend(Backend):
 
     name = "qt"
 
-    def __init__(self, arguments=()):
+    def __init__(self, arguments=(), ui_mode=None):
+        """WARNING: *arguments* must not hold ``-style`` or ``-platform``
+        (see ``QtBinding.application``)."""
         self.qt = qt
+        self.ui_mode = ui_mode                  # see set_ui_mode
         if os.name == "nt":
             # Without an identity of its own the program shares the task-bar
             # button (and icon) of the Python interpreter.
@@ -1763,7 +1950,7 @@ class QtBackend(Backend):
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(u"NanoPeriod")
             except Exception:
                 pass
-        self.application = qt.application(["NanoPeriod"] + list(arguments))
+        self.application = qt.application(["NanoPeriod"] + list(arguments), ui_mode)
         self.application.setApplicationName("NanoPeriod")
         self.icon = _application_icon()          # kept for the lifetime of the application
         self.application.setWindowIcon(self.icon)
@@ -1786,21 +1973,81 @@ class QtBackend(Backend):
             self.application.processEvents(_NO_USER_INPUT)
 
     def dark_mode(self):
-        # Qt 6.5 and later know the color scheme (the system's, or one the
-        # application chose); before, a dark window background tells.
-        hints = getattr(self.application, "styleHints", None)
-        scheme = getattr(hints(), "colorScheme", None) if hints is not None else None
-        if scheme is not None:
-            return scheme() == QtCore.Qt.ColorScheme.Dark
-        return self.application.palette().color(_WINDOW_ROLE).lightness() < 128
+        """The palette tells, however the mode came about: the system's color
+        scheme, a scheme or palette the program set, or a light-only style
+        (which stays light in a dark color scheme). Old method by the color
+        scheme only (Qt 6.5+): self.application.styleHints().colorScheme() ==
+        QtCore.Qt.ColorScheme.Dark"""
+        return is_dark_palette(QtWidgets.QApplication.palette())
+
+    def set_ui_mode(self, mode):
+        """Fix the UI mode (``"light"`` or ``"dark"``), or follow the system
+        (None).  (The platform option ``darkmode`` was set when the
+        application was made, see ``QtBinding.dark_mode_arguments``.)
+
+        Qt 6:
+
+        * The system's: Qt's own mode, with Fusion instead of a light-only
+          style of Qt's choosing if the system is dark (fusion_for_dark).
+        * Light or dark: from Qt 6.8 Qt is asked for that color scheme and
+          does the rest (title bars included).  If the windows are then not
+          drawn that way (Qt could not be asked, or the style does not
+          follow), they get the program's own palette (ui_palette, see
+          _own_palette).
+
+        Qt 5 (see QtBinding.follows_system_live): the mode is fixed now,
+        and dark is always the program's own palette, with Fusion (Qt 5's
+        dark palette leaves disabled buttons unreadable); see _fix_ui_mode.
+
+        Returns None if done, else why not (see gui_base.Backend)."""
+        self.ui_mode = mode
+        application = self.application
+        if not qt.follows_system_live:
+            return self._fix_ui_mode(mode)
+        if mode is None:
+            fusion_for_dark(application)
+            return None
+        dark = mode == "dark"
+        qt.request_color_scheme(application, dark)
+        if self.dark_mode() == dark:
+            fusion_for_dark(application)
+            return None
+        return self._own_palette(dark)
+
+    def _own_palette(self, dark):
+        """Give the windows the program's own palette for the mode (ui_palette)
+        with the Fusion style; a style the user chose (QT_STYLE_OVERRIDE) is
+        kept if it draws with a palette, and otherwise nothing is changed.
+        Returns None if done, else why not."""
+        application = self.application
+        style = qt.style_name(application.style())
+        if style_chosen():
+            if style not in PALETTE_STYLES:
+                return "not possible with the %s style" % style
+        elif style != "fusion" and application.setStyle("Fusion") is None:
+            return "not possible with the %s style (this Qt has no Fusion)" % style
+        application.setPalette(ui_palette(dark, application.style()))
+        return None
+
+    def _fix_ui_mode(self, mode):
+        """Qt 5: settle the UI mode at the start, for good.  Dark (asked for,
+        or the system's, which Qt 5 shows with ``darkmode=2`` as a dark
+        palette) is the program's own palette (_own_palette); following a
+        dark system with a style the user chose that cannot draw with a
+        palette, Qt's is left as it is.  Then the palette is set explicitly,
+        which keeps Qt 5 from changing it when the system's mode changes.
+        (The title bars may still follow: Windows draws them.)"""
+        dark = mode == "dark" or (mode is None and self.dark_mode())
+        problem = self._own_palette(True) if dark else None
+        if mode is None:
+            problem = None                      # the system's mode, as Qt draws it
+        self.application.setPalette(QtGui.QPalette(QtWidgets.QApplication.palette()))
+        return problem
 
     def double_click_interval(self):
         # Qt knows the platform's setting on Windows, macOS and the usual
         # Linux desktops, and has a default of its own elsewhere.
-        hints = getattr(self.application, "styleHints", None)
-        if hints is not None:
-            return int(hints().mouseDoubleClickInterval())
-        return int(QtWidgets.QApplication.doubleClickInterval())   # Qt 4
+        return qt.double_click_interval(self.application)
 
     def quit(self):
         self.application.quit()

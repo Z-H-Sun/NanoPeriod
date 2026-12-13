@@ -89,6 +89,12 @@ class QtBinding(object):
         self.QShortcut = getattr(gui, "QShortcut", None) or widgets.QShortcut
         self.FigureCanvas = backend.FigureCanvasQTAgg
         self.NavigationToolbar = backend.NavigationToolbar2QT
+        #: Whether the windows can follow a change of the system's light or
+        #: dark mode while the program runs.  Qt 5 cannot be relied on: when
+        #: Windows switches back to light it leaves the buttons in their
+        #: dark faces (its per-class palettes are not refreshed), so there the
+        #: program fixes the mode at its start (QtBackend.set_ui_mode).
+        self.follows_system_live = self.major >= 6
 
     # -- enumerations ------------------------------------------------------
     @staticmethod
@@ -149,6 +155,97 @@ class QtBinding(object):
             window.setWindowFlags(flags & ~hint)
 
     @staticmethod
+    def event_point(event):
+        """Where a mouse or wheel event happened in its widget, a ``QPoint``
+        (``position()``, fractional, since Qt 6; ``pos()`` before)."""
+        if hasattr(event, "position"):
+            return event.position().toPoint()
+        return event.pos()
+
+    def match_anywhere(self, completer):
+        """Have a ``QCompleter`` offer the entries that contain the text
+        anywhere, not only at their start (``setFilterMode`` came with Qt 5.2;
+        before, it stays with the start)."""
+        if hasattr(completer, "setFilterMode"):
+            completer.setFilterMode(self.qt_enum("MatchFlag", "MatchContains"))
+
+    @staticmethod
+    def can_request_color_scheme(application):
+        """Whether Qt can be asked to draw the application dark or light
+        (``QStyleHints.setColorScheme``, Qt 6.8 and later)."""
+        hints = getattr(application, "styleHints", None)
+        return hints is not None and hasattr(hints(), "setColorScheme")
+
+    def request_color_scheme(self, application, dark):
+        """Ask Qt to draw the application dark or light, whatever the system
+        uses (Qt then also darkens the title bars).  Returns False where Qt
+        cannot be asked (:meth:`can_request_color_scheme`); the style may
+        still not follow (a light-only style)."""
+        if not self.can_request_color_scheme(application):
+            return False
+        application.styleHints().setColorScheme(
+            self.qt_enum("ColorScheme", "Dark" if dark else "Light"))
+        return True
+
+    def system_dark(self, application):
+        """Whether the color scheme is dark (the system's, or one the program
+        asked for), as Qt reports it from 6.5 on, also where the style draws
+        light anyway (windowsvista keeps a light palette in Qt 6).  Before
+        6.5, or where the scheme is unknown, the palette tells."""
+        hints = getattr(application, "styleHints", None)
+        scheme = getattr(hints(), "colorScheme", None) if hints is not None else None
+        if scheme is not None:
+            value = scheme()
+            if value == self.qt_enum("ColorScheme", "Dark"):
+                return True
+            if value == self.qt_enum("ColorScheme", "Light"):
+                return False
+        window = self.enum(self.QtGui.QPalette, "ColorRole", "Window")
+        return application.palette().color(window).lightness() < 128
+
+    @staticmethod
+    def color_scheme_changed(application):
+        """The signal that tells of a change of the color scheme (the
+        system's or the application's), or None before Qt 6.5."""
+        hints = getattr(application, "styleHints", None)
+        return getattr(hints(), "colorSchemeChanged", None) if hints is not None else None
+
+    @staticmethod
+    def style_name(style):
+        """The name of a ``QStyle`` ("fusion", "windows11", ...), lower case
+        (``QStyle.name()`` since Qt 6.1; its object name before)."""
+        name = style.name() if hasattr(style, "name") else style.objectName()
+        return str(name or type(style).__name__).lower()
+
+    @staticmethod
+    def refresh_toolbar_icons(toolbar):
+        """Color the icons of a Matplotlib toolbar again for the current
+        palette.  Matplotlib's Qt toolbar fills its icons with the text color
+        when the background is dark, but only once, when it is built.  This
+        uses its private ``_actions`` and ``_icon`` (Matplotlib 3.3 and
+        later); with any other version nothing happens."""
+        actions = getattr(toolbar, "_actions", None)
+        make_icon = getattr(toolbar, "_icon", None)
+        if not actions or make_icon is None:
+            return
+        for item in getattr(toolbar, "toolitems", ()):
+            try:
+                text, tip, image, callback = item
+                if text and callback in actions:
+                    actions[callback].setIcon(make_icon(image + ".png"))
+            except Exception:                   # private API: never let it break the program
+                continue
+
+    def double_click_interval(self, application):
+        """Longest time between the two clicks of a double click, in
+        milliseconds, as the system is set up (``styleHints`` since Qt 5; the
+        application's own setting in Qt 4)."""
+        hints = getattr(application, "styleHints", None)
+        if hints is not None:
+            return int(hints().mouseDoubleClickInterval())
+        return int(self.QtWidgets.QApplication.doubleClickInterval())
+
+    @staticmethod
     def text_highlighted(combo):
         """The signal of a ``QComboBox`` that passes the text of the entry
         highlighted in its list: ``textHighlighted`` (Qt 5.14 and later);
@@ -175,10 +272,45 @@ class QtBinding(object):
         advance = getattr(metrics, "horizontalAdvance", None) or metrics.width
         return advance(text)
 
-    def application(self, arguments):
-        """Return the running ``QApplication`` or create one."""
+    def dark_mode_arguments(self, ui_mode):
+        """Command-line arguments for a new ``QApplication`` that set up the
+        dark mode of Qt's Windows platform plugin (its option ``darkmode``,
+        Qt 5.15 and 6), for the UI mode *ui_mode* (``"light"``, ``"dark"`` or
+        None: the system's):
+
+        * light: ``darkmode=0``, any Qt: light title bars and palette even
+          on a dark system (from Qt 6.8 asking for the light color scheme
+          does that too, but not before);
+        * dark or the system's, Qt 5: ``darkmode=2``: on a dark system dark
+          title bars and a dark palette, which is how the program learns of
+          the system's mode at all (nothing changes on a light system);
+          Qt 6 follows the system by itself.
+
+        Nothing outside Windows, before Qt 5, or if ``QT_QPA_PLATFORM`` names
+        a platform (the user's choice, e.g. ``offscreen``, wins).  WARNING:
+        a ``-platform`` argument from elsewhere is not looked at; the
+        program never passes one to the toolkit except this."""
+        if sys.platform != "win32" or self.major < 5 or os.environ.get("QT_QPA_PLATFORM"):
+            return []
+        if ui_mode == "light":
+            level = 0
+        elif self.major == 5:
+            level = 2
+        else:
+            return []
+        return ["-platform", "windows:darkmode=%d" % level]
+
+    def application(self, arguments, ui_mode=None):
+        """Return the running ``QApplication`` or create one, with
+        :meth:`dark_mode_arguments` for *ui_mode* added to *arguments*.
+
+        WARNING: *arguments* must not hold ``-style`` or ``-platform``: the
+        program reads the user's choice of style and platform only from
+        ``QT_STYLE_OVERRIDE`` and ``QT_QPA_PLATFORM`` (to respect it), and
+        adds the platform's options itself."""
         application = self.QtWidgets.QApplication.instance()
         if application is None:
+            arguments = list(arguments) + self.dark_mode_arguments(ui_mode)
             if self.major == 5:
                 # Qt 6 scales for high-DPI screens by itself; Qt 5 must be asked
                 # before the application object exists.

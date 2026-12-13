@@ -243,7 +243,8 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 | `--integration N` | Integration | fit the Gaussian to k^N I(k), N = 0 (default) to 3 |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
 | `--pixel` | Scale | results in pixels ("Physical unit" off) |
-| `--plot-mode light\|dark` | Theme | color scheme of the plots; by default as the system is set up (light with `--no-gui`) |
+| `--ui-mode light\|dark` | N/A | light or dark windows, with the Qt 5 or Qt 6 interface only; by default as the system is set up, with Qt 6 also following a change while the program runs (see below) |
+| `--plot-mode light\|dark` | Theme | color scheme of the plots; by default as the windows are drawn, following a change of their mode (light with `--no-gui`) |
 | `--colormap NAME` | Theme | colors of the spectrum, case-sensitive (see below); default `Default` |
 | `--no-grid`, `--no-legend` | Graph | no grid lines in the profile; no legends |
 | `--font NAME` | Graph | font family of the plots, upper or lower case alike; an unknown name falls back to the default font |
@@ -256,6 +257,42 @@ Default in Light and in Dark), `grayscale` (that is,
 ...). Only the first letter of a preset tells the two apart: `--plot-mode
 light --colormap Viridis` is `viridis_r`, while `--colormap viridis` is
 `viridis` in either mode. An unknown name falls back to `Default`.
+
+The UI mode (`--ui-mode`) is a feature of the Qt interface, with Qt 5 or 6:
+
+<details>
+<summary>How the windows get their light or dark mode</summary>
+
+* By default the windows follow the system's light or dark mode, as Qt 6
+  does, also when the system's mode changes while the program runs. On a
+  dark system a style that can only draw light (`windowsvista`, Qt's default on
+  Windows 10) is replaced by `fusion`.
+* Qt 5 learns the system's mode at the start (it is told to, with the
+  platform option `darkmode=2`), and the mode then stays as it was: Qt 5 does
+  not repaint everything when the system's mode changes (the buttons kept
+  their dark faces). Dark is always `fusion` with the program's own colors
+  there, since Qt 5's own leave the text of disabled buttons hard to read.
+* `--ui-mode light` keeps everything light, also on a dark system
+  (`darkmode=0`). `--ui-mode dark` asks Qt for the dark mode (Qt 6.8 and
+  later, title bars included); where Qt cannot be asked, or the style does not
+  follow, the windows take the `fusion` style with the program's own dark
+  colors.
+* A style chosen with `QT_STYLE_OVERRIDE` is kept. If it cannot draw the mode
+  asked for, the option is ignored with a remark; the same if the toolkit has
+  no UI modes. A platform chosen with `QT_QPA_PLATFORM` (for
+  example `windows:darkmode=1`) is kept as well. (`-style` and `-platform`
+  cannot be given on the command line.)
+* **Warning:** with Qt 6, `QT_STYLE_OVERRIDE=windowsvista` means light
+  windows, whatever the system's mode, `--ui-mode` or `QT_QPA_PLATFORM`
+  (`darkmode`): Qt 6 keeps that style light, as it draws its controls with the
+  light Windows theme. (Qt 5 does turn it dark with `darkmode=2`, with some
+  controls staying light.) For dark windows, leave `QT_STYLE_OVERRIDE` unset,
+  or set it to `fusion`.
+* What Windows draws itself can stay as it is: when dark is forced on a light
+  system, the title bars stay light, and the file and color dialogs follow the
+  Windows setting rather than the program.
+
+</details>
 
 ## How it works
 
@@ -330,6 +367,23 @@ python NanoPeriod.py image.tif --analyze --snapshot shot.png --quit-after 30
 ```
 
 which writes `shot.png` and `shot_result.png` and exits.
+
+`tests/try_dark_mode.py` is a tool for checking by hand that the program
+follows a change of the UI mode while it runs (pytest does not collect it).
+It starts NanoPeriod (any of its arguments may follow) and switches between
+light and dark with F12 in any window, without touching the Windows setting:
+windows, read-only text boxes, the frames of the `fusion` style, the
+toolbar's icons and the plots (unless their scheme was chosen) should all
+follow.
+
+```
+python tests/try_dark_mode.py --style fusion image.tif --analyze
+```
+
+`--scheme dark|light|auto` is the mode to start in (`auto`: the system's),
+`--style` the Qt style (`windows11`, `fusion`, `windowsvista`; the last draws
+only light), and `--palette` switches with `fusion` and a palette of its own, as on Qt
+before 6.8 (where Qt cannot be asked for a color scheme), instead of asking Qt.
 
 ## Limitations
 

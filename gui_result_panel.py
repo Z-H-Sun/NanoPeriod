@@ -70,7 +70,7 @@ from matplotlib.transforms import Bbox
 
 import gui_base
 import plotting
-from compat import legend_handles, pixel_ratio
+from compat import legend_handles, pixel_ratio, set_canvas_cursor
 from gui_base import shift_from_event
 
 __all__ = ["ResultPanel", "PICK_PIXELS", "CLICK_PIXELS", "RANGE_ZOOM", "RANGE_NARROWEST", "RANGE_SHIFT"]
@@ -482,11 +482,7 @@ class ResultPanel(object):
         if hand == self._hand and not force:
             return
         self._hand = hand
-        cursor = cursors.HAND if hand else otherwise
-        if hasattr(self.canvas, "set_cursor"):                  # Matplotlib 3.5 and later
-            self.canvas.set_cursor(cursor)
-        elif getattr(self.canvas, "toolbar", None) is not None:
-            self.canvas.toolbar.set_cursor(cursor)
+        set_canvas_cursor(self.canvas, cursors.HAND if hand else otherwise)
 
     def _on_motion(self, event):
         if self.canvas is None:

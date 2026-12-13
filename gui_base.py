@@ -533,9 +533,20 @@ class Backend(object):
 
     def dark_mode(self):
         """Whether the program's windows are drawn dark (the toolkit's
-        color scheme, which normally follows the system's).  False if the
-        toolkit cannot tell."""
+        color scheme, which normally follows the system's, or the UI mode
+        set with :meth:`set_ui_mode`).  False if the toolkit cannot tell."""
         return False
+
+    def set_ui_mode(self, mode):
+        """Draw the windows ``"light"`` or ``"dark"`` whatever the system
+        uses; ``None`` leaves it to the toolkit (which follows the system).
+        Called before the controller is created, with the mode the backend
+        was created for (see :func:`load_backend`).
+
+        Returns ``None`` if done (always for ``None``), else why not, a short
+        phrase for a remark ("not possible with the windowsvista style").
+        A toolkit that cannot does nothing."""
+        return None if mode is None else "not supported with this toolkit"
 
     def double_click_interval(self):
         """Longest time between the two clicks of a double click, in
@@ -558,7 +569,7 @@ BACKENDS = {
 AUTO_ORDER = ("qt",)
 
 
-def load_backend(name="auto", arguments=()):
+def load_backend(name="auto", arguments=(), ui_mode=None):
     """Create a GUI backend.
 
     Parameters
@@ -566,7 +577,13 @@ def load_backend(name="auto", arguments=()):
     name : str
         A key of :data:`BACKENDS`, or ``"auto"`` for the first one that works.
     arguments : sequence of str
-        Command-line arguments handed to the toolkit.
+        Command-line arguments handed to the toolkit.  WARNING: no
+        ``-style`` or ``-platform`` for Qt: the program reads those choices
+        from ``QT_STYLE_OVERRIDE`` and ``QT_QPA_PLATFORM`` only, and adds
+        platform options of its own (see ``QtBinding.dark_mode_arguments``).
+    ui_mode : str or None
+        ``"light"``, ``"dark"`` or None (the system's): what some toolkits
+        must know when they start; :meth:`Backend.set_ui_mode` applies it.
 
     Returns
     -------
@@ -585,7 +602,7 @@ def load_backend(name="auto", arguments=()):
         module_name, class_name = BACKENDS[candidate]
         try:
             backend_class = getattr(import_module(module_name), class_name)
-            return backend_class(arguments)
+            return backend_class(arguments, ui_mode)
         except (ImportError, BackendUnavailable) as error:
             problems.append("%s: %s" % (candidate, error))
     raise BackendUnavailable("Could not start a graphical interface.\n" + "\n".join(problems))

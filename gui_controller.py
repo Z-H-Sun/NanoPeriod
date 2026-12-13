@@ -190,6 +190,10 @@ class Controller(object):
     result_scheme : str
         Color scheme of the result figure, ``"light"`` or ``"dark"``; it
         starts as the program's own dark mode (``Backend.dark_mode``).
+    result_scheme_follows_ui : bool
+        Whether the result figure follows a change of the UI mode
+        (``ui_mode_changed``); no longer once a scheme was chosen
+        (``set_result_scheme``: ``--plot-mode``, the menu Theme).
     result_physical_unit : bool
         Present results in physical units (True, the default) or in pixels.
         ``result`` itself always carries the pixel size of the image.
@@ -232,8 +236,10 @@ class Controller(object):
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
-        # The result figure is dark in a dark program, where white would glare.
+        # The result figure is dark in a dark program, where white would glare,
+        # and follows the UI mode until a scheme is chosen (set_result_scheme).
         self.result_scheme = "dark" if backend.dark_mode() else "light"
+        self.result_scheme_follows_ui = True
         self.show_grid = True               # grid lines in the profile
         self.show_legend = True             # legends of both plots
         self.full_range = False             # the whole spectrum and profile, not the peak's neighborhood
@@ -286,7 +292,7 @@ class Controller(object):
         self.result = None
         # Physical units by default whenever the image is calibrated.
         self.physical_unit = scale.is_calibrated
-        self.view.set_title(u"%s – NanoPeriod" % image.name)
+        self.view.set_title(u"%s - NanoPeriod" % image.name)
         self.view.set_path(os.path.abspath(image.path or path))
         self.view.set_image_loaded(True)
         self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
@@ -731,8 +737,18 @@ class Controller(object):
         the windows."""
         if scheme not in plotting.SCHEMES:
             raise ValueError("Unknown color scheme: %r" % (scheme,))
+        self.result_scheme_follows_ui = False       # chosen: no longer follows the UI mode
         self.result_scheme = scheme
         self._show_result()
+
+    def ui_mode_changed(self, dark):
+        """The windows are now drawn dark (or light): the plots follow, unless
+        their scheme was chosen (``--plot-mode``, the menu Theme)."""
+        if self.result_scheme_follows_ui:
+            scheme = "dark" if dark else "light"
+            if scheme != self.result_scheme:
+                self.result_scheme = scheme
+                self._show_result()
 
     def set_result_physical_unit(self, enabled):
         """Present results (figure, numbers, status line) in physical units
@@ -926,7 +942,7 @@ class Controller(object):
             self.result_panel.draw(result, name, self.profile_scale, self.colormap,
                                    self.fit_color, self.show_grid, self.show_legend,
                                    self.full_range, self.result_scheme)
-            self.view.show_result(u"%s – NanoPeriod Results" % name,
+            self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
             self._set_status(u"Result: %s" % result.summary())
         self._show_result_options()

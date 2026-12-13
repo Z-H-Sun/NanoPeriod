@@ -124,10 +124,13 @@ def test_batch_mode(frame, tmp_path, capsys):
     capsys.readouterr()
     # --plot-mode: light or dark; by default none (the system's, light with --no-gui).
     assert options.plot_mode is None and options.colormap == "Default"
+    assert options.ui_mode is None and NanoPeriod.build_parser().parse_args(
+        [frame, "--ui-mode", "dark"]).ui_mode == "dark"
     assert NanoPeriod.main(["--no-gui", frame, "--plot-mode", "dark", "--figure", figure]) == 0
     assert not capsys.readouterr().err and os.path.getsize(figure) > 10000
     assert NanoPeriod.LOGSCALES == {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
-    for bad in (["--integration", "4"], ["--logscale", "x"], ["--plot-mode", "Dark"]):
+    for bad in (["--integration", "4"], ["--logscale", "x"], ["--plot-mode", "Dark"],
+                ["--ui-mode", "auto"]):
         with pytest.raises(SystemExit):
             NanoPeriod.main(["--no-gui", frame] + bad)
     capsys.readouterr()

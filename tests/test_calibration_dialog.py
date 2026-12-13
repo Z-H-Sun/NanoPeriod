@@ -1019,7 +1019,7 @@ def test_metadata_box_list_of_pixel_sizes_and_info(program):
         assert str(dialog.info.text()).startswith(
             u"<b>Dimensions:</b> 420\u00d7370 px (420\u00d7300 px retained)<br><b>Cropped:</b>")
         # The file is named in the title instead.
-        assert dialog.windowTitle() == u"texture.tif \u2013 NanoPeriod Image Calibration Editor"
+        assert dialog.windowTitle() == u"texture.tif - NanoPeriod Image Calibration Editor"
         # The pixel size box is the scale bar's: 100 nm over 50 px.
         assert str(combo.itemText(2)) == u"Scalebar: 2 nm/px (+0 %)"
         # Typing a pixel size: an entered value, and it is chosen.

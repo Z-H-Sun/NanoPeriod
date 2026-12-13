@@ -32,7 +32,7 @@ import numpy as np  # noqa: E402
 from matplotlib.backend_bases import MouseEvent  # noqa: E402
 
 import gui_base  # noqa: E402
-from compat import freeze_layout  # noqa: E402
+from compat import pause_layout  # noqa: E402
 from gui_controller import Controller  # noqa: E402
 
 backend = gui_base.load_backend("qt")
@@ -65,7 +65,7 @@ def keep_repaints(canvas):
 def differing(canvas, screen):
     """Pixels where the persistent picture differs from a full drawing in
     the same layout (a new layout may move things by a pixel)."""
-    freeze_layout(canvas.figure)
+    pause_layout(canvas.figure)
     canvas.draw()
     full = array(canvas.grab().toImage())
     return int((np.abs(full - array(screen)).max(axis=2) > 8).sum())

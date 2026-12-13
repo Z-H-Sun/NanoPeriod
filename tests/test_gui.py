@@ -355,7 +355,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert result.length_unit[0] == "nm"
     window = view._result_window
     assert window is not None and window.isVisible()
-    assert window.windowTitle() == u"texture.tif \u2013 NanoPeriod Results"
+    assert window.windowTitle() == u"texture.tif - NanoPeriod Results"
     assert window.parent() is None            # not kept in front of the main window
     assert "Subplots" not in [a.text() for a in view._result_toolbar.actions()]
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
@@ -1469,6 +1469,228 @@ def test_dark_mode_follows_the_toolkit(loaded):
         assert not controller.backend.dark_mode()
     finally:
         hints.setColorScheme(before)
+
+
+def _settle_events(application):
+    for _ in range(5):
+        application.processEvents()
+
+
+def test_ui_mode_followed_while_running(loaded):
+    """A new UI mode (here a dark palette, as the off-screen platform has no
+    color scheme to change): the read-only path box takes the new window
+    color, Fusion's frames get lighter class palettes (only with Fusion and
+    dark), the toolbar's icons are colored anew, and the plots follow unless
+    their scheme was chosen."""
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    application = QtWidgets.QApplication.instance()
+    window_role = qt.enum(QtGui.QPalette, "ColorRole", "Window")
+    base_role = qt.enum(QtGui.QPalette, "ColorRole", "Base")
+    light = QtGui.QPalette(QtWidgets.QApplication.palette())
+    fusion = qt.style_name(application.style()) == "fusion"
+    view._analyze.click()
+    toolbar = view._result_toolbar
+    home = [action for action in toolbar.actions() if action.text() == "Home"][0]
+
+    def icon_lightness():
+        image = home.icon().pixmap(24, 24).toImage()
+        opaque = [image.pixelColor(x, y).lightness() for x in range(24) for y in range(24)
+                  if image.pixelColor(x, y).alpha() > 200]
+        return max(opaque)
+
+    def line_edit_window():
+        return QtWidgets.QApplication.palette(view._path).color(window_role).name()
+
+    assert controller.result_scheme == "light" and controller.result_scheme_follows_ui
+    assert view._path.palette().color(base_role) == light.color(window_role)
+    before = (home.icon().cacheKey(), icon_lightness())
+    try:
+        application.setPalette(gui_qt.ui_palette(True, application.style()))
+        _settle_events(application)
+        assert controller.backend.dark_mode()
+        assert view._path.palette().color(base_role).name() == "#1e1e1e"
+        assert line_edit_window() == (gui_qt.FUSION_FRAME_WINDOW if fusion else "#1e1e1e")
+        assert home.icon().cacheKey() != before[0] and icon_lightness() > 200   # light icons
+        assert controller.result_scheme == "dark"
+        assert view._result_canvas.figure.get_facecolor()[0] < 0.5
+
+        # Chosen in the menu: the plots no longer follow.
+        view._scheme_actions["dark"].trigger()
+        assert not controller.result_scheme_follows_ui
+        application.setPalette(light)
+        _settle_events(application)
+        assert not controller.backend.dark_mode()
+        assert view._path.palette().color(base_role) == light.color(window_role)
+        assert line_edit_window() == light.color(window_role).name()   # class palettes back
+        assert icon_lightness() < 60                                   # dark icons again
+        assert controller.result_scheme == "dark"
+    finally:
+        application.setPalette(light)
+        _settle_events(application)
+
+
+def test_set_ui_mode(loaded, monkeypatch):
+    """--ui-mode: Qt is asked for the color scheme; where that does not make
+    the windows dark (here: the off-screen platform), Fusion with the
+    program's own palette, unless the user chose a style that cannot draw
+    with a palette (QT_STYLE_OVERRIDE): then nothing changes and the reason
+    is returned.  None (the system's) turns a light-only style of Qt's
+    choosing into Fusion if the palette is dark, keeping that palette."""
+    import gui_base
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    backend = controller.backend
+    application = QtWidgets.QApplication.instance()
+    style = qt.style_name(application.style())
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    dark = gui_qt.ui_palette(True, application.style())
+    vista = "windowsvista" in [name.lower() for name in QtWidgets.QStyleFactory.keys()]
+
+    def restore():
+        application.setStyle(style)
+        application.setPalette(palette)
+        _settle_events(application)
+
+    monkeypatch.delenv("QT_STYLE_OVERRIDE", raising=False)
+    try:
+        assert backend.set_ui_mode(None) is None
+        assert qt.style_name(application.style()) == style and not backend.dark_mode()
+        assert backend.set_ui_mode("dark") is None and backend.dark_mode()
+        assert backend.set_ui_mode("light") is None and not backend.dark_mode()
+        assert backend.ui_mode == "light"
+        restore()
+        if vista:
+            # A style the user chose that cannot draw dark: kept, and why not.
+            application.setStyle("windowsvista")
+            monkeypatch.setenv("QT_STYLE_OVERRIDE", "windowsvista")
+            problem = backend.set_ui_mode("dark")
+            assert problem == "not possible with the windowsvista style"
+            assert qt.style_name(application.style()) == "windowsvista"
+            assert not backend.dark_mode()
+            # ... but one that draws with a palette gets the dark palette.
+            application.setStyle("windows")
+            monkeypatch.setenv("QT_STYLE_OVERRIDE", "windows")
+            assert backend.set_ui_mode("dark") is None
+            assert qt.style_name(application.style()) == "windows" and backend.dark_mode()
+            restore()
+            # Following the system, which is dark, with Qt's light-only style:
+            # Fusion, with the system's (dark) palette kept.
+            monkeypatch.delenv("QT_STYLE_OVERRIDE")
+            application.setStyle("windowsvista")
+            application.setPalette(dark)
+            assert backend.set_ui_mode(None) is None
+            assert qt.style_name(application.style()) == "fusion" and backend.dark_mode()
+            assert QtWidgets.QApplication.palette().color(
+                qt.enum(QtGui.QPalette, "ColorRole", "Window")).name() == "#1e1e1e"
+            restore()
+            # ... but not if the user chose it.
+            monkeypatch.setenv("QT_STYLE_OVERRIDE", "windowsvista")
+            application.setStyle("windowsvista")
+            application.setPalette(dark)
+            assert backend.set_ui_mode(None) is None
+            assert qt.style_name(application.style()) == "windowsvista"
+    finally:
+        backend.ui_mode = None
+        restore()
+    # A toolkit without UI modes says so.
+    assert gui_base.Backend().set_ui_mode(None) is None
+    assert gui_base.Backend().set_ui_mode("dark") == "not supported with this toolkit"
+
+
+def test_qt5_fixes_the_ui_mode_with_the_own_palette(loaded, monkeypatch):
+    """Where the windows cannot follow the system live (Qt 5), the mode is
+    settled at the start: dark (asked for, or the system's dark palette) is
+    always the program's own palette with Fusion, whose disabled texts can
+    be read; light leaves Qt's palette.  The palette is then set explicitly."""
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    backend = controller.backend
+    application = QtWidgets.QApplication.instance()
+    style = qt.style_name(application.style())
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    roles = dict((name, qt.enum(QtGui.QPalette, "ColorRole", name))
+                 for name in ("Window", "ButtonText"))
+    disabled = qt.enum(QtGui.QPalette, "ColorGroup", "Disabled")
+    # A dark palette as Qt 5 makes it with darkmode=2: no care for disabled texts.
+    qt5_dark = QtGui.QPalette(QtGui.QColor("#202020"))
+    monkeypatch.setattr(qt, "follows_system_live", False)
+    monkeypatch.delenv("QT_STYLE_OVERRIDE", raising=False)
+
+    def window():
+        return QtWidgets.QApplication.palette().color(roles["Window"]).name()
+
+    try:
+        for mode, start in ((None, qt5_dark), ("dark", palette), ("dark", qt5_dark)):
+            application.setPalette(start)
+            assert backend.set_ui_mode(mode) is None
+            assert window() == "#1e1e1e" and qt.style_name(application.style()) == "fusion"
+            assert QtWidgets.QApplication.palette().color(disabled, roles["ButtonText"]).name() \
+                == gui_qt.DARK_DISABLED["ButtonText"]
+            application.setStyle(style)
+        for mode in (None, "light"):                # light: Qt's palette as it is
+            application.setPalette(palette)
+            assert backend.set_ui_mode(mode) is None
+            assert window() == palette.color(roles["Window"]).name()
+            assert qt.style_name(application.style()) == style
+    finally:
+        backend.ui_mode = None
+        application.setStyle(style)
+        application.setPalette(palette)
+        _settle_events(application)
+
+
+def test_light_only_style_turns_fusion_when_the_system_turns_dark(loaded, monkeypatch):
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    application = QtWidgets.QApplication.instance()
+    if "windowsvista" not in [name.lower() for name in QtWidgets.QStyleFactory.keys()]:
+        pytest.skip("no windowsvista style here")
+    monkeypatch.delenv("QT_STYLE_OVERRIDE", raising=False)
+    style = qt.style_name(application.style())
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    try:
+        assert controller.backend.ui_mode is None               # following the system
+        application.setStyle("windowsvista")
+        _settle_events(application)
+        assert qt.style_name(application.style()) == "windowsvista"     # light: kept
+        application.setPalette(gui_qt.ui_palette(True, application.style()))
+        _settle_events(application)
+        assert qt.style_name(application.style()) == "fusion" and controller.backend.dark_mode()
+        assert controller.result_scheme == "dark"
+    finally:
+        application.setStyle(style)
+        application.setPalette(palette)
+        _settle_events(application)
+
+
+def test_dark_mode_arguments(monkeypatch):
+    """The darkmode option of Qt's Windows platform plugin, for a new
+    application: 0 for light (any Qt), 2 for dark or the system's (Qt 5
+    only); nothing if QT_QPA_PLATFORM is set or outside Windows."""
+    from gui_qt import qt
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    major = qt.major
+    try:
+        for qt.major, mode, expected in ((5, None, 2), (5, "dark", 2), (5, "light", 0),
+                                         (6, None, None), (6, "dark", None), (6, "light", 0),
+                                         (4, "light", None)):
+            arguments = qt.dark_mode_arguments(mode)
+            assert arguments == ([] if expected is None
+                                 else ["-platform", "windows:darkmode=%d" % expected])
+        qt.major = 5
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")       # the user's platform wins
+        assert qt.dark_mode_arguments("light") == []
+        monkeypatch.delenv("QT_QPA_PLATFORM")
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert qt.dark_mode_arguments("light") == []
+    finally:
+        qt.major = major
 
 
 def test_underlined_letters_and_shortcuts(loaded, qtbot):

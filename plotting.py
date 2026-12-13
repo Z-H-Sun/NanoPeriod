@@ -53,8 +53,9 @@ from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocato
 from matplotlib.transforms import Bbox
 
 import units
-from compat import (constrained_figure, enable_constrained_layout, freeze_layout, get_colormap,
-                    registered_colormaps)
+from compat import (constrained_figure, font_key, get_colormap, keep_drawn_layout,
+                    layout_at_next_draw, pause_layout, prepare_clear, registered_colormaps,
+                    run_layout_once)
 from spectrum import MIN_PEAK_BIN
 
 __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_profile",
@@ -442,8 +443,7 @@ class _FittingLocator(MaxNLocator):
         to_pixels = axis.figure.dpi / 72.0
         gap = TICK_LABEL_GAP * font.get_size_in_points() * to_pixels
         slack = 1e-9 * (high - low)
-        key = font.get_fontconfig_pattern() if hasattr(font, "get_fontconfig_pattern") \
-            else repr(font)
+        key = font_key(font)
 
         def fits(ticks):
             """Whether the labels of the ticks inside the view stand apart."""
@@ -781,23 +781,23 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     ax.nanoperiod_place_legend = place_legend
     place_legend(5.0, 3.5)                      # until adapt_layout knows the size
 
-    # The same axis expressed as spacing d = 1/k.
-    if hasattr(ax, "secondary_xaxis"):
-        def invert(value):
-            # d = 1/k.  A linear frequency axis starts at zero, where the spacing is
-            # infinite; Matplotlib needs finite limits, so clamp very close to it.
-            return 1.0 / np.maximum(np.asarray(value, dtype=float), 1e-9 * q_max)
+    # The same axis expressed as spacing d = 1/k.  (Secondary axes came with
+    # Matplotlib 3.1, the oldest release supported.)
+    def invert(value):
+        # d = 1/k.  A linear frequency axis starts at zero, where the spacing is
+        # infinite; Matplotlib needs finite limits, so clamp very close to it.
+        return 1.0 / np.maximum(np.asarray(value, dtype=float), 1e-9 * q_max)
 
-        upper = ax.secondary_xaxis("top", functions=(invert, invert))
-        ticks = _log_spacing_ticks(q_min, q_max) if log_frequency else _spacing_ticks(q_max)
-        upper.xaxis.set_major_locator(FixedLocator(ticks))
-        upper.xaxis.set_minor_locator(FixedLocator([]))
-        upper.xaxis.set_major_formatter(FuncFormatter(lambda v, _: units.format_number(v, 3)))
-        upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=colors["ink_secondary"],
-                         fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
-        _style_ticks(upper)
-        upper.spines["top"].set_color(colors["axis"])
-        upper.spines["top"].set_linewidth(AXIS_WIDTH)
+    upper = ax.secondary_xaxis("top", functions=(invert, invert))
+    ticks = _log_spacing_ticks(q_min, q_max) if log_frequency else _spacing_ticks(q_max)
+    upper.xaxis.set_major_locator(FixedLocator(ticks))
+    upper.xaxis.set_minor_locator(FixedLocator([]))
+    upper.xaxis.set_major_formatter(FuncFormatter(lambda v, _: units.format_number(v, 3)))
+    upper.set_xlabel(u"Spacing $1/k$ (%s)" % length, color=colors["ink_secondary"],
+                     fontsize=LABEL_SIZE, labelpad=LABEL_PAD)
+    _style_ticks(upper)
+    upper.spines["top"].set_color(colors["axis"])
+    upper.spines["top"].set_linewidth(AXIS_WIDTH)
 
     def read_out(x, y):
         spacing = (u"1/k = %s %s" % (units.format_number(1.0 / x, 4), length)) if x > 0 else u""
@@ -882,22 +882,8 @@ def settle_layout(figure):
     but nothing moves until the next call: for a new figure, a new size of
     it, or a title that moves to another line.
     """
-    if hasattr(figure, "get_layout_engine"):                    # Matplotlib 3.6 and later
-        engine = getattr(figure, "nanoperiod_layout", None)
-        if engine is None:
-            engine = figure.get_layout_engine()
-            if engine is None or not type(engine).__name__.startswith("Constrained"):
-                return
-            figure.nanoperiod_layout = engine
-        engine.execute(figure)
-        figure.set_layout_engine("none")
-    else:                                                       # earlier: a flag
-        if not (figure.get_constrained_layout() or getattr(figure, "nanoperiod_layout", None)):
-            return
-        figure.nanoperiod_layout = True                         # see draw_result
-        enable_constrained_layout(figure)
-        figure.execute_constrained_layout()
-        figure.set_constrained_layout(False)
+    if not run_layout_once(figure):
+        return
     for ax in figure.axes:
         ax.apply_aspect()
 
@@ -913,20 +899,8 @@ def defer_layout(figure):
     already gone while the window is still being resized), neither does
     the layout, which takes as long as the drawing itself.
     """
-    if hasattr(figure, "get_layout_engine"):                    # Matplotlib 3.6 and later
-        engine = getattr(figure, "nanoperiod_layout", None)
-        if engine is None:
-            engine = figure.get_layout_engine()
-            if engine is None or not type(engine).__name__.startswith("Constrained"):
-                return
-            figure.nanoperiod_layout = engine
-        figure.set_layout_engine(engine)
-    else:                                                       # earlier: a flag
-        if not (figure.get_constrained_layout() or getattr(figure, "nanoperiod_layout", None)):
-            return
-        figure.nanoperiod_layout = True                         # see draw_result
-        enable_constrained_layout(figure)
-    figure.nanoperiod_deferred = True
+    if layout_at_next_draw(figure):
+        figure.nanoperiod_deferred = True
 
 
 def keep_layout(figure):
@@ -936,10 +910,7 @@ def keep_layout(figure):
     if not getattr(figure, "nanoperiod_deferred", False):
         return False
     figure.nanoperiod_deferred = False
-    if hasattr(figure, "get_layout_engine"):
-        figure.set_layout_engine("none")
-    else:
-        figure.set_constrained_layout(False)
+    keep_drawn_layout(figure)
     return True
 
 
@@ -1263,7 +1234,7 @@ def save_plot(figure, which, path, dpi=None, outlines=False):
     if heading is not None:
         others.append(heading)
     shown = [artist.get_visible() for artist in others]
-    resume = freeze_layout(figure)
+    resume = pause_layout(figure)
     for artist in others:
         artist.set_visible(False)
     try:
@@ -1319,11 +1290,7 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     matplotlib.figure.Figure
         The same *figure*.
     """
-    if getattr(figure, "nanoperiod_layout", None) is True:
-        # Before Matplotlib 3.4, plots take part in constrained layout only if
-        # they were made while it was on, and clearing the figure frees their
-        # places in it only while it is on.  settle_layout switched it off.
-        enable_constrained_layout(figure)
+    prepare_clear(figure)                       # (settle_layout switched the layout off)
     if scheme not in PALETTES:
         raise ValueError("Unknown color scheme: %r" % (scheme,))
     figure.clear()

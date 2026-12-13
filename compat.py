@@ -12,9 +12,10 @@ Nothing in this module may import a GUI toolkit.
 from numpy import fft as _numpy_fft
 from PIL import Image
 
-__all__ = ["fft", "rfft2", "rfftfreq", "RESAMPLE_BOX", "constrained_figure",
-           "enable_constrained_layout", "freeze_layout", "pixel_ratio", "legend_handles", "registered_colormaps",
-           "get_colormap"]
+__all__ = ["fft", "rfft2", "rfftfreq", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
+           "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
+           "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
+           "set_canvas_cursor", "drop_pending_draw", "font_key"]
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +72,7 @@ def constrained_figure(pads=None, **kwargs):
     return figure
 
 
-def enable_constrained_layout(figure):
+def _constrained_flag_on(figure):
     """Switch the constrained layout of a figure made by
     :func:`constrained_figure` on again, with its spacing (before Matplotlib
     3.6, where the layout is a flag: switched on with ``True`` it would take
@@ -80,7 +81,7 @@ def enable_constrained_layout(figure):
     figure.set_constrained_layout(dict(pads) if pads else True)
 
 
-def freeze_layout(figure):
+def pause_layout(figure):
     """Switch the automatic layout of a figure off, keeping the positions the
     axes have now; returns a function that switches it on again.
 
@@ -97,8 +98,78 @@ def freeze_layout(figure):
         return lambda: figure.set_layout_engine(engine)
     if figure.get_constrained_layout():
         figure.set_constrained_layout(False)
-        return lambda: enable_constrained_layout(figure)
+        return lambda: _constrained_flag_on(figure)
     return lambda: None
+
+
+def _layout_engine(figure):
+    """The constrained layout of a figure: its layout engine (Matplotlib 3.6
+    and later) or ``True`` (before, where it is a flag), or ``None`` if the
+    figure has none.  It is remembered on the figure the first time
+    (``compat_layout_engine``), since switching the layout off forgets it."""
+    remembered = getattr(figure, "compat_layout_engine", None)
+    if remembered is not None:
+        return remembered
+    if hasattr(figure, "get_layout_engine"):
+        engine = figure.get_layout_engine()
+        if engine is None or not type(engine).__name__.startswith("Constrained"):
+            return None
+    elif figure.get_constrained_layout():
+        engine = True
+    else:
+        return None
+    figure.compat_layout_engine = engine
+    return engine
+
+
+def run_layout_once(figure):
+    """Lay a figure out once by its constrained layout and switch the layout
+    off, so that the axes keep these positions in the following drawings.
+    Returns False (and does nothing) for a figure without one."""
+    engine = _layout_engine(figure)
+    if engine is None:
+        return False
+    if engine is True:
+        _constrained_flag_on(figure)
+        figure.execute_constrained_layout()
+        figure.set_constrained_layout(False)
+    else:
+        engine.execute(figure)
+        figure.set_layout_engine("none")
+    return True
+
+
+def layout_at_next_draw(figure):
+    """Switch a figure's constrained layout on again, so that the next drawing
+    lays it out (then :func:`keep_drawn_layout`).  Returns False (and does nothing)
+    for a figure without one."""
+    engine = _layout_engine(figure)
+    if engine is None:
+        return False
+    if engine is True:
+        _constrained_flag_on(figure)
+    else:
+        figure.set_layout_engine(engine)
+    return True
+
+
+def keep_drawn_layout(figure):
+    """Switch a figure's automatic layout off, keeping the positions the axes
+    have now."""
+    if hasattr(figure, "get_layout_engine"):
+        figure.set_layout_engine("none")
+    else:
+        figure.set_constrained_layout(False)
+
+
+def prepare_clear(figure):
+    """Call before clearing a figure whose layout :func:`run_layout_once`
+    switched off and drawing it anew.  Before Matplotlib 3.4, plots take part
+    in constrained layout only if they were made while it was on, and
+    clearing the figure frees their places in it only while it is on; so
+    there (where the layout is a flag) it is switched on again."""
+    if getattr(figure, "compat_layout_engine", None) is True:
+        _constrained_flag_on(figure)
 
 
 def pixel_ratio(canvas):
@@ -107,6 +178,33 @@ def pixel_ratio(canvas):
     ``_dpi_ratio`` of the Qt canvas before; 1.0 where neither exists)."""
     return float(getattr(canvas, "device_pixel_ratio", None)
                  or getattr(canvas, "_dpi_ratio", None) or 1.0)
+
+
+def set_canvas_cursor(canvas, cursor):
+    """Show one of Matplotlib's cursors (``backend_tools.cursors``) over a
+    canvas (``canvas.set_cursor`` since Matplotlib 3.5; its toolbar's before,
+    and nothing without a toolbar)."""
+    if hasattr(canvas, "set_cursor"):
+        canvas.set_cursor(cursor)
+    elif getattr(canvas, "toolbar", None) is not None:
+        canvas.toolbar.set_cursor(cursor)
+
+
+def drop_pending_draw(canvas):
+    """Forget that a Matplotlib canvas has a drawing pending from
+    ``draw_idle``: the queued call then does nothing.  (``_draw_pending`` is
+    a private flag that some of Matplotlib's canvases keep; nothing happens
+    for a canvas or a Matplotlib release without it.)"""
+    if hasattr(canvas, "_draw_pending"):
+        canvas._draw_pending = False
+
+
+def font_key(font):
+    """A string that tells Matplotlib font properties apart, for caching
+    measurements (their fontconfig pattern; ``repr`` where there is none)."""
+    if hasattr(font, "get_fontconfig_pattern"):
+        return font.get_fontconfig_pattern()
+    return repr(font)
 
 
 def legend_handles(legend):
