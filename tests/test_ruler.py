@@ -205,10 +205,11 @@ def test_right_drag_measures_and_reports(program):
     assert panel.line.length == pytest.approx(170, abs=1.5)
     assert view._line.text().endswith(u"nm | -90.0°")
 
-    # The line survives an analysis attempt; the failure shows in the status line.
+    # The line survives an analysis without a result; the reason shows in
+    # the status line.
     controller.analyze()
     mouse(panel, "motion_notify_event", 30, 280)              # away from the line
-    assert view._status.text().startswith("Analysis failed") and "nm |" in view._line.text()
+    assert view._status.text().startswith("No result: ") and "nm |" in view._line.text()
 
 
 def test_alt_left_drag_measures_like_a_right_drag(program, qtbot):

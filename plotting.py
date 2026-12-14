@@ -66,7 +66,7 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
            "fit_spectrum_title", "settle_layout", "defer_layout", "keep_layout",
-           "note_picture", "NOTE_BOX", "NOTE_TEXT", "NOTE_SIZES", "SCHEMES",
+           "note_picture", "NOTE_BOX_ALPHA", "NOTE_SIZES", "SCHEMES",
            "DEFAULT_SCHEME", "PALETTES"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
@@ -121,11 +121,10 @@ BASELINE_DASHES = (0, (5, 3))
 #: Markers of the other peaks in the profile: size, and width of their ring.
 PEAK_MARKER_SIZE = 7
 PEAK_MARKER_EDGE = 1.5
-#: A note over a figure (:func:`note_picture`): the box behind it (white, a
-#: little translucent) and the color of its text, both as 0 ... 255, and the
-#: sizes of its title and its text in points.
-NOTE_BOX = (255, 255, 255, 224)
-NOTE_TEXT = (0, 0, 0)
+#: A note over a figure (:func:`note_picture`): the opacity of the box behind
+#: it, which has the figure's background color (a little translucent), and the
+#: sizes of its title and its text in points.  The text has the color of titles.
+NOTE_BOX_ALPHA = 0.85
 NOTE_SIZES = (12, 9)
 #: What can be hidden and shown again, in the order of :func:`fit_artists`:
 #: the circle in the spectrum; the Gaussian, the line at the peak position
@@ -574,8 +573,12 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     # mean power (single Fourier pixels scatter around the ring average).
     low = float(np.percentile(log_power, 20))
     # (The height of the ring is that of the peak in the unweighted, smoothed
-    # profile, so that the picture does not depend on the weighting of the fit.)
-    high = math.log10(6.0 * max(result.peak.height, 1e-300))
+    # profile, so that the picture does not depend on the weighting of the fit.
+    # Without a peak: up to the strongest pixels but a few.)
+    if result.peak is not None:
+        high = math.log10(6.0 * max(result.peak.height, 1e-300))
+    else:
+        high = float(np.percentile(log_power, 99.9))
     high = min(max(high, low + 0.5), float(log_power.max()))
     if shown is not view:
         log_power = np.log10(np.maximum(shown, np.float32(floor)))
@@ -585,27 +588,30 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
                       extent=(left, right, bottom, top), interpolation="nearest",
                       aspect="equal")
 
-    q0 = fit.center * pixels_per_unit
-    # The circle is a line (not a patch), so that Matplotlib's "Customize"
-    # dialog lists it and its colour and style can be changed there.
-    turn = np.linspace(0.0, 2.0 * math.pi, 361)
-    circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=fit_color,
-                    linewidth=LINE_WIDTH, linestyle=CIRCLE_DASHES, zorder=3,
-                    label=u"Fitted peak position $k_0$")
-    circle.set_path_effects([
-        patheffects.withStroke(linewidth=LINE_WIDTH + 2.0 * RING_STROKE_WIDTH,
-                               foreground=colors["surface"], alpha=RING_STROKE_ALPHA)])
     ax.set_autoscale_on(False)                  # the view is that of the image
-    ax.add_line(circle)
-    ax.nanoperiod_fit_artists = [("circle", [circle])]
-    # What the circle is: directly above the plot, on the right.  The title
-    # is on the same line on the left, or one line higher in a narrow figure
-    # (see adapt_layout).
-    legend = ax.legend([circle], [circle.get_label()], loc="lower right",
-                       bbox_to_anchor=(1.0, 1.0), borderaxespad=0.0, borderpad=0.2,
-                       frameon=False, fontsize=SMALL_SIZE, handlelength=2.2, handletextpad=0.8)
-    for text in legend.get_texts():
-        text.set_color(colors["ink_secondary"])
+    ax.nanoperiod_fit_artists = []
+    if fit is not None:
+        q0 = fit.center * pixels_per_unit
+        # The circle is a line (not a patch), so that Matplotlib's "Customize"
+        # dialog lists it and its colour and style can be changed there.
+        turn = np.linspace(0.0, 2.0 * math.pi, 361)
+        circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=fit_color,
+                        linewidth=LINE_WIDTH, linestyle=CIRCLE_DASHES, zorder=3,
+                        label=u"Fitted peak position $k_0$")
+        circle.set_path_effects([
+            patheffects.withStroke(linewidth=LINE_WIDTH + 2.0 * RING_STROKE_WIDTH,
+                                   foreground=colors["surface"], alpha=RING_STROKE_ALPHA)])
+        ax.add_line(circle)
+        ax.nanoperiod_fit_artists = [("circle", [circle])]
+        # What the circle is: directly above the plot, on the right.  The
+        # title is on the same line on the left, or one line higher in a
+        # narrow figure (see adapt_layout).
+        legend = ax.legend([circle], [circle.get_label()], loc="lower right",
+                           bbox_to_anchor=(1.0, 1.0), borderaxespad=0.0, borderpad=0.2,
+                           frameon=False, fontsize=SMALL_SIZE, handlelength=2.2,
+                           handletextpad=0.8)
+        for text in legend.get_texts():
+            text.set_color(colors["ink_secondary"])
     # As many ticks as their labels leave room for (a zoomed-in part has long
     # labels in little room).
     ax.xaxis.set_major_locator(_FittingLocator(5))
@@ -653,7 +659,10 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     length, per_length, pixels_per_unit = _frequency_unit(result)
     fit = result.fit
     q = result.frequency * pixels_per_unit
-    q0, sigma = fit.center * pixels_per_unit, fit.sigma * pixels_per_unit
+    if fit is None:
+        full_range = True                       # no peak to frame: everything
+    else:
+        q0, sigma = fit.center * pixels_per_unit, fit.sigma * pixels_per_unit
     profile = result.weighted_profile
     curve = weighting_label(result.weighting)
 
@@ -686,33 +695,41 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     ax.spines["right"].set_visible(True)
     ax.spines["right"].set_color(colors["axis"])
     ax.spines["right"].set_linewidth(AXIS_WIDTH)
-    band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
-                      zorder=1)
-    ax.plot(q[start:], profile[start:], color=colors["data"],
-            linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
-            label=u"%s profile" % curve)
-    window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
-    model, baseline = fit(window), fit.baseline(window)
-    if log_scale:
-        # A straight baseline may dip below zero at the ends of the window;
-        # that part cannot be drawn on a logarithmic axis.
-        model = np.where(model > 0, model, np.nan)
-        baseline = np.where(baseline > 0, baseline, np.nan)
-    fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
-                        linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit")
-    center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH, linestyle=CENTER_DASHES, zorder=2,
-                             label=u"Peak $k_0$ ($\\pm\\sigma$)")
-    base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color,
-                         linewidth=BASELINE_WIDTH, linestyle=BASELINE_DASHES, zorder=4,
-                         label=u"Baseline")
-    # The band belongs to the line at the peak position: they go together.
-    ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
-                                 ("baseline", [base_line])]
+    data_line, = ax.plot(q[start:], profile[start:], color=colors["data"],
+                         linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
+                         label=u"%s profile" % curve)
+    ax.nanoperiod_fit_artists = []
+    fit_lines = []                              # the parts of the fit the legend names
+    if fit is not None:
+        band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
+                          zorder=1)
+        window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
+        model, baseline = fit(window), fit.baseline(window)
+        if log_scale:
+            # A straight baseline may dip below zero at the ends of the window;
+            # that part cannot be drawn on a logarithmic axis.
+            model = np.where(model > 0, model, np.nan)
+            baseline = np.where(baseline > 0, baseline, np.nan)
+        fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
+                            linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit")
+        center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH,
+                                 linestyle=CENTER_DASHES, zorder=2,
+                                 label=u"Peak $k_0$ ($\\pm\\sigma$)")
+        base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color,
+                             linewidth=BASELINE_WIDTH, linestyle=BASELINE_DASHES, zorder=4,
+                             label=u"Baseline")
+        # The band belongs to the line at the peak position: they go together.
+        ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
+                                     ("baseline", [base_line])]
+        fit_lines = [fit_line, base_line, center_line]
 
     # Other significant peaks: small neutral markers with a surface ring.
+    # Without a fit all of them, the primary one included (no line marks it):
+    # where the search looked.
     for index, peak in enumerate(result.peaks):
         height = float(profile[peak.index])
-        if index != result.primary and peak.frequency * pixels_per_unit <= q_max and height < top:
+        if (index != result.primary or fit is None) and \
+                peak.frequency * pixels_per_unit <= q_max and height < top:
             ax.plot([peak.frequency * pixels_per_unit],
                     [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
                     markersize=PEAK_MARKER_SIZE, color=colors["ink_secondary"],
@@ -737,8 +754,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     # spacings.
     # Short entries, so that the legend covers little of the curve: the
     # profile, the Gaussian, its baseline, the peak position.
-    data_line = ax.get_lines()[0]
-    entries = (data_line, fit_line, base_line, center_line)
+    entries = [data_line] + fit_lines
 
     def place_legend(axes_width, axes_height):
         """(Re)make the legend for a plot of about this size in inches: in
@@ -752,8 +768,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         to_axes = ax.transScale + ax.transLimits
         with np.errstate(invalid="ignore", divide="ignore"):
             points = np.vstack([to_axes.transform(line.get_xydata())
-                                for line in (data_line, fit_line)])
-            peak = to_axes.transform([(q0, top)])[0, 0]
+                                for line in [data_line] + fit_lines[:1]])
+            peak = to_axes.transform([(q0, top)])[0, 0] if fit is not None else None
         points = points[np.isfinite(points).all(axis=1)]
         best, least = "upper right", None
         for corner in ("upper right", "upper left", "lower right", "lower left"):
@@ -761,7 +777,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
             y0 = 1.0 - up if "upper" in corner else 0.0
             covered = int(((points[:, 0] >= x0) & (points[:, 0] <= x0 + across) &
                            (points[:, 1] >= y0) & (points[:, 1] <= y0 + up)).sum())
-            if x0 <= peak <= x0 + across:
+            if peak is not None and x0 <= peak <= x0 + across:
                 covered += 5                    # the line at the peak position runs through
             if least is None or covered < least:
                 best, least = corner, covered
@@ -817,8 +833,12 @@ def heading(result, name=None):
 
     ``L_0`` is the characteristic spacing with four significant digits; the
     number after the plus-minus sign is its standard deviation, with the same
-    number of decimals.
+    number of decimals.  Without a fit: "no peak found" or "peak not fitted"
+    (the reason is in the text below the figure).
     """
+    if not result.has_fit:
+        text = u"no peak found" if result.peak is None else u"peak not fitted"
+        return u"%s: %s" % (name, text) if name else text
     decimals = max(0, 3 - int(math.floor(math.log10(abs(result.spacing)))))
     text = u"$L_0 = (%.*f \\pm %.*f)$ %s" % (decimals, result.spacing, decimals,
                                              result.spacing_sd, result.length_unit[0])
@@ -1114,11 +1134,14 @@ def use_font(family=None):
                                         if key in _FONT_DEFAULTS))
 
 
-def note_picture(title, text=None, dpi=100.0):
+def note_picture(title, text=None, dpi=100.0, scheme=None):
     """A note to be shown over a figure, drawn as the figure's text is: in
     the font of :func:`use_font`, with the same fallbacks for missing
     letters and the same rendering.  *title* is bold and *text* (or
-    nothing) below it smaller, both centered, on a rounded box.
+    nothing) below it smaller, both centered, on a rounded box.  The colors
+    are those of the figure in *scheme* (:data:`SCHEMES`; None:
+    :data:`DEFAULT_SCHEME`): the text in the color of titles, on a box of
+    the background color, a little translucent (:data:`NOTE_BOX_ALPHA`).
 
     Returns
     -------
@@ -1134,12 +1157,12 @@ def note_picture(title, text=None, dpi=100.0):
     figure = Figure(dpi=dpi)
     FigureCanvasAgg(figure)
     figure.patch.set_visible(False)
-    color = tuple(value / 255.0 for value in NOTE_TEXT)
+    colors = PALETTES[DEFAULT_SCHEME if scheme is None else scheme]
     lines = []
     for line, size, weight in zip((title, text), NOTE_SIZES, ("bold", "normal")):
         if line:
             lines.append(figure.text(0.5, 0.0, line, fontsize=size, fontweight=weight,
-                                     color=color, ha="center", va="top", zorder=2))
+                                     color=colors["ink"], ha="center", va="top", zorder=2))
     renderer = figure.canvas.get_renderer()
     extents = [line.get_window_extent(renderer) for line in lines]
     unit = NOTE_SIZES[0] * dpi / 72.0        # the title's size: margins, gap, corners
@@ -1155,7 +1178,7 @@ def note_picture(title, text=None, dpi=100.0):
     figure.add_artist(FancyBboxPatch(
         (0.0, 0.0), width, height, transform=IdentityTransform(),
         boxstyle="round,pad=0,rounding_size=" + str(gap), linewidth=0,
-        facecolor=tuple(value / 255.0 for value in NOTE_BOX), zorder=1))
+        facecolor=colors["surface"], alpha=NOTE_BOX_ALPHA, zorder=1))
     figure.canvas.draw()
     return np.array(figure.canvas.buffer_rgba(), dtype=np.uint8)
 
@@ -1167,11 +1190,15 @@ def style_legends(figure):
     in a fainter color."""
     colors = _palette(figure)
     show = getattr(figure, "nanoperiod_show_legend", True)
+    # (All legends of the plots, also of a plot without parts of the fit.)
+    for ax in getattr(figure, "nanoperiod_axes", ()):
+        legend = ax.get_legend()
+        if legend is not None:
+            legend.set_visible(show)
     for name, ax, artists in fit_artists(figure):
         legend = ax.get_legend()
         if legend is None:
             continue
-        legend.set_visible(show)
         for text in legend.get_texts():
             if text.get_text() == artists[0].get_label():
                 text.set_color(colors["ink_secondary"] if artists[0].get_visible()
@@ -1291,15 +1318,20 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
         The same *figure*.
     """
     prepare_clear(figure)                       # (settle_layout switched the layout off)
-    if scheme not in PALETTES:
-        raise ValueError("Unknown color scheme: %r" % (scheme,))
     figure.clear()
+    try:
+        colors = PALETTES[scheme]
+    except KeyError:
+        raise ValueError("Unknown color scheme: %r" % (scheme,))
     figure.nanoperiod_scheme = scheme
-    colors = PALETTES[scheme]
     figure.set_facecolor(colors["surface"])
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
     figure.nanoperiod_axes = (spectrum_axes, profile_axes)
+    if not result.has_fit:
+        # No peak to frame and no fit to explain: the whole spectrum and
+        # profile, without legends (the profile's would name the curve only).
+        full_range, legend = True, False
     image = draw_spectrum(spectrum_axes, result, colormap, fit_color, full_range)
     # The color bar is attached to the spectrum itself (not to its cell of the
     # layout), so it is exactly as high as the picture at any size of the figure.

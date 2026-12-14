@@ -485,9 +485,13 @@ class View(object):
         happens."""
         raise NotImplementedError
 
-    def set_graph_options(self, grid, legend, full_range=False):
+    def set_graph_options(self, grid, legend, full_range=False, fit=True):
         """Mark the options "Show grid", "Show legend" and "Full range" of the "Graph" menu
-        of the result window (without notifying the controller).  May be
+        of the result window (without notifying the controller).  Without
+        a *fit* (the result on display has none) the figure is always
+        drawn whole and without legends, whatever the options say: "Full
+        range" is then shown checked and "Show legend" unchecked, both
+        disabled, and so is "Fitted line..." of the "Theme" menu.  May be
         called before the result window exists, in which case nothing
         happens."""
         raise NotImplementedError

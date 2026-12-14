@@ -196,7 +196,12 @@ def run_batch(arguments):
             continue
         if arguments.pixel:
             result = result.with_pixel_size(None)
-        print(u"%s: %s" % (image.name, result.summary()))
+        if result.has_fit:
+            print(u"%s: %s" % (image.name, result.summary()))
+        else:
+            # A failure, as before; the figure (spectrum and profile) still follows.
+            print(u"%s: FAILED: %s" % (image.name, result.problem))
+            failures += 1
         removed = (u"; removed %s" % layout.describe()) if layout.has_panel else u""
         print(u"    image: %d x %d px (%d x %d px retained)%s" % (
             image.width, image.height, kept.width, kept.height, removed))

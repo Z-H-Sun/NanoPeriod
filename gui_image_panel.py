@@ -298,7 +298,6 @@ class ImagePanel(object):
         self._shape = None                  # (height, width) of the displayed image
         self._data = None                   # its grey levels ...
         self._interpolation = None          # ... and how Matplotlib smooths them
-        self._preview = None                # thinned-out copy shown while resizing
         #: The part of the image in view, ``(x0, y0, x1, y1)``, or ``None``
         #: for all of it (see :meth:`set_view`).
         self.view_rect = None
@@ -336,9 +335,9 @@ class ImagePanel(object):
         """Display a micrograph, select the whole of it and drop any line.
 
         With *quick*, a large image is first shown as while the window is
-        resized: thinned out and without smoothing, with the real picture
-        following :data:`SETTLE_MS` later unless another image has come by
-        then.  This keeps a series of views (the mouse wheel) fluent.
+        resized (:meth:`_start_preview`), with the real picture following
+        :data:`SETTLE_MS` later unless another image has come by then.  This
+        keeps a series of views (the mouse wheel) fluent.
 
         Parameters
         ----------
@@ -357,19 +356,14 @@ class ImagePanel(object):
         self._interpolation = self._image.get_interpolation()
         self._shape, self._data, self._previewing = (height, width), gray, False
         self._settle_timer.stop()
-        step = int(math.ceil(math.sqrt(gray.size / float(PREVIEW_PIXELS))))
-        self._preview = gray[::step, ::step] if gray.size > LARGE_PIXELS else None
-        if quick and self._preview is not None:
-            self._previewing = True
-            self._image.set_data(self._preview)
-            self._image.set_interpolation("nearest")
-            self._settle_timer.start()          # the same countdown as for resizing
         # The axes fill the canvas; the limits are fitted to its shape so
         # that the scale is the same in x and y (see _fit_view).
         self.ax.set_aspect("auto")
         self.view_rect = None
         self._whole_pixels()
         self._fit_view()
+        if quick:
+            self._start_preview()               # the same countdown as for resizing
 
         def handles(color=HOT_COLOR, zorder=7):
             return Line2D([], [], linestyle="none", marker="s", markersize=HANDLE_SIZE,
@@ -481,7 +475,7 @@ class ImagePanel(object):
         self._overlay_box = None
         self._gesture = self._button = None
         self._hot_roi = self._hot_line = False
-        self._shape = self._data = self._interpolation = self._preview = None
+        self._shape = self._data = self._interpolation = None
         self._previewing = False
         self.view_rect = None
         self._context = None
@@ -598,6 +592,8 @@ class ImagePanel(object):
         left = min(max(left, 0.0), width - new_width)
         top = min(max(top, 0.0), height - new_height)
         self.set_view((left, top, left + new_width, top + new_height))
+        # A series of notches stays fluent with a large image, as resizing does.
+        self._start_preview()
 
     def _zoom_anchor(self, x, y):
         """The image point :meth:`zoom_view` zooms around, for the pointer at
@@ -665,18 +661,43 @@ class ImagePanel(object):
         if self._image is None:
             return
         self._fit_view()
-        if self._preview is not None:
-            if not self._previewing:
-                self._previewing = True
-                self._image.set_data(self._preview)
-                self._image.set_interpolation("nearest")
-            self._settle_timer.start()          # (re)start the countdown
+        self._start_preview()
+
+    def _start_preview(self):
+        """Show a large image (more than :data:`LARGE_PIXELS`) in a cheap way
+        until the view has come to rest, :data:`SETTLE_MS` after the last
+        change (a size, a wheel notch): only the part in view, thinned out
+        to :data:`PREVIEW_PIXELS` at most, without smoothing (about 16 ms a
+        drawing instead of 75 to 230 ms for a 4096 x 3072 image).  The part
+        in view is taken, not the whole image thinned out, so that a view
+        zoomed far in stays sharp (it may need no thinning at all).  Called
+        again, it shows the new part and restarts the countdown."""
+        if self._image is None or self._data is None or self._data.size <= LARGE_PIXELS:
+            return
+        height, width = self._shape
+        (left, right), (bottom, top) = self.ax.get_xlim(), self.ax.get_ylim()
+        x0 = max(0, int(math.floor(min(left, right))))
+        x1 = min(width, int(math.ceil(max(left, right))))
+        y0 = max(0, int(math.floor(min(top, bottom))))
+        y1 = min(height, int(math.ceil(max(top, bottom))))
+        if x1 <= x0 or y1 <= y0:
+            return
+        part = self._data[y0:y1, x0:x1]
+        step = max(1, int(math.ceil(math.sqrt(part.size / float(PREVIEW_PIXELS)))))
+        self._image.set_data(part[::step, ::step])
+        # (Exactly over the part: the last thinned pixels stretch a little.)
+        self._image.set_extent((x0, x1, y1, y0))
+        self._image.set_interpolation("nearest")
+        self._previewing = True
+        self._settle_timer.start()              # (re)start the countdown
 
     def _end_preview(self):
-        """The size has settled: show the real picture again."""
+        """The view has settled: show the real picture again."""
         if self._previewing and self._image is not None:
             self._previewing = False
+            height, width = self._shape
             self._image.set_data(self._data)
+            self._image.set_extent((0, width, height, 0))
             self._image.set_interpolation(self._interpolation)
             self.canvas.draw_idle()
 

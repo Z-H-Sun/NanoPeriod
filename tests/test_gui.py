@@ -393,15 +393,66 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert second.spacing == pytest.approx(result.spacing, rel=0.03)
 
 
-def test_failed_analysis_is_reported_not_raised(program, tmp_path):
+def test_region_without_a_peak_is_shown_without_a_fit(program, tmp_path):
+    """No peak: the result window still shows the whole spectrum and profile,
+    with the reason; "Full range" is checked, "Show legend" unchecked, both
+    and "Fitted line..." disabled.  A later result with a fit gets the menus
+    back as they were set; a region too small gives only a message."""
+    import plotting
+    from gui_base import LABELS
     controller, view, panel = program
     path = str(tmp_path / "noise.tif")
     synthetic.save_tiff(path, synthetic.noise((200, 260), seed=12))
     assert controller.open_image(path)
     assert controller.calibration.source == "none" and "uncalibrated" in view._scale.text()
+    result = controller.analyze()
+    assert result is not None and not result.has_fit and result.problem
+    assert result.spacing is None and result.notes == []
+    assert view._result_window is not None and view._result_window.isVisible()
+    assert view._status.text() == u"No result: " + result.problem[:1].lower() + result.problem[1:]
+    assert view._result_headline.text() == u"No result"
+    assert u"no Gaussian fitted to I(k):" in view._result_details.text()
+    figure = view._result_canvas.figure
+    assert plotting.fit_artists(figure) == []
+    assert figure.nanoperiod_heading.get_text() == u"noise.tif: no peak found"
+    assert all(ax.get_legend() is None or not ax.get_legend().get_visible()
+               for ax in figure.nanoperiod_axes)
+    profile = figure.nanoperiod_axes[1]
+    assert profile.get_xlim()[1] == pytest.approx(result.frequency[-1])      # full range
+    actions = view._graph_actions
+    assert actions["full_range"].isChecked() and not actions["full_range"].isEnabled()
+    assert not actions["show_legend"].isChecked() and not actions["show_legend"].isEnabled()
+    assert not view._fit_color_action.isEnabled()
+    assert controller.show_legend and not controller.full_range              # kept for later
+    # Another weighting: still no fit, still shown.
+    assert not controller.set_weighting(2)
+    assert controller.result.weighting == 2 and not controller.result.has_fit
+    # The numbers can be saved; the fit columns stay empty.
+    target = str(tmp_path / "numbers.csv")
+    view.ask_save_path = lambda title, suggestion, formats: (target, 0)
+    actions["save_profile"].trigger()
+    lines = open(target, encoding="ascii").read().split("\n")
+    assert any(line.startswith("# no Gaussian fitted: ") for line in lines)
+    rows = [line.split(",") for line in lines if line and not line.startswith("#")][1:]
+    assert rows and all(row[-1] == "" and row[-2] == "" for row in rows)
+
+    # A periodic image: the fit, and the menus as they were set.
+    controller.set_weighting(0)
+    periodic = str(tmp_path / "rings.tif")
+    synthetic.save_tiff(periodic, synthetic.ring_texture((200, 260), 0.08, 0.008, seed=3))
+    assert controller.open_image(periodic)
+    assert controller.analyze().has_fit
+    assert not actions["full_range"].isChecked() and actions["full_range"].isEnabled()
+    assert actions["show_legend"].isChecked() and actions["show_legend"].isEnabled()
+    assert view._fit_color_action.isEnabled() and plotting.fit_artists(figure)
+    assert view._status.text().startswith(u"Result: spacing")
+
+    # Too small to analyze at all: a message, and the result stays.
+    from roi import RotatedRect
+    panel.set_roi(RotatedRect.from_bounds(10, 10, 20, 20))
     assert controller.analyze() is None
     assert view._status.text().startswith("Analysis failed")
-    assert view._result_window is None
+    assert controller.result.has_fit
 
 
 def test_unreadable_file_keeps_the_previous_image(loaded, tmp_path):
@@ -429,6 +480,37 @@ def test_user_pixel_size_overrides(qtbot, frame_path):
     assert controller.analyze().spacing == pytest.approx(5.0 / Q0, rel=0.015)
     controller.backend.process_events()
     controller.view.close()
+
+
+def test_note_pictures_follow_the_scheme_and_the_oldest_goes(qtbot):
+    """The canvas keeps a picture of each note it has shown, in the color
+    scheme of its figure; beyond ``NOTE_PICTURES`` of them the oldest goes,
+    while the others stay."""
+    import gui_qt
+    import plotting
+    canvas = gui_qt._LazyCanvas(plotting.new_figure())
+    qtbot.addWidget(canvas)
+    canvas.resize(400, 300)
+    canvas.show()
+    qtbot.waitExposed(canvas)
+    qtbot.waitUntil(lambda: canvas._picture is None and not canvas._settle.isActive(),
+                    timeout=5000)
+    count = canvas.NOTE_PICTURES
+
+    def show(title):
+        canvas.set_note(title)
+        canvas.grab()                           # paints it, note and all, at once
+        return [(key[0][0], key[3]) for key in canvas._note_pictures]
+
+    for number in range(count + 1):
+        shown = show(u"Note %d" % number)
+    assert shown == [(u"Note %d" % number, None) for number in range(1, count + 1)]
+    canvas.figure.nanoperiod_scheme = "dark"
+    shown = show(u"Note %d" % count)
+    assert len(shown) == count and shown[0] == (u"Note 2", None)
+    assert shown[-2:] == [(u"Note %d" % count, None), (u"Note %d" % count, "dark")]
+    light, dark = list(canvas._note_pictures.values())[-2:]
+    assert light.size() == dark.size() and light != dark
 
 
 def test_snapshot_hook(loaded, tmp_path):
@@ -745,7 +827,7 @@ def test_large_image_is_simplified_while_resizing(program, tmp_path, qtbot):
     assert controller.open_image(path)
     panel.canvas.draw()
     full = panel._image.get_array()
-    assert full.shape == (1100, 1300) and panel._preview is not None
+    assert full.shape == (1100, 1300) and not panel._previewing
     smoothing = panel._image.get_interpolation()
     view.window.resize(1000, 700)
     qtbot.wait(30)
@@ -758,11 +840,38 @@ def test_large_image_is_simplified_while_resizing(program, tmp_path, qtbot):
     assert controller.gray.shape == (1100, 1300)                # the data were never touched
 
 
+def test_large_image_is_simplified_while_zooming_its_view(program, tmp_path, qtbot):
+    """zoom_view (the panels of the calibration dialog) draws a large image
+    the quick way until the wheel rests, as resizing does: only the part in
+    view, thinned out as far as needed, so a view far zoomed in stays sharp."""
+    import gui_image_panel
+    controller, view, panel = program
+    path = str(tmp_path / "large.tif")
+    synthetic.save_tiff(path, synthetic.noise((1100, 1300), seed=3))
+    assert controller.open_image(path)
+    panel.canvas.draw()
+    smoothing = panel._image.get_interpolation()
+    panel.zoom_view(1, 650.0, 550.0)                          # a little: thinned out
+    assert panel._previewing and panel._image.get_interpolation() == "nearest"
+    assert panel._image.get_array().size <= gui_image_panel.PREVIEW_PIXELS
+    panel.zoom_view(20, 650.0, 550.0)                         # far in: the part, whole
+    x0, y0, x1, y1 = panel.visible_rect()
+    part = panel._image.get_array()
+    assert part.shape[0] >= int(y1 - y0) and part.shape[1] >= int(x1 - x0)
+    assert part.size < 1100 * 1300 // 4
+    left, right, bottom, top = panel._image.get_extent()
+    assert left <= x0 and right >= x1 and top <= y0 and bottom >= y1    # covers the view
+    qtbot.wait(gui_image_panel.SETTLE_MS + 200)
+    assert not panel._previewing and panel._image.get_array().shape == (1100, 1300)
+    assert tuple(panel._image.get_extent()) == (0, 1300, 1100, 0)
+    assert panel._image.get_interpolation() == smoothing
+
+
 def test_small_image_is_not_simplified(loaded, qtbot):
     controller, view, panel = loaded
     view.window.resize(1000, 700)
     qtbot.wait(30)
-    assert panel._preview is None and not panel._previewing
+    assert not panel._previewing
 
 
 # -- menus of the result window -------------------------------------------------

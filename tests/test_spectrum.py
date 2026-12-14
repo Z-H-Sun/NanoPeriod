@@ -9,6 +9,7 @@ import plotting
 import roi
 import spectrum
 import synthetic
+import units
 from compat import legend_handles
 
 
@@ -155,9 +156,11 @@ def test_interference_spike_is_not_the_primary_peak():
 
 
 def test_failures_are_reported_as_analysis_errors():
+    """Only a region that cannot be analyzed at all raises; one without a
+    peak gives a result without a fit."""
     rng = np.random.RandomState(9)
-    with pytest.raises(spectrum.AnalysisError):
-        spectrum.analyze(rng.normal(100, 10, (400, 400)))    # white noise: nothing periodic
+    result = spectrum.analyze(rng.normal(100, 10, (400, 400)))   # white noise: nothing periodic
+    assert not result.has_fit and result.problem
     with pytest.raises(spectrum.AnalysisError):
         spectrum.analyze(np.zeros((20, 200)))                # too small
     with pytest.raises(spectrum.AnalysisError):
@@ -274,6 +277,72 @@ def test_profile_scales_and_labels():
         == [u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"]
     with pytest.raises(KeyError):
         plotting.draw_profile(ax, result, "linear-log")
+
+
+def test_no_peak_gives_a_result_without_a_fit(tmp_path):
+    """Noise: no peak, no fit; the spectrum (all of it) and the profile are
+    there, the reason too, and a figure can be drawn and saved."""
+    result = spectrum.analyze(synthetic.noise((256, 256), seed=1), 2.0)
+    assert not result.has_fit and result.peaks == [] and result.primary is None
+    assert result.peak is None and result.fit is None and result.notes == []
+    assert "peak" in result.problem and result.summary().startswith("no result: ")
+    assert (result.spacing, result.spacing_sd, result.relative_sd) == (None, None, None)
+    assert result.view.shape == (256, 256)                    # the whole spectrum
+    assert result.reweighted(2).problem == result.problem
+    assert result.with_pixel_size(None).problem == result.problem
+    figure = plotting.result_figure(result, title="noise.tif")
+    assert plotting.heading(result, "noise.tif") == "noise.tif: no peak found"
+    assert plotting.fit_artists(figure) == []
+    spectrum.write_table(result, str(tmp_path / "noise.csv"))
+    spectrum.write_spectrum(result, str(tmp_path / "noise.npz"))
+    assert np.isnan(np.load(str(tmp_path / "noise.npz"))["k0"])
+
+
+def test_fitted_peak_close_to_the_nyquist_limit_has_a_note():
+    """A spacing of fewer than 3 pixels is barely sampled; a fitted result
+    says so (and an ordinary one does not)."""
+    close = spectrum.analyze(synthetic.ring_texture((300, 300), 0.36, 0.01, seed=2), 2.0)
+    assert close.has_fit and close.spacing_px < spectrum.NYQUIST_NOTE_PIXELS
+    assert [note for note in close.notes if "Nyquist" in note]
+    usual = spectrum.analyze(synthetic.ring_texture((300, 300), 0.08, 0.008, seed=2), 2.0)
+    assert usual.has_fit and not [note for note in usual.notes if "Nyquist" in note]
+
+
+def test_peak_found_but_not_fitted():
+    """A ring at the Nyquist limit in a small region: its peak is found, but
+    there are too few rings beyond it for a fit.  The figure marks the peak
+    (with the others' marker) and draws no fit; the plots show everything."""
+    image = synthetic.ring_texture((96, 96), 0.48, 0.004, seed=1)
+    result = spectrum.analyze(image, 2.0)
+    assert len(result.peaks) == 1 and result.primary == 0 and result.peak.frequency > 0.45
+    assert not result.has_fit and result.problem.startswith("Too few points")
+    # A note says where the peak is, in the unit of the result.
+    spacing = 1.0 / result.peak.frequency
+    assert result.notes[0] == (u"A peak was found at spacing %s nm, but it could not be "
+                               u"fitted." % units.format_number(2.0 * spacing, 4))
+    assert result.with_pixel_size(None).notes[0].endswith(
+        u"%s px, but it could not be fitted." % units.format_number(spacing, 4))
+    # ... and that a larger region would not help: it is at the Nyquist limit.
+    assert len(result.notes) == 2
+    assert result.notes[1].startswith(u"The peak lies close to the Nyquist limit (a spacing "
+                                      u"of %s px;" % units.format_number(spacing, 3))
+    # With further peaks, the note names the primary one and the others.
+    peaks = [spectrum.Peak(10, 0.1, 1.0, 1.0, 2.0), spectrum.Peak(40, 0.4, 1.0, 1.0, 2.0)]
+    notes = spectrum._unfitted_notes(peaks, 1, None)
+    assert notes[0] == (u"The primary peak, at spacing 2.5 px, could not be fitted; 1 further "
+                        u"peak at spacing 10 px.")
+    assert len(notes) == 2 and "Nyquist" in notes[1]                 # 2.5 px: close to it
+    assert spectrum._unfitted_notes(peaks, 0, None)[1:] == []       # 10 px: not
+    assert spectrum._unfitted_notes([], None, 2.0) == []
+    figure = plotting.result_figure(result, title="nyquist.tif")
+    assert plotting.heading(result, "nyquist.tif") == "nyquist.tif: peak not fitted"
+    profile = figure.nanoperiod_axes[1]
+    markers = [line for line in profile.get_lines() if line.get_marker() == "v"]
+    assert len(markers) == 1
+    assert markers[0].get_xdata()[0] == pytest.approx(result.peak.frequency / 2.0)
+    assert profile.get_xlim()[1] == pytest.approx(result.frequency[-1] / 2.0)
+    assert all(ax.get_legend() is None or not ax.get_legend().get_visible()
+               for ax in figure.nanoperiod_axes)
 
 
 def test_spectrum_colormaps():
@@ -409,14 +478,23 @@ def test_drawing_again_lays_out_like_a_new_figure():
 
 def test_note_picture():
     """A note over the figure is a rounded, translucent box drawn by
-    Matplotlib, as large as its text needs, in the font of the figure."""
+    Matplotlib, as large as its text needs, in the font and the colors of
+    the figure: dark text on a white box, or light text on a dark one."""
     note = plotting.note_picture(u"Region changed", u"Analyze again to show updated results")
     height, width = note.shape[:2]
     assert note.dtype == np.uint8 and note.shape[2] == 4
     assert 150 < width < 600 and 30 < height < 120
     assert note[0, 0, 3] == 0 and note[-1, -1, 3] == 0              # rounded corners
-    assert note[height // 2, 2, 3] == plotting.NOTE_BOX[3]          # the box, without text
-    assert (note[..., :3].min(axis=2) < 64).any()                   # black text on it
+    box = note[height // 2, 2]                                      # the box, without text
+    assert box[3] == pytest.approx(255 * plotting.NOTE_BOX_ALPHA, abs=1)
+    assert box[:3].min() > 240 and (note[..., :3].max(axis=2) < 64).any()  # black text on white
+    dark = plotting.note_picture(u"Region changed", u"Analyze again to show updated results",
+                                 scheme="dark")
+    assert dark.shape == note.shape and dark[height // 2, 2, 3] == box[3]
+    assert dark[height // 2, 2, :3].max() < 80                      # a dark box
+    assert (dark[..., :3].min(axis=2) > 192).any()                  # light text on it
+    assert (plotting.note_picture(u"Region changed", scheme="light") ==
+            plotting.note_picture(u"Region changed")).all()         # None: the default scheme
     title = plotting.note_picture(u"Region changed")
     assert title.shape[0] < height and title.shape[1] < width
     # Sizes in points: twice the resolution, twice the pixels.

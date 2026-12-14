@@ -312,8 +312,9 @@ class _LazyCanvas(qt.FigureCanvas):
     #: Shown over the last picture until the figure has been redrawn:
     #: ``(title, text)`` as for :meth:`set_note`.
     PENDING_NOTE = (u"Pending redraw...", None)
-    #: Pictures of notes kept at most (one for each note, font and
-    #: resolution that has been shown, see :meth:`_paint_note`).
+    #: Pictures of notes kept at most (one for each note, font, resolution
+    #: and color scheme that has been shown, see :meth:`_paint_note`); with
+    #: one more, the oldest goes.
     NOTE_PICTURES = 8
 
     def __init__(self, figure):
@@ -322,7 +323,7 @@ class _LazyCanvas(qt.FigureCanvas):
         self._shown = None                      # renderer of the last drawing (_last_picture)
         self._settle_draw = False               # the drawing _settled asked for is to come
         self._note = None                       # (title, text) over the figure (set_note)
-        self._note_pictures = {}                # (note, font, dpi) -> QImage
+        self._note_pictures = {}                # (note, font, dpi, scheme) -> QImage
         self._settle = QtCore.QTimer(self)
         self._settle.setSingleShot(True)
         self._settle.timeout.connect(self._settled)
@@ -346,18 +347,24 @@ class _LazyCanvas(qt.FigureCanvas):
     def _paint_note(self):
         """Paint the note in force (see :meth:`set_note`) over what the
         canvas shows.  Matplotlib draws it (``plotting.note_picture``), in
-        the font and at the resolution of the figure, so it looks like the
-        figure's own text; the picture is made once and then kept."""
+        the font, at the resolution and in the color scheme of the figure,
+        so it looks like the figure's own text; the picture is made once and
+        then kept (at most :data:`NOTE_PICTURES` of them)."""
         note = self.PENDING_NOTE if self._picture is not None else self._note
         if note is None:
             return
-        dpi = self.figure.dpi                   # (includes the display scaling)
-        key = (note, plotting.current_font(), dpi)
+        fig = self.figure
+        dpi = fig.dpi                           # (includes the display scaling)
+        scheme = getattr(fig, "nanoperiod_scheme", None)
+        key = (note, plotting.current_font(), dpi, scheme)
         image = self._note_pictures.get(key)
         if image is None:
             if len(self._note_pictures) >= self.NOTE_PICTURES:
-                self._note_pictures.clear()
-            pixels = plotting.note_picture(note[0], note[1], dpi)
+                # The oldest goes: dicts keep the order of insertion (a rule
+                # since Python 3.7, and so in CPython 3.6 already).
+                oldest_key = next(iter(self._note_pictures))
+                del self._note_pictures[oldest_key]
+            pixels = plotting.note_picture(note[0], note[1], dpi, scheme)
             height, width = pixels.shape[:2]
             image = QtGui.QImage(pixels.tobytes(), width, height, 4 * width, _RGBA8888).copy()
             self._note_pictures[key] = image
@@ -1840,12 +1847,15 @@ class QtView(View):
             self._graph_actions[name] = action
         return canvas
 
-    def set_graph_options(self, grid, legend, full_range=False):
+    def set_graph_options(self, grid, legend, full_range=False, fit=True):
         if self._result_window is None:
             return
         self._graph_actions["show_grid"].setChecked(bool(grid))
-        self._graph_actions["show_legend"].setChecked(bool(legend))
-        self._graph_actions["full_range"].setChecked(bool(full_range))
+        self._graph_actions["show_legend"].setChecked(bool(legend) and fit)
+        self._graph_actions["full_range"].setChecked(bool(full_range) or not fit)
+        for action in (self._graph_actions["show_legend"], self._graph_actions["full_range"],
+                       self._fit_color_action):
+            action.setEnabled(bool(fit))
 
     def _choice_menu(self, menu, choices, callback, other=None):
         """Fill a menu with mutually exclusive entries.

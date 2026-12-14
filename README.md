@@ -210,6 +210,18 @@ Viridis, Inferno) so that the spectrum is dark where the power is high, or
 pick an exact color map with Other... if the journal asks for one. A figure
 saved with `--no-gui --figure` is light unless `--plot-mode dark` is given.
 
+If no peak stands out of the spectrum, or the Gaussian cannot be fitted to it,
+the result window still opens, with the whole 2D spectrum and the whole
+profile but nothing of a fit: no circle, no Gaussian, no legends. The heading
+says "no peak found" or "peak not fitted", the text below it (and the status
+line of the main window) says why, and peaks that were found are marked in the
+profile and named in a note with their spacings. Meanwhile "Full range" is checked and "Show legend" unchecked, both
+disabled, and so is Theme > Fitted line...; the next result with a fit has the
+options as they were. The plots and the numbers can be saved as usual (the
+columns of the fit stay empty). With `--no-gui` such an image counts as
+failed, but `--figure` still saves its figure. Only a region too small to
+analyze at all gives just a message in the status line.
+
 What the fit drew can be switched off to see the bare data: the dashed
 circle in the spectrum, and the Gaussian, the baseline and the dotted line at
 the peak position (together with its shaded band of one standard deviation)

@@ -657,8 +657,11 @@ class Controller(object):
         Returns
         -------
         spectrum.SpectrumResult or None
-            ``None`` if there is no image or the analysis failed (the reason
-            is shown in the status line).
+            ``None`` if there is no image or nothing could be analyzed (a
+            region too small; the reason is shown in the status line).  If
+            no peak was found or the fit failed, the result window still
+            shows the spectrum and the profile (the result has no fit, and
+            the status line says why).
         """
         if self.gray is None:
             return None
@@ -694,22 +697,17 @@ class Controller(object):
         Returns
         -------
         bool
-            False if the fit failed for that weighting; the previous
-            weighting then stays (the reason is shown in the status line).
+            Whether the result on display (if any) has a fit for that
+            weighting; if the fit failed, the result is shown without one,
+            and the status line says why.
         """
         if weighting not in spectrum.WEIGHTINGS:
             raise ValueError("Unknown weighting: %r" % (weighting,))
         if self.result is not None and weighting != self.result.weighting:
-            try:
-                self.result = self.result.reweighted(weighting)
-            except spectrum.AnalysisError as error:
-                self._set_status(u"The fit of %s failed: %s" % (
-                    plotting.weighting_label(weighting, mathtext=False), error))
-                self._show_result_options()
-                return False
+            self.result = self.result.reweighted(weighting)
         self.weighting = weighting
         self._show_result()
-        return True
+        return self.result is None or self.result.has_fit
 
     def set_profile_scale(self, scale):
         """Choose the axis scales of the profile: ``"log-log"``,
@@ -924,7 +922,10 @@ class Controller(object):
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
                                      self.result_physical_unit and calibrated, calibrated,
                                      self.result_scheme)
-        self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range)
+        # (A result without a fit is drawn whole and without legends whatever
+        # the options; they are kept for the next result.)
+        fit = self.result is None or self.result.has_fit
+        self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range, fit)
 
     def _show_result(self):
         """(Re)draw the result on display with the current options, and mark
@@ -944,7 +945,9 @@ class Controller(object):
                                    self.full_range, self.result_scheme)
             self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
-            self._set_status(u"Result: %s" % result.summary())
+            summary = result.summary()
+            self._set_status(u"Result: %s" % summary if result.has_fit
+                             else summary[:1].upper() + summary[1:])
         self._show_result_options()
 
     # ------------------------------------------------------------------
@@ -1154,6 +1157,14 @@ class Controller(object):
         if full:
             region += u" (full image)"
         headline = result.summary()[0].upper() + result.summary()[1:]
+        if not result.has_fit:
+            headline = u"No result"                 # (why: in the line below)
+            lines = [[(u"Region:", region),
+                      (u"Result:", u"no Gaussian fitted to %s: %s" % (
+                          plotting.weighting_label(result.weighting, mathtext=False),
+                          result.problem[:1].lower() + result.problem[1:]))]]
+            lines.extend([(u"Note:", note)] for note in result.notes)
+            return headline, lines
         lines = [[
             (u"Region:", region),
             (u"Result:", u"Gaussian fitted to %s: k₀ (±σ) = (%s ± %s) %s; "

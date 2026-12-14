@@ -574,13 +574,17 @@ class SpectrumResult(object):
     frequency, profile, counts : ndarray
         The azimuthal profile (see :func:`radial_profile`).
     peaks : list of Peak
-        All significant peaks, ordered by frequency.
-    primary : int
-        Index of the primary peak in *peaks*.
+        All significant peaks, ordered by frequency (empty if none was found).
+    primary : int or None
+        Index of the primary peak in *peaks* (None if none was found).
     weighting : int
         The fit was made to ``frequency**weighting * profile``.
-    fit : PeakFit
-        In units of the weighted profile (see :attr:`weighted_profile`).
+    fit : PeakFit or None
+        In units of the weighted profile (see :attr:`weighted_profile`);
+        None if no peak was found or the fit failed (see *problem*).
+    problem : str or None
+        Why there is no fit (the message of the :class:`AnalysisError`), or
+        None.  The spectrum and the profile are there either way.
     view : ndarray, shape (m, n)
         Central part of the 2-D power spectrum, zero frequency in the middle
         (at ``view[m // 2, n // 2]``), for display.
@@ -595,8 +599,9 @@ class SpectrumResult(object):
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
-                 view, view_step, notes, weighting=0, spectrum=None):
+                 view, view_step, notes, weighting=0, spectrum=None, problem=None):
         self.weighting = int(weighting)
+        self.problem = problem
         self.shape = (int(shape[0]), int(shape[1]))
         self.nm_per_pixel = nm_per_pixel
         self.frequency = frequency
@@ -655,21 +660,21 @@ class SpectrumResult(object):
         Returns
         -------
         SpectrumResult
-            A new result (``self`` if the weighting is the same).
-
-        Raises
-        ------
-        AnalysisError
-            If the fit fails for that weighting.
+            A new result (``self`` if the weighting is the same).  If the
+            fit fails for that weighting (or no peak was found), it has no
+            fit, and :attr:`problem` says why.
         """
         weighting = _check_weighting(weighting)
         if weighting == self.weighting:
             return self
-        fit = fit_peak(self.frequency, self.profile, self.peaks, self.primary, weighting)
-        notes = _notes(self.frequency, fit, self.peaks, self.primary, self.nm_per_pixel)
+        fit, notes, problem = _fit_with_notes(self.frequency, self.profile, self.peaks,
+                                              self.primary, weighting, self.nm_per_pixel)
+        if self.primary is None:
+            problem = self.problem              # (no peak: the reason stays the same)
         return self._derived(SpectrumResult(
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
-            self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum))
+            self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum,
+            problem))
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
@@ -677,37 +682,45 @@ class SpectrumResult(object):
         mention lengths."""
         if nm_per_pixel == self.nm_per_pixel:
             return self
-        notes = _notes(self.frequency, self.fit, self.peaks, self.primary, nm_per_pixel)
+        notes = (_notes(self.frequency, self.fit, self.peaks, self.primary, nm_per_pixel)
+                 if self.fit is not None
+                 else _unfitted_notes(self.peaks, self.primary, nm_per_pixel))
         return self._derived(SpectrumResult(
             self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
-            self.spectrum))
+            self.spectrum, self.problem))
 
     # -- spacing -----------------------------------------------------------
     @property
+    def has_fit(self):
+        """Whether a Gaussian was fitted (else :attr:`problem` says why);
+        the spacing properties below are None without one."""
+        return self.fit is not None
+
+    @property
     def peak(self):
-        """The primary :class:`Peak`."""
-        return self.peaks[self.primary]
+        """The primary :class:`Peak` (None if no peak was found)."""
+        return self.peaks[self.primary] if self.primary is not None else None
 
     @property
     def spacing_px(self):
         """Characteristic spacing ``1 / k0`` in pixels."""
-        return 1.0 / self.fit.center
+        return 1.0 / self.fit.center if self.fit is not None else None
 
     @property
     def spacing_sd_px(self):
         """Standard deviation of the spacing, ``sigma_k / k0**2``, in pixels."""
-        return self.fit.sigma / self.fit.center ** 2
+        return self.fit.sigma / self.fit.center ** 2 if self.fit is not None else None
 
     @property
     def spacing_error_px(self):
         """Uncertainty of the *mean* spacing from the fit, in pixels."""
-        return self.fit.center_error / self.fit.center ** 2
+        return self.fit.center_error / self.fit.center ** 2 if self.fit is not None else None
 
     @property
     def relative_sd(self):
         """``sigma_d / d`` (equal to ``sigma_k / k0``)."""
-        return self.fit.sigma / self.fit.center
+        return self.fit.sigma / self.fit.center if self.fit is not None else None
 
     # -- units -------------------------------------------------------------
     @property
@@ -719,7 +732,9 @@ class SpectrumResult(object):
         """``(label, units per pixel)`` used to present lengths.
 
         The unit is chosen so that the spacing is a handy number (nm, µm,
-        ...); for an uncalibrated image it is ``("px", 1.0)``.
+        ...); for an uncalibrated image it is ``("px", 1.0)``.  Without a
+        fit, a spacing in the middle of what the region can show stands in
+        (``sqrt(2 w)`` pixels, between the Nyquist limit and the width).
         """
         return self._length_unit(False)
 
@@ -732,25 +747,32 @@ class SpectrumResult(object):
     def _length_unit(self, ascii):
         if not self.is_calibrated:
             return "px", 1.0
-        label, nm_per_unit = units.pick_unit(self.spacing_px * self.nm_per_pixel, ascii)
+        typical = self.spacing_px if self.fit is not None else math.sqrt(2.0 * self.shape[1])
+        label, nm_per_unit = units.pick_unit(typical * self.nm_per_pixel, ascii)
         return label, self.nm_per_pixel / nm_per_unit
 
     @property
     def spacing(self):
-        """Characteristic spacing in :attr:`length_unit`."""
-        return self.spacing_px * self.length_unit[1]
+        """Characteristic spacing in :attr:`length_unit` (None without a fit)."""
+        return self.spacing_px * self.length_unit[1] if self.fit is not None else None
 
     @property
     def spacing_sd(self):
-        """Standard deviation of the spacing in :attr:`length_unit`."""
-        return self.spacing_sd_px * self.length_unit[1]
+        """Standard deviation of the spacing in :attr:`length_unit` (None
+        without a fit)."""
+        return self.spacing_sd_px * self.length_unit[1] if self.fit is not None else None
 
     def summary(self):
-        """Result in one line, e.g. ``"spacing 29.99 nm, SD 5.93 nm (20 %)"``.
+        """Result in one line, e.g. ``"spacing 29.99 nm, SD 5.93 nm (20 %)"``;
+        without a fit ``"no result: "`` and why (:attr:`problem`, its first
+        letter in lower case).
 
         The spacing is given with four significant digits and the standard
         deviation with the same number of decimals.
         """
+        if self.fit is None:
+            reason = self.problem or u"no fit"
+            return u"no result: %s" % (reason[:1].lower() + reason[1:])
         label = self.length_unit[0]
         decimals = max(0, 3 - int(math.floor(math.log10(abs(self.spacing)))))
         return u"spacing %.*f %s, SD %.*f %s (%.0f %%)" % (
@@ -794,6 +816,7 @@ def _notes(frequency, fit, peaks, primary, nm_per_pixel):
     if min(fit.center - frequency[fit.first], frequency[fit.last] - fit.center) < 1.5 * fit.sigma:
         notes.append(u"The fit window covers less than 1.5 standard deviations on one side "
                      u"of the peak.")
+    notes.extend(_nyquist_notes(fit.center))
     if len(peaks) > 1:
         others = [units.format_number(1.0 / p.frequency * (nm_per_pixel or 1.0), 4)
                   for i, p in enumerate(peaks) if i != primary]
@@ -801,6 +824,23 @@ def _notes(frequency, fit, peaks, primary, nm_per_pixel):
             len(others), "" if len(others) == 1 else "s", ", ".join(others),
             "nm" if nm_per_pixel else "px"))
     return notes
+
+
+#: A peak at a spacing of fewer pixels than this is close to the Nyquist
+#: limit (2 pixels): the pattern is barely sampled.
+NYQUIST_NOTE_PIXELS = 3.0
+
+
+def _nyquist_notes(frequency):
+    """A remark on a peak at *frequency* (cycles per pixel) close to the
+    Nyquist limit, if it is: there a larger region does not help (it adds no
+    rings beyond the peak), a finer pixel size does."""
+    if frequency * NYQUIST_NOTE_PIXELS <= 1.0:
+        return []
+    return [u"The peak lies close to the Nyquist limit (a spacing of %s px; the limit is "
+            u"2 px): the pattern is barely sampled, and a micrograph at a higher "
+            u"magnification would measure it better than a larger region."
+            % units.format_number(1.0 / frequency, 3)]
 
 
 def analyze(region, nm_per_pixel=None, weighting=0):
@@ -818,33 +858,79 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     Returns
     -------
     SpectrumResult
+        If no peak stands out, or the fit fails, the result has the
+        spectrum and the profile but no fit (:attr:`SpectrumResult.problem`
+        says why).
 
     Raises
     ------
     AnalysisError
-        If the region is too small, shows no peak, or the fit fails.
+        If the region is too small or holds invalid values (there is then
+        nothing to show).
     """
     weighting = _check_weighting(weighting)
     power = power_spectrum(region)
     width = region.shape[1]
     frequency, profile, counts = radial_profile(power, width)
-    peaks, primary = find_peaks(frequency, profile, counts)
+    try:
+        peaks, primary = find_peaks(frequency, profile, counts)
+    except AnalysisError as error:
+        peaks, primary, problem = [], None, u"%s" % error
+    fit, notes, fit_problem = _fit_with_notes(frequency, profile, peaks, primary, weighting,
+                                              nm_per_pixel)
+    if primary is not None:
+        problem = fit_problem
     # The extent of the 2-D view is taken from the unweighted fit, so that it
     # does not depend on the weighting; a failure of that fit is no obstacle.
-    fit = fit_peak(frequency, profile, peaks, primary, weighting)
-    try:
-        plain = fit if weighting == 0 else fit_peak(frequency, profile, peaks, primary)
-    except AnalysisError:
-        plain = fit
-    notes = _notes(frequency, fit, peaks, primary, nm_per_pixel)
+    # Without any fit the whole spectrum is shown (there is no peak to frame).
+    plain = fit
+    if primary is not None and weighting != 0:
+        try:
+            plain = fit_peak(frequency, profile, peaks, primary)
+        except AnalysisError:
+            pass
+    if plain is None:
+        extent = 0.5
+    else:
+        extent = min(0.5, max(3.0 * plain.center, plain.center + 6.0 * plain.sigma))
 
     # Half the 2-D spectrum is kept (for "Full range" and for saving it),
     # and the part worth looking at is shown.
-    extent = min(0.5, max(3.0 * plain.center, plain.center + 6.0 * plain.sigma))
     view = _central_view(power, width, extent)
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
-                          primary, fit, view, view_step, notes, weighting, power)
+                          primary, fit, view, view_step, notes, weighting, power, problem)
+
+
+def _fit_with_notes(frequency, profile, peaks, primary, weighting, nm_per_pixel):
+    """Fit the primary peak and remark on the fit: ``(fit, notes, problem)``;
+    without a peak ``(None, [], None)``; if the fit fails ``(None, notes,
+    why)``, the notes naming the peaks found (:func:`_unfitted_notes`)."""
+    if primary is None:
+        return None, [], None
+    try:
+        fit = fit_peak(frequency, profile, peaks, primary, weighting)
+    except AnalysisError as error:
+        return None, _unfitted_notes(peaks, primary, nm_per_pixel), u"%s" % error
+    return fit, _notes(frequency, fit, peaks, primary, nm_per_pixel), None
+
+
+def _unfitted_notes(peaks, primary, nm_per_pixel):
+    """Where the peaks are that were found but not fitted, as spacings
+    (like the note on further peaks of :func:`_notes`); none without peaks."""
+    if primary is None:
+        return []
+    unit = "nm" if nm_per_pixel else "px"
+    spacing = lambda peak: units.format_number(1.0 / peak.frequency * (nm_per_pixel or 1.0), 4)
+    nyquist = _nyquist_notes(peaks[primary].frequency)
+    if len(peaks) == 1:
+        return [u"A peak was found at spacing %s %s, but it could not be fitted."
+                % (spacing(peaks[primary]), unit)] + nyquist
+    others = [spacing(peak) for index, peak in enumerate(peaks) if index != primary]
+    return [u"The primary peak, at spacing %s %s, could not be fitted; %d further peak%s "
+            u"at spacing %s %s." % (spacing(peaks[primary]), unit, len(others),
+                                    "" if len(others) == 1 else "s", ", ".join(others),
+                                    unit)] + nyquist
 
 
 # ---------------------------------------------------------------------------
@@ -865,7 +951,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     ``k^nI(k)``     the weighted curve that was fitted (only if ``n > 0``)
     ``pixels``      number of Fourier pixels averaged in the ring
     ``fit``         the fitted Gaussian on its baseline, inside the fit
-                    window (empty outside)
+                    window (empty outside, and everywhere without a fit)
     ``baseline``    the baseline alone, inside the fit window
     ==============  ==========================================================
 
@@ -900,14 +986,18 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     head.append(u"pixel size: %s nm/px" % number(result.nm_per_pixel)
                 if result.nm_per_pixel else u"pixel size: unknown (lengths in pixels)")
     head.append(u"unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
-    head.append(u"Gaussian on a linear baseline fitted to $%s$ between k = %s and %s" % (
-        curve, number(result.frequency[fit.first] / per_pixel),
-        number(result.frequency[fit.last] / per_pixel)))
-    head.append(u"peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
-        number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
-    head.append(u"spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, fit uncertainty of L0 = %s %s"
-                % (number(result.spacing), unit, number(result.spacing_sd), unit,
-                   number(result.spacing_error_px * per_pixel), unit))
+    if fit is None:
+        head.append(u"no Gaussian fitted: %s" % result.problem)
+    else:
+        head.append(u"Gaussian on a linear baseline fitted to $%s$ between k = %s and %s" % (
+            curve, number(result.frequency[fit.first] / per_pixel),
+            number(result.frequency[fit.last] / per_pixel)))
+        head.append(u"peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
+            number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
+        head.append(u"spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, "
+                    u"fit uncertainty of L0 = %s %s"
+                    % (number(result.spacing), unit, number(result.spacing_sd), unit,
+                       number(result.spacing_error_px * per_pixel), unit))
     head.extend(u"note: %s" % note for note in result.notes)
 
     columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)"]
@@ -922,7 +1012,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
         if weighting:
             row.append(number(weighted[index]))
         row.append(u"%d" % result.counts[index])
-        inside = fit.first <= index <= fit.last
+        inside = fit is not None and fit.first <= index <= fit.last
         row.append(number(float(fit(frequency))) if inside else u"")
         row.append(number(float(fit.baseline(frequency))) if inside else u"")
         lines.append(delimiter.join(row))
@@ -955,7 +1045,8 @@ def write_spectrum(result, path):
                             ``"um"``, ``"mm"``, ...); ``"px"`` with a
                             ``pixel_size`` of 1 if the image is uncalibrated
     ``k0``, ``sigma``       the peak position and standard deviation of the
-                            fitted Gaussian, cycles per pixel
+                            fitted Gaussian, cycles per pixel (NaN without a
+                            fit)
     ``gaussian_fitted_to``  the curve that the Gaussian was fitted to, one of
                             :data:`FIT_CURVES` (e.g. ``"k^2I(k)"``)
     ======================  ==================================================
@@ -976,5 +1067,7 @@ def write_spectrum(result, path):
     unit, per_pixel = result.ascii_length_unit
     with open(path, "wb") as stream:          # (np.savez would add ".npz" to another name)
         np.savez(stream, power=power, k_extent=extent, pixel_size=float(per_pixel),
-                 length_unit=str(unit), k0=float(result.fit.center),
-                 sigma=float(result.fit.sigma), gaussian_fitted_to=FIT_CURVES[result.weighting])
+                 length_unit=str(unit),
+                 k0=float(result.fit.center) if result.fit is not None else float("nan"),
+                 sigma=float(result.fit.sigma) if result.fit is not None else float("nan"),
+                 gaussian_fitted_to=FIT_CURVES[result.weighting])

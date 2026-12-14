@@ -141,6 +141,19 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert "missing.tif: FAILED" in out and "frame.tif: spacing" in out
 
 
+def test_batch_mode_without_a_peak(tmp_path, capsys):
+    """No peak: a failure (exit code 1), but --figure still saves the
+    spectrum and the profile."""
+    import NanoPeriod
+    path = str(tmp_path / "noise.tif")
+    figure = str(tmp_path / "noise.png")
+    synthetic.save_tiff(path, synthetic.noise((300, 400), seed=4))
+    assert NanoPeriod.main(["--no-gui", path, "--figure", figure]) == 1
+    out = capsys.readouterr().out
+    assert "noise.tif: FAILED: " in out and "figure: %s" % figure in out
+    assert os.path.getsize(figure) > 10000
+
+
 def test_command_line_errors():
     import NanoPeriod
     for arguments in (["--no-gui"], ["--no-gui", "a.tif", "b.tif", "--figure", "x.png"],
