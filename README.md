@@ -56,7 +56,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only); on by default |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -168,7 +168,7 @@ The numbers:
 
   | Key | Content |
   |---|---|
-  | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the flat-fielded, Hann-windowed region, unweighted, without subtracting the noise floor, shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
+  | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the flat-fielded, Hann-windowed region, unweighted, less the noise floor (so that many pixels of noise are below zero), shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
   | `k_extent` | `(kx_min, kx_max, ky_min, ky_max)` of `power` in cycles per pixel: the outer edges of the outer cells, so that with `imshow(..., origin="lower", extent=...)` each value sits at its frequency (row 0 is the most negative k_y) |
   | `pixel_size`, `length_unit` | the pixel size in the unit the result is given in (`"nm"`, `"um"`, `"mm"`, ...), so that `k_extent / pixel_size` is in 1/`length_unit`; for an uncalibrated image `1.0` and `"px"` |
   | `k0`, `sigma` | peak position and standard deviation of the fitted Gaussian, cycles per pixel |
@@ -198,7 +198,7 @@ The numbers:
   less the noise floor, the weighted curve if one was fitted, the number of pixels per ring, fit
   and baseline inside the fit window, in the unit shown. Lines starting with
   `#` at the top describe the result (the image with its full path, the
-  region, the flat field and the noise floor, the fit).
+  region, the flat field and the spectral subtraction, the fit).
 
 The picture is the plot alone, as it is shown: a PNG image with a
 transparent background at 300 or 96 DPI, or an SVG drawing with editable
@@ -323,7 +323,7 @@ Each step is documented in detail at the top of its module.
 | Display | `display.py` | As saved, or a linear stretch between the 0.175% and 99.825% percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
 | Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
-| Analysis | `spectrum.py` | Flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average less the noise floor (median above 0.4 cycles/px), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
+| Analysis | `spectrum.py` | Flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average with spectral subtraction of the noise floor (median above 0.4 cycles/px; for a turned region allowing for the damping of noise by the resampling), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
 ## Layout of the code

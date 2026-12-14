@@ -208,6 +208,89 @@ def test_flat_field_ignores_the_hump_it_makes():
     assert wide.reweighted(1).fit.first >= wide.fit.first          # (also when refitted)
 
 
+def test_spectrum_less_the_noise_floor():
+    """The 2-D spectrum shown and saved is lowered by the floor, pixel by
+    pixel, so that its ring averages are the profile (both below zero where
+    there is only noise); the half spectrum is kept as measured.  The gains
+    of the corrected region lie between 0 and 1."""
+    image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=14, noise_sigma=8.0, slow=20.0)
+    result = spectrum.analyze(image)
+    assert result.noise_floor is not None and (result.profile < 0).any()
+    whole = result.whole()
+    assert whole.min() < 0.0
+    rings = spectrum.radial_profile(np.fft.ifftshift(whole))[1]
+    assert np.allclose(rings, result.profile, rtol=1e-4, atol=1e-5 * result.profile.max())
+    measured = spectrum.radial_profile(result.spectrum, 420)[1]
+    assert np.allclose(measured, result.profile + result.noise_floor, rtol=1e-5)
+    rows, cols = result.view.shape                                   # the view is a part of it
+    assert np.array_equal(whole[150 - rows // 2:150 + rows // 2, 210 - cols // 2:210 + cols // 2],
+                          result.view)
+    gains = result.ring_gains
+    assert gains.min() == 0.0 and gains.max() <= 1.0
+    measured_gains = np.maximum(result.profile, 0.0) / measured
+    assert gains[:len(measured_gains)] == pytest.approx(measured_gains, rel=1e-5, abs=1e-7)
+
+
+def test_corrected_region_takes_off_the_noise():
+    """The corrected region is the flat-fielded region with its Fourier
+    amplitudes multiplied by sqrt(g) of their rings: closer to the pattern
+    without noise than the flat-fielded region alone.  Without corrections
+    it is the region as it is; another region is refused."""
+    from compat import rfft2
+    clean = synthetic.ring_texture((300, 420), 0.08, 0.01, seed=16, noise_sigma=0.0)
+    noisy = clean + np.random.RandomState(17).normal(0.0, 25.0, clean.shape)
+    result = spectrum.analyze(noisy)
+    corrected = spectrum.corrected_region(noisy, result)
+    flat = spectrum.flat_field(noisy, result.flat_field)
+    assert corrected.dtype == np.float32 and corrected.shape == noisy.shape
+    target = spectrum.flat_field(clean, result.flat_field)
+    correlation = lambda a, b: np.corrcoef(a.ravel(), b.ravel())[0, 1]
+    assert correlation(corrected, target) > correlation(flat, target) + 0.1
+    assert corrected.std() < 0.8 * flat.std()                        # the noise is gone
+    # Exactly sqrt(g) of the ring, e.g. at the pixel of the peak's ring on the x axis.
+    column = int(round(result.fit.center * 420))
+    ring = int(round(column / 420.0 / result.ring_step))
+    ratio = rfft2(corrected)[0, column] / rfft2(flat)[0, column]
+    assert abs(ratio) == pytest.approx(np.sqrt(result.ring_gains[ring]), rel=1e-3)
+    # Neither correction: the region as it is.
+    plain = spectrum.SpectrumResult(noisy.shape, None, result.frequency, result.profile,
+                                    result.counts, [], None, None, result.view, result.view_step,
+                                    [])
+    assert np.allclose(spectrum.corrected_region(noisy, plain), noisy.astype(np.float32))
+    with pytest.raises(ValueError):
+        spectrum.corrected_region(noisy[:200], result)
+
+
+def test_noise_of_a_turned_region_allows_for_the_resampling():
+    """A turned region is resampled with a cubic spline, which damps the
+    noise towards the Nyquist limit; the model predicts that damping, and
+    with the angle the floor is found as for an upright region (without it,
+    the profile does not level off and no floor is subtracted)."""
+    rng = np.random.RandomState(23)
+    noise = rng.normal(0.0, 10.0, (1000, 1000))
+    region = roi.extract(noise, roi.RotatedRect(500, 500, 600, 450, 25.0))
+    frequency, profile = spectrum.radial_profile(spectrum.power_spectrum(region), 600)[:2]
+    model = spectrum.resampling_noise(25.0, frequency)
+    band = frequency >= 0.4
+    assert model[band].min() < 0.8 and model[frequency < 0.1][1:].min() > 0.98
+    assert np.median(profile[band] / 100.0 / model[band]) == pytest.approx(1.0, abs=0.03)
+    image = synthetic.ring_texture((1000, 1000), 0.08, 0.008, seed=24, noise_sigma=8.0)
+    turned = roi.extract(image, roi.RotatedRect(500, 500, 600, 450, 25.0))
+    assert spectrum.analyze(turned).noise_floor is None
+    result = spectrum.analyze(turned, turned=25.0)
+    assert result.noise_floor == pytest.approx(64.0, rel=0.05)
+    assert result.noise_shape is not None and len(result.noise_shape) == len(result.frequency)
+    assert result.floor_values == pytest.approx(result.noise_floor * result.noise_shape)
+    first = result.first_pass                       # (measured: before the flat field)
+    assert np.allclose(result.measured_profile, first.profile + first.floor_values)
+    # The 2-D spectrum is lowered ring by ring by the same amounts.
+    rings = spectrum.radial_profile(np.fft.ifftshift(result.whole()))[1]
+    assert np.allclose(rings, result.profile, rtol=1e-3, atol=1e-4 * result.profile.max())
+    for other in (result.reweighted(1), result.with_pixel_size(2.0), result.first_pass):
+        assert other.noise_shape is not None
+    assert result.corrections()[1].endswith(u", corrected for the resampling of the turned region")
+
+
 def test_window_cut_only_where_it_starts_at_the_limit():
     """The fit window counts as cut by the flat field only if it really starts
     at the lowest frequency allowed; a deep valley towards a lower neighbor
@@ -461,7 +544,7 @@ def test_peak_found_but_not_fitted():
     assert len(result.notes) == 2 and result.noise_floor is None
     assert result.notes[1].startswith(u"The peak lies close to the Nyquist limit (a spacing "
                                       u"of %s px;" % units.format_number(spacing, 3))
-    assert result.corrections()[1].startswith(u"no floor subtracted (the spectrum does not "
+    assert result.corrections()[1].startswith(u"no spectral subtraction (the spectrum does not "
                                               u"level off above k = ")
     # With further peaks, the note names the primary one and the others.
     peaks = [spectrum.Peak(10, 0.1, 1.0, 1.0, 2.0), spectrum.Peak(40, 0.4, 1.0, 1.0, 2.0)]

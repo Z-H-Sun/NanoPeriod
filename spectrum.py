@@ -45,8 +45,19 @@ The steps
    floor** is measured as the median of the ring averages above
    :data:`NOISE_FLOOR_FREQUENCY` (0.4 cycles/px, where real micrographs show
    nothing but noise) and subtracted from the profile that is shown, fitted
-   and saved (see :func:`noise_floor`).  The peak search and the choice of
-   the fit window work on the profile as measured: they take its logarithm.
+   and saved (see :func:`noise_floor`); values below zero are left as they
+   are.  The peak search and the choice of the fit window work on the
+   profile as measured: they take its logarithm.  The 2-D spectrum that is
+   shown and saved is lowered by the floor too, pixel by pixel (many pixels
+   of noise then fall below zero).  A turned region was resampled by
+   :func:`roi.extract` with a cubic spline, which damps the noise towards
+   the Nyquist limit (by up to a third at 10 degrees): there the profile is
+   divided by that known damping (:func:`resampling_noise`) to find the
+   floor, and the floor times the damping is what is subtracted.  :func:`corrected_region`
+   shows the region with both corrections: its Fourier amplitudes multiplied,
+   ring by ring, by ``sqrt(g)`` with ``g(k) = max(I(k) - C, 0) / I(k)`` (``I``
+   as measured, ``C`` the floor), so that the power of a ring is the profile
+   less the floor where that is positive.
 
 3. **Peak search** (:func:`find_peaks`).  The profile is smoothed (on a
    logarithmic power scale) with a Gaussian whose width grows in proportion
@@ -115,12 +126,13 @@ import numpy as np
 from scipy import ndimage, optimize, signal
 
 import units
-from compat import dct2, fft, rfft2, rfftfreq
+from compat import dct2, fft, irfft2, rfft2, rfftfreq
 
 __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
            "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
            "analyze", "write_table", "write_spectrum", "FIT_CURVES", "flat_field",
-           "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency"]
+           "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency",
+           "corrected_region", "resampling_noise"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
@@ -167,6 +179,11 @@ FLAT_FIELD_PERIODS = 2.0
 PASSBAND_EDGE = 0.5
 #: The noise floor is measured above this frequency (cycles per pixel) ...
 NOISE_FLOOR_FREQUENCY = 0.4
+#: The model of resampled noise (:func:`resampling_noise`) averages each ring
+#: over this many directions (of half a turn) and adds up this many copies of
+#: the spectrum on either side along each axis.
+RESAMPLING_ANGLES = 90
+RESAMPLING_COPIES = 2
 #: ... on at least this many rings, away from the peaks found there, and only
 #: if the profile is flat there: the medians of the lower and the upper half of
 #: all rings above that frequency differ by at most this fraction (medians, so
@@ -436,7 +453,49 @@ def radial_profile(power, width=None):
     return frequency, profile, counts[filled]
 
 
-def noise_floor(frequency, profile, peaks=()):
+def resampling_noise(angle, frequency):
+    """How the resampling of a region turned by *angle* degrees (a cubic
+    spline, see :func:`roi.extract`) changes the power of white noise, ring
+    by ring: 1 without a change, less towards the Nyquist limit.
+
+    The spline through the pixels has the response ``Phi(f)``, per axis
+    ``sinc(f)**4 * 3 / (2 + cos(2 pi f))``, its power spectrum (for noise of
+    unit power) ``Phi**2``.  It is sampled on the turned grid of the region,
+    whose points fall on all positions between the pixels alike, so that the
+    copies of that spectrum at the multiples of the sampling frequency add up
+    in power: ``sum over m of Phi**2(R (k + m))``, averaged over each ring.
+    On white noise this agrees with the measured profile within about 1 %
+    above 0.4 cycles/px, at any angle.  A quarter turn is no resampling (the
+    pixels are only rearranged): there the function is not to be used.
+
+    Parameters
+    ----------
+    angle : float
+    frequency : ndarray
+        The mean radius of each ring (cycles per pixel).
+
+    Returns
+    -------
+    ndarray of float
+    """
+    turn = math.radians(angle)
+    cos, sin = math.cos(turn), math.sin(turn)
+    theta = (np.arange(RESAMPLING_ANGLES) + 0.5) * (math.pi / RESAMPLING_ANGLES)
+    kx = np.asarray(frequency, dtype=float)[:, None] * np.cos(theta)[None, :]
+    ky = np.asarray(frequency, dtype=float)[:, None] * np.sin(theta)[None, :]
+    total = np.zeros_like(kx)
+    reach = RESAMPLING_COPIES
+    for mx in range(-reach, reach + 1):
+        for my in range(-reach, reach + 1):
+            x, y = kx + mx, ky + my
+            response = 1.0
+            for f in (cos * x - sin * y, sin * x + cos * y):
+                response = response * (np.sinc(f) ** 4 * 3.0 / (2.0 + np.cos(2.0 * math.pi * f)))
+            total += response ** 2
+    return total.mean(axis=1)
+
+
+def noise_floor(frequency, profile, peaks=(), shape=None):
     """The noise floor of a profile: the median of the ring averages from
     :data:`NOISE_FLOOR_FREQUENCY` up to the Nyquist limit, leaving out the
     rings within a fit window of a peak (see :func:`fit_peak`).
@@ -451,6 +510,10 @@ def noise_floor(frequency, profile, peaks=()):
     frequency, profile : ndarray
         As returned by :func:`radial_profile`.
     peaks : sequence of Peak
+    shape : ndarray, optional
+        How the noise varies from ring to ring (:func:`resampling_noise`):
+        the profile is divided by it first, and the floor is that of white
+        noise before the resampling.
 
     Returns
     -------
@@ -467,12 +530,74 @@ def noise_floor(frequency, profile, peaks=()):
         used &= np.abs(frequency - peak.frequency) > reach
     if used.sum() < NOISE_FLOOR_RINGS:
         return None
+    if shape is not None:
+        profile = profile / shape
     values = profile[band]                      # (in order of frequency)
     half = len(values) // 2
     lower, upper = float(np.median(values[:half])), float(np.median(values[half:]))
     if not (upper > 0 and abs(lower / upper - 1.0) <= NOISE_FLOOR_FLATNESS):
         return None
     return float(np.median(profile[used]))
+
+
+def _ring_table(frequency, values, step):
+    """*values* of the rings of a profile as a table over all ring numbers
+    (*step* the ring width, cycles per pixel); rings missing from the
+    profile get the values of their neighbors."""
+    numbers = np.rint(frequency / step).astype(np.int64)
+    return np.interp(np.arange(numbers[-1] + 1), numbers, values).astype(np.float32)
+
+
+def _ring_gains(frequency, profile, floor, step):
+    """The gain ``g = max(I - C, 0) / I`` of every ring number (see the
+    module's step 2), from the *profile* less the *floor* ``C`` (a number,
+    or one for each ring), or None without a floor.  *step* is the ring
+    width (cycles per pixel)."""
+    if floor is None:
+        return None
+    measured = profile + floor
+    gain = np.where(measured > 0, np.maximum(profile, 0.0) / np.where(measured > 0, measured, 1.0),
+                    0.0)
+    return _ring_table(frequency, gain, step)
+
+
+def _per_ring(block, fy, fx, step, table, subtract=False):
+    """Multiply *block* in place, pixel by pixel, by the value of its ring in
+    *table* (by ring number; beyond the last ring, i.e. in the corners past
+    the Nyquist limit, the last value), or with *subtract* take that value
+    off.  *fy* and *fx* are the frequencies of its rows and columns (cycles
+    per pixel).  Done in slices of rows, so that the temporary arrays stay
+    small."""
+    fx = fx.astype(np.float32)[None, :]
+    last = len(table) - 1
+    for start in range(0, block.shape[0], 256):
+        rows = fy[start:start + 256].astype(np.float32)[:, None]
+        ring = np.rint(np.hypot(rows, fx) / np.float32(step)).astype(np.int32)
+        np.minimum(ring, last, out=ring)
+        if subtract:
+            block[start:start + 256] -= table[ring]
+        else:
+            block[start:start + 256] *= table[ring]
+    return block
+
+
+def _centered_frequencies(count, size):
+    """Frequencies of the rows (or columns) of a block of *count* centered
+    on zero frequency (at index ``count // 2``), for a side of *size* px."""
+    return (np.arange(count) - count // 2) / float(size)
+
+
+def _less_floor(block, frequency, floor, step, size):
+    """Take the noise *floor* (a number, or one for each ring of the
+    profile at *frequency*) off a 2-D *block* of the spectrum centered on
+    zero frequency, in place; *size* is ``(height, width)`` of the region."""
+    if np.ndim(floor) == 0:
+        block -= np.float32(floor)
+        return block
+    rows, columns = block.shape
+    return _per_ring(block, _centered_frequencies(rows, size[0]),
+                     _centered_frequencies(columns, size[1]), step,
+                     _ring_table(frequency, floor, step), subtract=True)
 
 
 def _centered(half, rows, columns):
@@ -642,9 +767,9 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0, floor=None, lowest
         The curve fitted is ``frequency**weighting * profile`` (see
         :data:`WEIGHTINGS`).  The fit window is found on the unweighted
         profile whatever the weighting.
-    floor : float or None
+    floor : float, ndarray or None
         The noise floor that was subtracted from *profile* (see
-        :func:`noise_floor`).  The window is found on the profile as it was
+        :func:`noise_floor`), a number or one for each ring.  The window is found on the profile as it was
         measured, with the floor, as the peaks were (its logarithm is
         smoothed); the fit is made to *profile*.
     lowest : float, optional
@@ -751,6 +876,10 @@ class SpectrumResult(object):
     noise_floor : float or None
         The noise floor subtracted from *profile* (see :func:`noise_floor`);
         None if none was (the profile is then as measured).
+    noise_shape : ndarray or None
+        For a turned region, how resampling it changed the noise ring by
+        ring (:func:`resampling_noise`): what was subtracted is the floor
+        times this (:attr:`floor_values`).  None for an upright region.
     flat_field : float or None
         Standard deviation in pixels of the blur subtracted from the region
         before the spectrum was taken (see :func:`flat_field`); None if the
@@ -782,17 +911,20 @@ class SpectrumResult(object):
         cycles per pixel.
     spectrum : ndarray, shape (h, w // 2 + 1), or None
         Half the 2-D power spectrum (float32), as :func:`power_spectrum`
-        gives it (of the flat-fielded region, without subtracting the noise
-        floor); :meth:`whole` makes the full one.  *view* is a part of it.
+        gives it (of the flat-fielded region), as measured.  :meth:`whole`
+        makes the full one, and *view* is a part of that: both less the
+        noise floor (*noise_floor*).
     notes : list of str
         Remarks on the reliability of the result.
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
                  view, view_step, notes, weighting=0, spectrum=None, problem=None,
-                 noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0):
+                 noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0,
+                 noise_shape=None):
         self.weighting = int(weighting)
         self.noise_floor = noise_floor
+        self.noise_shape = noise_shape
         self.flat_field = flat_field
         self.first_pass = first_pass
         self.ignored_peaks = int(ignored_peaks)
@@ -824,9 +956,23 @@ class SpectrumResult(object):
         whole = self._kept[0]
         if whole is None and self.spectrum is not None:
             whole = whole_spectrum(self.spectrum, self.shape[1])
+            if self.noise_floor is not None:
+                _less_floor(whole, self.frequency, self.floor_values, self.ring_step, self.shape)
             if keep:
                 self._kept[0] = whole
         return whole
+
+    @property
+    def ring_step(self):
+        """Width of the rings of the profile, cycles per pixel."""
+        return 1.0 / min(self.shape)
+
+    @property
+    def ring_gains(self):
+        """The gain ``g`` of every ring number for the noise floor, by whose
+        square root :func:`corrected_region` multiplies the Fourier
+        amplitudes (see the module's step 2), or None without a floor."""
+        return _ring_gains(self.frequency, self.profile, self.floor_values, self.ring_step)
 
     def forget_whole(self):
         """Stop keeping the full spectrum (see :meth:`whole`)."""
@@ -864,14 +1010,15 @@ class SpectrumResult(object):
             return self
         fit, notes, problem = _fit_with_notes(self.frequency, self.profile, self.peaks,
                                               self.primary, weighting, self.nm_per_pixel,
-                                              self.noise_floor, self._fit_lowest())
+                                              self.floor_values, self._fit_lowest())
         if self.primary is None:
             problem = self.problem              # (no peak: the reason stays the same)
         first_pass = self.first_pass.reweighted(weighting) if self.first_pass else None
         return self._derived(SpectrumResult(
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum,
-            problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks))
+            problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks,
+            self.noise_shape))
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
@@ -887,18 +1034,27 @@ class SpectrumResult(object):
             self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
             self.spectrum, self.problem, self.noise_floor, self.flat_field, first_pass,
-            self.ignored_peaks))
+            self.ignored_peaks, self.noise_shape))
 
     def _fit_lowest(self):
         """Where a fit window must start at the lowest (see :func:`fit_peak`)."""
         return passband_frequency(self.flat_field) if self.flat_field else None
 
     @property
+    def floor_values(self):
+        """What was subtracted from the profile for the noise floor: the floor,
+        for a turned region times :attr:`noise_shape` (one for each ring);
+        None without."""
+        if self.noise_floor is None or self.noise_shape is None:
+            return self.noise_floor
+        return self.noise_floor * self.noise_shape
+
+    @property
     def measured_profile(self):
         """The profile as measured on the region as it was: without the flat
         field (the first pass's) and without subtracting a noise floor."""
         plain = self.first_pass or self
-        return plain.profile if plain.noise_floor is None else plain.profile + plain.noise_floor
+        return plain.profile if plain.noise_floor is None else plain.profile + plain.floor_values
 
     def corrections(self):
         """What was done to the region and the profile beyond the plain
@@ -918,12 +1074,17 @@ class SpectrumResult(object):
                 filtered += u"; fit window cut at %s/\u03c3" % PASSBAND_EDGE
         above = u"%s %s\u207b\u00b9" % (units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3), unit)
         if self.noise_floor is None:
-            noise = u"no floor subtracted (the spectrum does not level off above k = %s)" % above
+            noise = u"no spectral subtraction (the spectrum does not level off above k = %s)" \
+                % above
         else:
-            noise = u"floor subtracted, the median above k = %s" % above
+            noise = u"spectral subtraction, by the median above k = %s" % above
             if self.primary is not None:
+                floor = self.floor_values
+                floor = floor if np.ndim(floor) == 0 else floor[self.peak.index]
                 noise += u" (%s%% of the peak)" % units.format_number(
-                    100.0 * self.noise_floor / self.peak.height, 2)
+                    100.0 * floor / self.peak.height, 2)
+            if self.noise_shape is not None:
+                noise += u", corrected for the resampling of the turned region"
         return filtered, noise
 
     # -- spacing -----------------------------------------------------------
@@ -1077,7 +1238,7 @@ def _nyquist_notes(frequency):
             % units.format_number(1.0 / frequency, 3)]
 
 
-def analyze(region, nm_per_pixel=None, weighting=0):
+def analyze(region, nm_per_pixel=None, weighting=0, turned=None):
     """Measure the characteristic spacing of an image region.
 
     Parameters
@@ -1088,6 +1249,10 @@ def analyze(region, nm_per_pixel=None, weighting=0):
         Pixel size.  Without it all lengths are reported in pixels.
     weighting : int
         Fit the Gaussian to ``k**weighting * I(k)`` (see :data:`WEIGHTINGS`).
+    turned : float, optional
+        The angle (degrees) of a region that was resampled to make it
+        upright (see :func:`roi.extract`; not for a quarter turn), for the
+        noise floor (:func:`resampling_noise`).
 
     Returns
     -------
@@ -1105,22 +1270,27 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     weighting = _check_weighting(weighting)
     # First pass, on the region as it is: the spacing sets the blur of the
     # flat field (step 0).
-    plain = _analyze_once(region, nm_per_pixel, weighting)
+    plain = _analyze_once(region, nm_per_pixel, weighting, turned=turned)
     if plain.primary is None:
         return plain
     found = plain.peak.frequency
     sigma = FLAT_FIELD_PERIODS / found
-    result = _analyze_once(flat_field(region, sigma), nm_per_pixel, weighting, sigma)
+    result = _analyze_once(flat_field(region, sigma), nm_per_pixel, weighting, sigma,
+                           plain.noise_shape if turned is not None else None)
     result.first_pass = plain
     return result
 
 
-def _analyze_once(region, nm_per_pixel, weighting, sigma=None):
+def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turned=None):
     """One pass of :func:`analyze` on *region* (flat-fielded with a blur of
-    *sigma* pixels, or as it is), ignoring peaks below *1/sigma*."""
+    *sigma* pixels, or as it is), ignoring peaks below *1/sigma*.  The noise
+    of a turned region has the *shape* of :func:`resampling_noise`, which is
+    computed for the angle *turned* if not given."""
     power = power_spectrum(region)
     width = region.shape[1]
     frequency, profile, counts = radial_profile(power, width)
+    if shape is None and turned is not None:
+        shape = resampling_noise(turned, frequency)
     lowest = 1.0 / sigma if sigma is not None else None
     try:
         peaks, primary = find_peaks(frequency, profile, counts, lowest)
@@ -1134,12 +1304,13 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None):
                           for peak in find_peaks(frequency, profile, counts)[0])
         except AnalysisError:
             pass
-    floor = noise_floor(frequency, profile, peaks)
+    floor = noise_floor(frequency, profile, peaks, shape)
+    subtracted = None if floor is None else floor if shape is None else floor * shape
     if floor is not None:
-        profile = profile - floor
+        profile = profile - subtracted
     fit_lowest = passband_frequency(sigma) if sigma else None
     fit, notes, fit_problem = _fit_with_notes(frequency, profile, peaks, primary, weighting,
-                                              nm_per_pixel, floor, fit_lowest)
+                                              nm_per_pixel, subtracted, fit_lowest)
     if primary is not None:
         problem = fit_problem
     # The extent of the 2-D view is taken from the unweighted fit, so that it
@@ -1148,7 +1319,8 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None):
     plain = fit
     if primary is not None and weighting != 0:
         try:
-            plain = fit_peak(frequency, profile, peaks, primary, floor=floor, lowest=fit_lowest)
+            plain = fit_peak(frequency, profile, peaks, primary, floor=subtracted,
+                             lowest=fit_lowest)
         except AnalysisError:
             pass
     if plain is None:
@@ -1159,10 +1331,58 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None):
     # Half the 2-D spectrum is kept (for "Full range" and for saving it),
     # and the part worth looking at is shown.
     view = _central_view(power, width, extent)
+    if floor is not None:
+        _less_floor(view, frequency, subtracted, 1.0 / min(region.shape), region.shape)
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
                           primary, fit, view, view_step, notes, weighting, power, problem,
-                          floor, sigma, ignored_peaks=ignored)
+                          floor, sigma, ignored_peaks=ignored, noise_shape=shape)
+
+
+def corrected_region(region, result):
+    """The region as the analysis of *result* corrected it: flat-fielded
+    (if the result was, with its blur) and with the noise floor taken off
+    (if one was subtracted): its Fourier amplitudes multiplied, ring by ring,
+    by ``sqrt(g)``, so that the power of every ring is the profile less the
+    floor (see the module's step 2).  Without the Hann window of the
+    analysis, which would darken the borders.
+
+    Parameters
+    ----------
+    region : ndarray, shape (h, w)
+        The region that was analyzed (the same pixels).
+    result : SpectrumResult
+        Its analysis, or the first pass of it.
+
+    Returns
+    -------
+    ndarray of float32, shape (h, w)
+        Around zero where the region was flat-fielded or the floor taken
+        off; the region as it is if neither was.
+
+    Raises
+    ------
+    ValueError
+        If the region is not the one analyzed (another shape).
+    """
+    region = np.asarray(region)
+    if region.shape != result.shape:
+        raise ValueError("The region (%d x %d px) is not the one analyzed (%d x %d px)."
+                         % (region.shape[1], region.shape[0], result.shape[1], result.shape[0]))
+    if result.flat_field is not None:
+        data = flat_field(region, result.flat_field)
+    else:
+        data = region.astype(np.float32)        # (a copy, as with the flat field)
+    gains = result.ring_gains
+    if gains is None:
+        return data
+    height, width = data.shape
+    transform = rfft2(data)
+    del data
+    _per_ring(transform, fft.fftfreq(height), rfftfreq(width), result.ring_step,
+              np.sqrt(gains))
+    corrected = irfft2(transform, s=(height, width))
+    return corrected.astype(np.float32, copy=False)
 
 
 def _fit_with_notes(frequency, profile, peaks, primary, weighting, nm_per_pixel, floor,
@@ -1262,10 +1482,16 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
         head.append(u"Flat field: a Gaussian blur of sigma = %s px subtracted from the region "
                     u"before the FFT" % number(result.flat_field))
     if result.noise_floor is None:
-        head.append(u"Noise floor: none subtracted")
+        head.append(u"Spectral subtraction from I: none")
+    elif result.noise_shape is None:
+        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.), the median "
+                    u"of the ring averages above k = %s 1/px" % (number(result.noise_floor),
+                                                                 NOISE_FLOOR_FREQUENCY))
     else:
-        head.append(u"Noise floor: %s (a.u.) subtracted from I, the median of the ring averages "
-                    u"above k = %s 1/px" % (number(result.noise_floor), NOISE_FLOOR_FREQUENCY))
+        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.), multiplied by the "
+                    u"damping of noise due to the cubic resampling of the turned region; the floor "
+                    u"is the median of the ring averages above k = %s 1/px divided by that damping"
+                    % (number(result.noise_floor), NOISE_FLOOR_FREQUENCY))
     if fit is None:
         head.append(u"No Gaussian fitted: %s" % result.problem)
     else:
@@ -1280,7 +1506,8 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
                        number(result.spacing_error_px * per_pixel), unit))
     head.extend(u"Note: %s" % note for note in result.notes)
 
-    head.append(u"Raw I: the profile as measured, without the flat field and the noise floor")
+    head.append(u"Raw I: the profile as measured, without the flat field and the spectral "
+                u"subtraction")
     columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)", u"raw I (a.u.)"]
     raw = result.measured_profile
     if weighting:
@@ -1313,9 +1540,9 @@ def write_spectrum(result, path):
     ``power``               the full spectrum as analyzed (float32, shape
                             (h, w) for a region of h x w pixels): linear
                             power, arbitrary units, of the flat-fielded,
-                            Hann-windowed region, unweighted, without
-                            subtracting the noise floor, zero frequency at
-                            ``[h // 2, w // 2]``
+                            Hann-windowed region, unweighted, less the
+                            noise floor (so that many pixels of noise are
+                            below zero), zero frequency at ``[h // 2, w // 2]``
     ``k_extent``            ``(kx_min, kx_max, ky_min, ky_max)`` of *power*
                             in cycles per pixel: the outer edges of the
                             outer cells (row ``i`` is centered on ``k_y =

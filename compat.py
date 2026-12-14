@@ -12,7 +12,7 @@ Nothing in this module may import a GUI toolkit.
 from numpy import fft as _numpy_fft
 from PIL import Image
 
-__all__ = ["fft", "rfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
+__all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
            "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
            "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
            "set_canvas_cursor", "drop_pending_draw", "font_key"]
@@ -40,6 +40,7 @@ fft = _pick_fft_module()
 # precision stays single, or else from NumPy (scipy.fftpack has no rfft2, and
 # its rfftfreq means something else).
 rfft2 = getattr(fft, "rfft2", None) or _numpy_fft.rfft2
+irfft2 = getattr(fft, "irfft2", None) or _numpy_fft.irfft2
 rfftfreq = _numpy_fft.rfftfreq
 
 

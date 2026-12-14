@@ -144,6 +144,26 @@ SOURCE_NAMES = {
 }
 
 
+#: The names of the corrections, as the status line names those applied.
+FLAT_FIELD_NAME = u"Gaussian high-pass filter"
+SUBTRACTION_NAME = u"spectral subtraction"
+
+
+def _applied(result):
+    """``", with ... applied"`` naming the corrections that were made to
+    *result* (none: nothing), for the status line."""
+    names = [name for name, done in zip((FLAT_FIELD_NAME, SUBTRACTION_NAME),
+                                        _corrections(result)) if done]
+    return u", with %s applied" % u" and ".join(names) if names else u""
+
+
+def _corrections(result):
+    """What the analysis of *result* corrected: ``(flat field, noise
+    floor)``, each True or False; the key of a picture of the corrected
+    region (see ``Controller._show_region_image``)."""
+    return result.flat_field is not None, result.noise_floor is not None
+
+
 class Controller(object):
     """Application logic.
 
@@ -232,6 +252,12 @@ class Controller(object):
         self.calibration_memory = None
 
         self._stale = None                  # what has changed since: "Image", "Region" or None
+        # The analyzed region as the analysis corrected it, in 8 bits, shown
+        # over the image while the result belongs to the region (see
+        # _show_region_image): the corrections made (_corrections) ->
+        # (picture, its auto-contrast limits).  Each one is kept once made,
+        # until the next analysis.
+        self._region_images = {}
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -586,6 +612,7 @@ class Controller(object):
         self.view.set_auto_contrast(self.auto_contrast)
         if self.gray is not None:
             self.panel.set_limits(*self._display_limits())
+            self._show_region_image()
 
     def calibrate_dialog(self, remembered=()):
         """Check or change where the annotation panel is cut off and the
@@ -670,14 +697,22 @@ class Controller(object):
         self.view.set_cursor("wait")
         self.backend.process_events()
         try:
-            region = roi.extract(self.micrograph, self._absolute(rect))
-            result = spectrum.analyze(region, self.calibration.nm_per_pixel, self.weighting)
+            absolute = self._absolute(rect)
+            pixels = roi.extract(self.micrograph, absolute)
+            # A turned region is resampled, which changes its noise (see
+            # spectrum.resampling_noise); a quarter turn only moves pixels.
+            turned = absolute.angle if absolute.normalized().quarter_turns is None else None
+            result = spectrum.analyze(pixels, self.calibration.nm_per_pixel, self.weighting,
+                                      turned)
+            picture = display.to_uint8(spectrum.corrected_region(pixels, result))
+            del pixels
         except (spectrum.AnalysisError, ValueError) as error:
             self._set_status(u"Analysis failed: %s" % error)
             return None
         finally:
             self.panel.restore_cursor()
         self.result = result
+        self._region_images = {_corrections(result): (picture, display.auto_contrast_limits(picture))}
         # What the result refers to, in words; the region and the viewport
         # may change while the result stays on display.
         region = self._absolute(rect)
@@ -947,7 +982,8 @@ class Controller(object):
             self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
             summary = result.summary()
-            self._set_status(u"Result: " + summary if result.has_fit else summary)
+            self._set_status(u"Result: " + summary + _applied(result) if result.has_fit
+                             else summary)
         self._show_result_options()
 
     # ------------------------------------------------------------------
@@ -1035,6 +1071,27 @@ class Controller(object):
                 self.view.set_result_note(STALE_NOTE[0] % stale, STALE_NOTE[1])
             else:
                 self.view.set_result_note(None)
+        self._show_region_image(rect)
+
+    def _show_region_image(self, rect=None):
+        """Show the analyzed region as the analysis corrected it (flat field,
+        noise floor; ``spectrum.corrected_region``) over the image, on the
+        selected region (*rect*, by default the panel's), as long as the
+        result belongs to it: like the note of :meth:`_show_stale`, it goes
+        when the region or the image changes, and comes back with the
+        analyzed region.  Its contrast follows Auto contrast: its own
+        automatic limits, or all of its 256 levels."""
+        entry = self._region_images.get(_corrections(self.result)) if self.result else None
+        if entry is None or self._stale or self.gray is None:
+            self.panel.hide_region_image()
+            return
+        picture, automatic = entry
+        rect = rect if rect is not None else self.panel.roi
+        if rect is None:
+            self.panel.hide_region_image()
+            return
+        self.panel.show_region_image(picture, rect, automatic if self.auto_contrast
+                                     else display.native_limits(255))
 
     def _line_changed(self, line, final):
         """Called by the image panel while and after the measuring line is edited."""

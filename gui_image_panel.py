@@ -98,9 +98,10 @@ import math
 import matplotlib
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.image import AxesImage
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Affine2D, Bbox
 
 import gui_base
 import plotting
@@ -131,6 +132,10 @@ OUTLINE_MARGIN_POINTS = 0.5 * (HANDLE_SIZE + HANDLE_EDGE) + OUTLINE_SPARE_POINTS
 BACKGROUND = "#2e2e2e"
 HOT_COLOR = "#ffb000"               # under the pointer or being dragged
 HOT_BORDER = "#101010"
+#: A region's frame at rest while the corrected region is shown on it
+#: (ImagePanel.show_region_image): bold in this blue, without handles, like
+#: the scalebar's box in the calibration dialog; hot, it is as always.
+REGION_IMAGE_COLOR = "#2f80ff"
 QUIET_COLOR = "#000000"             # otherwise: black dashes ...
 QUIET_BORDER = "#ffffff"            # ... on a white line
 #: Length in logical pixels (line widths) of each black and each white stretch.
@@ -285,6 +290,8 @@ class ImagePanel(object):
         self.interaction = None
         self.ruler = None
         self._image = None
+        # The picture over a region (show_region_image), what it shows and where.
+        self._region_image = self._region_data = self._region_rect = None
         self._overlay = []
         self._background = None
         self._overlay_box = None            # where the outlines were last drawn (display)
@@ -348,6 +355,7 @@ class ImagePanel(object):
         """
         height, width = gray.shape[:2]
         self.ax.clear()
+        self._region_image = self._region_data = self._region_rect = None
         self.ax.set_axis_off()
         self._image = self.ax.imshow(gray, cmap="gray", vmin=limits[0], vmax=limits[1],
                                      extent=(0, width, height, 0), zorder=0)
@@ -400,6 +408,71 @@ class ImagePanel(object):
         self._overlay_box = None
         self._place_overlay()
         self.canvas.draw_idle()
+
+    def show_region_image(self, data, rect, limits):
+        """Show *data*, an upright picture of a region as :func:`roi.extract`
+        cuts it out (row 0 along the region's top side), over the image on the
+        region *rect* (in the coordinates of the image shown, turned with it),
+        in gray between the levels *limits*.  While it is shown, the region's
+        frame at rest is :data:`REGION_IMAGE_COLOR`.  The same picture on
+        the same region again only takes the new *limits*.  It goes with
+        :meth:`hide_region_image` or another image (:meth:`show_image`)."""
+        if self._image is None:
+            return
+        low, high = float(limits[0]), float(limits[1])
+        if self._region_image is not None and data is self._region_data and \
+                rect == self._region_rect:
+            if tuple(self._region_image.get_clim()) != (low, high):
+                self._region_image.set_clim(low, high)
+                self._background = None
+                self.canvas.draw_idle()
+            return
+        self.hide_region_image(redraw=False)
+        rows, columns = data.shape
+        # Picture coordinates (0 ... columns, 0 ... rows, the region's axes)
+        # onto the region: x' = a x + c y + e, y' = b x + d y + f.
+        (ux, uy), (vx, vy) = rect.axes()
+        across, down = rect.width / float(columns), rect.height / float(rows)
+        origin_x = rect.cx - 0.5 * (rect.width * ux + rect.height * vx)
+        origin_y = rect.cy - 0.5 * (rect.width * uy + rect.height * vy)
+        placed = Affine2D.from_values(ux * across, uy * across, vx * down, vy * down,
+                                      origin_x, origin_y)
+        # (An AxesImage of its own: imshow would change the aspect of the axes.)
+        image = AxesImage(self.ax, cmap="gray", interpolation=self._interpolation,
+                          extent=(0, columns, rows, 0), zorder=1)
+        image.set_data(data)
+        image.set_clim(low, high)
+        image.set_transform(placed + self.ax.transData)
+        self.ax.add_image(image)
+        self._region_image, self._region_data, self._region_rect = image, data, rect.copy()
+        if self._previewing:
+            self._thin_region_image()
+        self._background = None
+        self.canvas.draw_idle()
+
+    def hide_region_image(self, redraw=True):
+        """Take away the picture of :meth:`show_region_image`, if any."""
+        if self._region_image is None:
+            return
+        self._region_image.remove()
+        self._region_image = self._region_data = self._region_rect = None
+        if redraw:
+            self._background = None
+            self.canvas.draw_idle()
+
+    @property
+    def region_image_shown(self):
+        """Whether a picture of :meth:`show_region_image` is shown."""
+        return self._region_image is not None
+
+    def _thin_region_image(self):
+        """The picture of :meth:`show_region_image`, if large, thinned out as
+        the image is while it is previewed (see :meth:`_start_preview`)."""
+        data = self._region_data
+        if self._region_image is not None and data.size > LARGE_PIXELS:
+            step = int(math.ceil(math.sqrt(data.size / float(PREVIEW_PIXELS))))
+            self._region_image.set_data(data[::step, ::step])
+            self._region_image.set_interpolation("nearest")
 
     def set_limits(self, low, high):
         """Change the grey levels shown as black and white."""
@@ -470,6 +543,7 @@ class ImagePanel(object):
         self.interaction = None
         self.ruler = None
         self._image = None
+        self._region_image = self._region_data = self._region_rect = None
         self._overlay = []
         self._background = None
         self._overlay_box = None
@@ -689,6 +763,7 @@ class ImagePanel(object):
         self._image.set_extent((x0, x1, y1, y0))
         self._image.set_interpolation("nearest")
         self._previewing = True
+        self._thin_region_image()
         self._settle_timer.start()              # (re)start the countdown
 
     def _end_preview(self):
@@ -699,17 +774,28 @@ class ImagePanel(object):
             self._image.set_data(self._data)
             self._image.set_extent((0, width, height, 0))
             self._image.set_interpolation(self._interpolation)
+            if self._region_image is not None:
+                self._region_image.set_data(self._region_data)
+                self._region_image.set_interpolation(self._interpolation)
             self.canvas.draw_idle()
 
     def _place_overlay(self):
         """Put the outline artists where the region and the line are, in the
         style that fits their state."""
         style = self._style_outline
+        # Over the corrected region the frame at rest is bold and blue, as if
+        # hot but without the handles and the mark.
+        marked = self._region_image is not None and not self._hot_roi
+        bold = self._hot_roi or marked
         border, color = style(self._roi_border, self._roi_outline, self._roi_handles,
-                              self._roi_mark, self._hot_roi)
+                              self._roi_mark, bold)
+        if marked:
+            color = REGION_IMAGE_COLOR
+            self._roi_handles.set_visible(False)
+            self._roi_mark.set_visible(False)
         self._roi_border.set_edgecolor(border)
         self._roi_outline.set_edgecolor(color)
-        corners = self._frame(self.interaction.current, self._hot_roi)    # nw, ne, se, sw
+        corners = self._frame(self.interaction.current, bold)    # nw, ne, se, sw
         self._roi_border.set_xy(corners)
         self._roi_outline.set_xy(corners)
         # Handles sit on the frame as drawn: its corners and the middles of

@@ -578,12 +578,16 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
     log_power = np.log10(np.maximum(view, floor))
     # Colour range: from the weak background up to a few times the ring's
     # mean power (single Fourier pixels scatter around the ring average).
-    low = float(np.percentile(log_power, 20))
+    # The background is taken from the pixels above zero: less the noise
+    # floor, many pixels of noise are at or below it, drawn in the lowest color.
+    positive = view > 0
+    low = float(np.percentile(log_power[positive] if positive.any() else log_power, 20))
     # (The height of the ring is that of the peak in the unweighted, smoothed
     # profile, so that the picture does not depend on the weighting of the fit.
     # Without a peak: up to the strongest pixels but a few.)
     if result.peak is not None:
-        high = math.log10(6.0 * max(result.peak.height, 1e-300))
+        height = result.peak.height - (getattr(result, "noise_floor", None) or 0.0)
+        high = math.log10(6.0 * max(height, 1e-300))
     else:
         high = float(np.percentile(log_power, 99.9))
     high = min(max(high, low + 0.5), float(log_power.max()))

@@ -359,7 +359,9 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert window.parent() is None            # not kept in front of the main window
     assert "Subplots" not in [a.text() for a in view._result_toolbar.actions()]
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
-    assert view._status.text() == u"Result: " + result.summary()
+    # The status line names the corrections applied, without numbers.
+    assert view._status.text() == (u"Result: " + result.summary() + u", with Gaussian high-pass "
+                                   u"filter and spectral subtraction applied")
     figure = view._result_canvas.figure
     # Spectrum and profile; the color bar belongs to the spectrum and is as high as it.
     assert len(figure.get_axes()) == 2 and len(figure.get_axes()[0].child_axes) == 1
@@ -382,7 +384,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert details.split(u"<br>")[1] == (u"<b>Filter:</b> %s" % filtered + u"&nbsp;" * 4
                                          + u"<b>Noise:</b> %s" % noise)
     assert filtered.startswith(u"Gaussian high-pass, \u03c3 = ") and filtered.endswith(u" nm")
-    assert noise.startswith(u"floor subtracted, the median above k = ")
+    assert noise.startswith(u"spectral subtraction, by the median above k = ")
     assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[2:])
 
     # A second analysis (of a rotated region) redraws the same window and figure.
@@ -935,7 +937,7 @@ def test_result_menus(loaded):
     assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
     assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
     assert view._result_headline.text() == weighted.summary()
-    assert view._status.text() == u"Result: " + weighted.summary()
+    assert view._status.text().startswith(u"Result: " + weighted.summary() + u", with ")
 
     # Scale: only the profile changes.
     view._scale_actions["log-log"].trigger()
@@ -1178,7 +1180,7 @@ def test_result_physical_unit_option(loaded):
     assert " px" in view._result_headline.text() and " nm" not in view._result_headline.text()
     assert "px$^{-1}$" in figure.get_axes()[1].get_xlabel()
     assert "px$^{-1}$" in figure.get_axes()[0].get_xlabel()
-    assert view._status.text() == u"Result: " + in_pixels.summary()
+    assert view._status.text().startswith(u"Result: " + in_pixels.summary() + u", with ")
     # The choice holds for other options and for the next analysis ...
     view._weighting_actions[1].trigger()
     assert " px" in view._result_headline.text() and controller.result.is_calibrated
@@ -1945,6 +1947,83 @@ def test_settling_lays_out_and_draws_once(loaded, qtbot):
         assert not getattr(figure, "nanoperiod_deferred", False)  # the layout is kept
         lines.append(figure.nanoperiod_title_raised)
     assert lines == [True, False, True]                   # the title did change its line
+
+
+def test_corrected_region_is_shown_over_the_analyzed_region(loaded, frame_path):
+    """After an analysis the region as the analysis corrected it is shown
+    over the image, in gray and 8 bits, on the region (also a turned one);
+    its contrast follows Auto contrast, and the region's frame is blue
+    instead of orange when hot.  Like the note of a stale result it goes
+    with another region or image and comes back with the analyzed region."""
+    from matplotlib.colors import to_hex
+    import display
+    import gui_image_panel
+    controller, view, panel = loaded
+    blue, orange = gui_image_panel.REGION_IMAGE_COLOR, gui_image_panel.HOT_COLOR
+    panel.set_roi(RotatedRect(210, 150, 240, 180, 30.0))
+    controller.analyze()
+    assert panel.region_image_shown
+    image = panel._region_image
+    data = image.get_array()
+    assert data.dtype == np.uint8 and data.shape == (180, 240)
+    # The picture's corners lie on the region's: nw, ne and sw.
+    placed = image.get_transform().transform([(0, 0), (240, 0), (0, 180)])
+    corners = panel.ax.transData.transform(panel.roi.corners()[[0, 1, 3]])
+    assert placed == pytest.approx(corners, abs=1e-6)
+    assert image.get_cmap().name == "gray" and image.get_zorder() < 5   # under the frame
+    assert image.get_clim() == pytest.approx(display.auto_contrast_limits(data))
+    controller.set_auto_contrast(False)
+    assert panel._region_image is image and image.get_clim() == (0.0, 255.0)
+    controller.set_auto_contrast(True)
+    assert image.get_clim() == pytest.approx(display.auto_contrast_limits(data))
+    # At rest the frame is bold and blue, without handles; hot, as always.
+    panel._hot_roi = False
+    panel._place_overlay()
+    assert to_hex(panel._roi_outline.get_edgecolor()) == blue
+    assert panel._roi_outline.get_linestyle() in ("-", "solid")
+    assert not panel._roi_handles.get_visible()
+    assert not panel._roi_mark.get_visible()
+    panel._hot_roi = True
+    panel._place_overlay()
+    assert to_hex(panel._roi_outline.get_edgecolor()) == orange
+    assert panel._roi_handles.get_visible() and panel._roi_mark.get_visible()
+    panel._hot_roi = False
+    # Zoomed in with the wheel around a small region, the region stays the
+    # same: the picture follows it.  (A region that does not fit in the new
+    # view is cut down, a change: the picture goes.)
+    panel.set_roi(RotatedRect(210, 150, 100, 80, 30.0))
+    controller.analyze()
+    small = panel._region_data
+    assert controller.wheel(2, 210, 150) and controller.viewport is not None
+    assert panel.region_image_shown and panel._region_data is small
+    placed = panel._region_image.get_transform().transform([(0, 0), (100, 0), (0, 80)])
+    corners = panel.ax.transData.transform(panel.roi.corners()[[0, 1, 3]])
+    assert placed == pytest.approx(corners, abs=1e-6)
+    controller.zoom(None)
+
+    # The whole view analyzed; another region takes the picture away, the
+    # analyzed one brings it back, and a view zoomed into keeps it on the region.
+    controller.reset_roi()
+    controller.analyze()
+    picture = panel._region_data
+    assert panel.region_image_shown and picture.shape == controller.gray.shape
+    drag(panel, (60, 50), (300, 200))
+    assert not panel.region_image_shown
+    panel._hot_roi = False                                  # at rest: the usual dashes again
+    panel._place_overlay()
+    assert panel._roi_outline.get_linestyle() not in ("-", "solid")
+    controller.reset_roi()
+    assert panel.region_image_shown and panel._region_data is picture
+    controller.zoom(RotatedRect.from_bounds(100, 80, 300, 220))
+    assert not panel.region_image_shown                     # (the region is a part of it)
+    controller.zoom(None)                                   # the whole again: the analyzed region?
+    controller.reset_roi()
+    assert panel.region_image_shown and panel._region_data is picture
+    # Another image (the same file read again) takes it away.
+    assert controller.open_image(frame_path)
+    assert not panel.region_image_shown
+    controller.reset_roi()
+    assert not panel.region_image_shown
 
 
 def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
@@ -2794,7 +2873,8 @@ def test_save_data(loaded, tmp_path):
     # The corrections made: the flat field, and the floor taken off the I column.
     assert "Flat field: a Gaussian blur of sigma = %.8g px subtracted from the region before " \
         "the FFT" % result.flat_field in head
-    assert any(line.startswith("Noise floor: %.8g (a.u.) subtracted from I" % result.noise_floor)
+    assert any(line.startswith("Spectral subtraction from I: a noise floor of %.8g (a.u.), "
+                               "the median" % result.noise_floor)
                for line in head)
     body = [line for line in lines if line and not line.startswith("#")]
     assert body[0] == ("k (1/nm),spacing (nm),I (a.u.),raw I (a.u.),pixels,fit (a.u.),"

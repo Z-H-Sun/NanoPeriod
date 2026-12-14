@@ -26,13 +26,19 @@ spurious harmonics.
 
 import numpy as np
 
-__all__ = ["DEFAULT_SATURATED_PERCENT", "native_limits", "auto_contrast_limits", "apply_limits"]
+__all__ = ["DEFAULT_SATURATED_PERCENT", "native_limits", "auto_contrast_limits", "apply_limits",
+           "to_uint8"]
 
 #: Total percentage of pixels allowed to saturate (both ends together).
 DEFAULT_SATURATED_PERCENT = 0.35
 
 # Percentiles of a large image are estimated from at most this many pixels.
 _MAX_SAMPLES = 1000000
+#: :func:`to_uint8` maps the range between these percentiles to 0 ... 255.
+#: Data centered on zero with long tails (a flat-fielded region) would spend
+#: most of the 256 levels on a few extreme pixels if the whole range were
+#: mapped.
+UINT8_PERCENTILES = (0.01, 99.99)
 
 
 def native_limits(max_level=255.0):
@@ -75,6 +81,20 @@ def auto_contrast_limits(gray, saturated_percent=DEFAULT_SATURATED_PERCENT):
     if not high > low:
         high = low + 1.0
     return low, high
+
+
+def to_uint8(data):
+    """An array of any range as 8 bits, for display: the levels between the
+    percentiles :data:`UINT8_PERCENTILES` mapped linearly to 0 ... 255, the
+    few beyond them clipped (see :func:`apply_limits`)."""
+    data = np.asarray(data)
+    step = max(1, int(np.ceil(np.sqrt(data.size / float(_MAX_SAMPLES)))))
+    low, high = (float(value) for value in np.percentile(data[::step, ::step], UINT8_PERCENTILES))
+    if not high > low:
+        low, high = float(data.min()), float(data.max())
+    if not high > low:
+        high = low + 1.0
+    return apply_limits(data, low, high)
 
 
 def apply_limits(gray, low, high):
