@@ -118,6 +118,13 @@ BASELINE_WIDTH = 1.0
 CIRCLE_DASHES = (0, (3.7, 1.6))
 CENTER_DASHES = (0, (1, 1.4))
 BASELINE_DASHES = (0, (5, 3))
+#: The profile less the noise floor scatters about zero where only noise is
+#: left, and the flat field leaves the first rings near zero.  On a logarithmic
+#: power axis the bottom is therefore taken from this percentile of the positive
+#: values shown (not from the smallest one), and lies at most this many decades
+#: below the top.
+LOG_BOTTOM_PERCENTILE = 10
+LOG_DECADES = 4.0
 #: Markers of the other peaks in the profile: size, and width of their ring.
 PEAK_MARKER_SIZE = 7
 PEAK_MARKER_EDGE = 1.5
@@ -680,13 +687,20 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     q_min = float(q[start]) if log_frequency else 0.0
     first_visible = start if (log_frequency or full_range) else fit.first
     visible = (q <= q_max) & (np.arange(len(q)) >= first_visible)
+    shown = profile[visible]
     if log_scale:
-        # From a little below the weakest visible ring to a little above the
-        # peak; the rise towards zero frequency runs off the top.
-        bottom = 0.6 * max(float(profile[visible].min()), 1e-300)
-        top = 2.5 * float(profile[visible].max())
+        # From a little below the weak visible rings to a little above the
+        # peak; a rise towards zero frequency runs off the top.  Values at or
+        # below zero (see LOG_BOTTOM_PERCENTILE) are left out of the curve.
+        top = 2.5 * float(shown.max())
+        positive = shown[shown > 0]
+        low = float(np.percentile(positive, LOG_BOTTOM_PERCENTILE)) if len(positive) else 0.0
+        bottom = max(0.6 * low, top * 10.0 ** -LOG_DECADES)
     else:
-        bottom, top = 0.0, 1.2 * float(profile[visible].max())
+        # Down to zero, or a little below where the profile, less the noise
+        # floor, scatters below it.
+        top = 1.2 * float(shown.max())
+        bottom = min(0.0, 1.2 * float(shown.min()))
 
     _style_axes(ax)
     if not grid:
@@ -695,7 +709,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     ax.spines["right"].set_visible(True)
     ax.spines["right"].set_color(colors["axis"])
     ax.spines["right"].set_linewidth(AXIS_WIDTH)
-    data_line, = ax.plot(q[start:], profile[start:], color=colors["data"],
+    drawn = np.where(profile > 0, profile, np.nan) if log_scale else profile
+    data_line, = ax.plot(q[start:], drawn[start:], color=colors["data"],
                          linewidth=LINE_WIDTH, solid_joinstyle="round", zorder=3,
                          label=u"%s profile" % curve)
     ax.nanoperiod_fit_artists = []
@@ -729,7 +744,8 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     for index, peak in enumerate(result.peaks):
         height = float(profile[peak.index])
         if (index != result.primary or fit is None) and \
-                peak.frequency * pixels_per_unit <= q_max and height < top:
+                peak.frequency * pixels_per_unit <= q_max and height < top and \
+                (height > 0 or not log_scale):
             ax.plot([peak.frequency * pixels_per_unit],
                     [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
                     markersize=PEAK_MARKER_SIZE, color=colors["ink_secondary"],

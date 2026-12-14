@@ -208,6 +208,9 @@ def run_batch(arguments):
         print(u"    Pixel size: %s" % scale.describe())
         for title, note in scale.notes:
             print(u"    Note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
+        filtered, noise = result.corrections()
+        print(u"    Filter: %s" % filtered)
+        print(u"    Noise: %s" % noise)
         for note in result.notes:
             print(u"    Note: %s" % note)
         if arguments.figure:

@@ -3,6 +3,28 @@
 
 The steps
 ---------
+0. **Flat field** (:func:`flat_field`).  Brightness that varies slowly across
+   the region (uneven illumination or charging, but also real variations of
+   the film's thickness or of the density of domains) puts power into the
+   first few rings, a steep rise towards zero frequency that can dwarf the
+   peak.  A Gaussian blur of the region, whose standard deviation is twice
+   the spacing (:data:`FLAT_FIELD_PERIODS`), is subtracted before the
+   spectrum is taken; the blur reflects the region at its borders.  This is
+   a high-pass filter that leaves the frequencies of the peak untouched (at
+   the peak it passes ``1 - exp(-8 pi**2)`` of the amplitude) and removes
+   the rise.  The spacing is not known beforehand: a first pass through
+   all steps on the region as it is finds it, and is kept with the result
+   (:attr:`SpectrumResult.first_pass`).  Without a peak in that first pass
+   the region is analyzed as it is.
+
+   A high-pass filter turns a profile that falls steeply towards higher
+   frequencies (the rise) into a hump where its response rises, well below
+   the peak.  So the second pass looks for peaks only from half the
+   frequency of the first pass's primary peak on (``1 / sigma``, the
+   reciprocal of :data:`FLAT_FIELD_PERIODS` spacings), and a fit window
+   ends below where the filter starts to remove power
+   (:data:`PASSBAND_EDGE`), at a quarter of that frequency.
+
 1. **Power spectrum** (:func:`power_spectrum`).  The mean is removed and the
    region is multiplied by a separable Hann window, which suppresses the
    streaks that the abrupt image borders would otherwise spread along the
@@ -18,6 +40,13 @@ The steps
    the *shorter* side of the region (the coarser of the two resolutions) and
    only frequencies up to the Nyquist limit (0.5 cycles/px) are used.  Each
    ring is represented by the mean power and the mean radius of its pixels.
+   Detector noise does not depend on the image, so its power adds to that
+   of the image; white noise adds the same amount everywhere.  That **noise
+   floor** is measured as the median of the ring averages above
+   :data:`NOISE_FLOOR_FREQUENCY` (0.4 cycles/px, where real micrographs show
+   nothing but noise) and subtracted from the profile that is shown, fitted
+   and saved (see :func:`noise_floor`).  The peak search and the choice of
+   the fit window work on the profile as measured: they take its logarithm.
 
 3. **Peak search** (:func:`find_peaks`).  The profile is smoothed (on a
    logarithmic power scale) with a Gaussian whose width grows in proportion
@@ -37,7 +66,8 @@ The steps
    as the fundamental.
 
 4. **Gaussian fit** (:func:`fit_peak`).  A Gaussian on a straight baseline is
-   fitted to the *unsmoothed* profile in a window around the primary peak
+   fitted to the *unsmoothed* profile, less the noise floor, in a window
+   around the primary peak
    (ordinary least squares on linear power).  The window reaches 2.5 full
    widths at half maximum (about 6 standard deviations) to each side, so
    that both flanks and enough baseline are included for the result not to
@@ -85,11 +115,12 @@ import numpy as np
 from scipy import ndimage, optimize, signal
 
 import units
-from compat import fft, rfft2, rfftfreq
+from compat import dct2, fft, rfft2, rfftfreq
 
 __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
            "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
-           "analyze", "write_table", "write_spectrum", "FIT_CURVES"]
+           "analyze", "write_table", "write_spectrum", "FIT_CURVES", "flat_field",
+           "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
@@ -127,6 +158,24 @@ FIT_WINDOW_FWHM = 2.5
 SEPARATE_VALLEY = 0.5
 #: Standard deviation, in rings, of the response of the Hann window.
 WINDOW_SIGMA_BINS = 0.6
+#: The blur subtracted by :func:`flat_field` has a standard deviation of this
+#: many spacings (found by a first pass, see :func:`analyze`).
+FLAT_FIELD_PERIODS = 2.0
+#: A fit window of the flat-fielded region starts at this frequency times
+#: ``1 / sigma`` at the lowest, i.e. at ``1 / (2 sigma)``, a quarter of the
+#: frequency of the first pass's peak (see :func:`passband_frequency`).
+PASSBAND_EDGE = 0.5
+#: The noise floor is measured above this frequency (cycles per pixel) ...
+NOISE_FLOOR_FREQUENCY = 0.4
+#: ... on at least this many rings, away from the peaks found there, and only
+#: if the profile is flat there: the medians of the lower and the upper half of
+#: all rings above that frequency differ by at most this fraction (medians, so
+#: that a narrow peak there does not count).  (On the sample micrographs
+#: they agree within 2%, but where a peak's tail or the roll-off of the
+#: detector reaches that far the profile still falls, e.g. by 39% for a
+#: spacing of 5 pixels.)
+NOISE_FLOOR_RINGS = 5
+NOISE_FLOOR_FLATNESS = 0.1
 
 _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 
@@ -186,10 +235,13 @@ class PeakFit(object):
         (``nan`` if they could not be estimated).
     first, last : int
         First and last ring of the fit window (inclusive).
+    cut : bool
+        Whether the window was cut short at its lower end where the flat
+        field starts to remove power (see :func:`fit_peak`).
     """
 
     def __init__(self, center, sigma, amplitude, base, slope, center_error, sigma_error,
-                 first, last):
+                 first, last, cut=False):
         self.center = float(center)
         self.sigma = float(sigma)
         self.amplitude = float(amplitude)
@@ -199,6 +251,7 @@ class PeakFit(object):
         self.sigma_error = float(sigma_error)
         self.first = int(first)
         self.last = int(last)
+        self.cut = bool(cut)
 
     def baseline(self, frequency):
         """Baseline value at the given frequencies (cycles/px)."""
@@ -258,6 +311,66 @@ def power_spectrum(region):
     del transform
     power /= float((rows ** 2).sum()) * float((columns ** 2).sum())
     return power.astype(np.float32, copy=False)
+
+
+def flat_field(region, sigma):
+    """The region less a Gaussian blur of itself (step 0 of the module).
+
+    Parameters
+    ----------
+    region : ndarray, shape (h, w)
+        Grey levels.
+    sigma : float
+        Standard deviation of the blur, in pixels.
+
+    Returns
+    -------
+    ndarray of float32, shape (h, w)
+        What is left, around zero.
+
+    Notes
+    -----
+    The region is reflected at its borders (``d c b a | a b c d``, which is
+    ``scipy.ndimage.gaussian_filter(..., mode="reflect")``), so that the
+    blur does not sag towards the borders.  With that extension the blur is
+    a product in the domain of the discrete cosine transform: coefficient
+    ``u`` of a side of ``n`` pixels belongs to the frequency ``u / (2 n)``
+    and is multiplied by the Gaussian's response ``exp(-2 pi**2 sigma**2
+    k**2)``.  It takes two transforms whatever *sigma*.
+
+    Those transforms are slow for a side with a large prime factor (2762 =
+    2 x 1381 takes four times as long as 3000), so the region is first
+    extended at its far borders, by the same reflection, to a size that
+    transforms fast.  That changes nothing within the reach of the blur
+    (4 *sigma*, where its weights are below 0.03%): the extension reflects
+    the region at least that far, or doubles it, which reflected again at
+    its end is the reflection of the region itself.
+    """
+    data = np.asarray(region, dtype=np.float32)
+    height, width = data.shape
+    reach = int(math.ceil(4.0 * sigma))
+    padding = [min(fft.next_fast_len(size + min(reach, size)), 2 * size) - size
+               for size in (height, width)]
+    extended = np.pad(data, ((0, padding[0]), (0, padding[1])), mode="symmetric") \
+        if any(padding) else data
+    coefficients = dct2(extended)
+    del extended
+    for axis, size in enumerate(coefficients.shape):
+        k = np.arange(size) / (2.0 * size)
+        response = np.exp(-2.0 * math.pi ** 2 * sigma ** 2 * k ** 2).astype(np.float32)
+        coefficients *= response[:, None] if axis == 0 else response[None, :]
+    blur = dct2(coefficients, inverse=True)[:height, :width]
+    del coefficients
+    return data - blur
+
+
+def passband_frequency(sigma):
+    """The frequency (cycles per pixel) from which on a fit window of the
+    region flat-fielded with a blur of *sigma* pixels lies:
+    :data:`PASSBAND_EDGE` ``/ sigma``.  There the filter passes ``(1 -
+    exp(-2 pi**2 sigma**2 k**2))**2 = (1 - exp(-pi**2 / 2))**2 = 0.9857`` of
+    the power, and more above."""
+    return PASSBAND_EDGE / sigma
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +434,45 @@ def radial_profile(power, width=None):
     frequency = np.bincount(ring, weights=radius)[filled] / counts[filled]
     profile = np.bincount(ring, weights=values)[filled] / counts[filled]
     return frequency, profile, counts[filled]
+
+
+def noise_floor(frequency, profile, peaks=()):
+    """The noise floor of a profile: the median of the ring averages from
+    :data:`NOISE_FLOOR_FREQUENCY` up to the Nyquist limit, leaving out the
+    rings within a fit window of a peak (see :func:`fit_peak`).
+
+    The median of the ring *averages*, not of the single Fourier pixels: the
+    power of a pixel of noise is exponentially distributed, and the median
+    of those is only ``ln 2`` (0.69) of their mean, whereas a ring average
+    of many pixels scatters symmetrically about it.
+
+    Parameters
+    ----------
+    frequency, profile : ndarray
+        As returned by :func:`radial_profile`.
+    peaks : sequence of Peak
+
+    Returns
+    -------
+    float or None
+        None if fewer than :data:`NOISE_FLOOR_RINGS` rings are left (a small
+        region, or peaks up to the Nyquist limit), or if the profile is not
+        flat there (:data:`NOISE_FLOOR_FLATNESS`): then it is not noise alone.
+    """
+    step = frequency[1] - frequency[0] if len(frequency) > 1 else 1.0
+    band = frequency >= NOISE_FLOOR_FREQUENCY
+    used = band.copy()
+    for peak in peaks:
+        reach = FIT_WINDOW_FWHM * peak.smoothed_fwhm * step
+        used &= np.abs(frequency - peak.frequency) > reach
+    if used.sum() < NOISE_FLOOR_RINGS:
+        return None
+    values = profile[band]                      # (in order of frequency)
+    half = len(values) // 2
+    lower, upper = float(np.median(values[:half])), float(np.median(values[half:]))
+    if not (upper > 0 and abs(lower / upper - 1.0) <= NOISE_FLOOR_FLATNESS):
+        return None
+    return float(np.median(profile[used]))
 
 
 def _centered(half, rows, columns):
@@ -390,13 +542,15 @@ def _smooth(profile):
     return np.exp(smooth)
 
 
-def find_peaks(frequency, profile, counts):
+def find_peaks(frequency, profile, counts, lowest=None):
     """Find the peaks of an azimuthal profile and choose the primary one.
 
     Parameters
     ----------
     frequency, profile, counts : ndarray
         As returned by :func:`radial_profile`.
+    lowest : float, optional
+        Ignore peaks below this frequency (cycles per pixel).
 
     Returns
     -------
@@ -441,7 +595,11 @@ def find_peaks(frequency, profile, counts):
     intrinsic = np.sqrt(np.maximum(widths ** 2 - (_FWHM_PER_SIGMA * kernel) ** 2, 1.0))
     candidates = [Peak(i, frequency[i], smooth[i], p, w, s)
                   for i, p, w, s in zip(found[significant], prominence[significant],
-                                        intrinsic[significant], widths[significant])]
+                                        intrinsic[significant], widths[significant])
+                  if lowest is None or frequency[i] >= lowest]
+    if not candidates:
+        raise AnalysisError("No peak stands out from the fluctuations of the spectrum; "
+                            "the region may not be periodic.")
 
     # Ripples on the flank of a stronger peak are not separate rings.
     candidates.sort(key=lambda peak: -peak.power)
@@ -470,13 +628,13 @@ def find_peaks(frequency, profile, counts):
 # ---------------------------------------------------------------------------
 # Step 4: Gaussian fit
 # ---------------------------------------------------------------------------
-def fit_peak(frequency, profile, peaks, primary, weighting=0):
+def fit_peak(frequency, profile, peaks, primary, weighting=0, floor=None, lowest=None):
     """Fit a Gaussian on a linear baseline to the primary peak.
 
     Parameters
     ----------
     frequency, profile : ndarray
-        The azimuthal profile (unsmoothed).
+        The azimuthal profile (unsmoothed), less *floor*.
     peaks : list of Peak
     primary : int
         Index of the peak to fit.
@@ -484,6 +642,16 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0):
         The curve fitted is ``frequency**weighting * profile`` (see
         :data:`WEIGHTINGS`).  The fit window is found on the unweighted
         profile whatever the weighting.
+    floor : float or None
+        The noise floor that was subtracted from *profile* (see
+        :func:`noise_floor`).  The window is found on the profile as it was
+        measured, with the floor, as the peaks were (its logarithm is
+        smoothed); the fit is made to *profile*.
+    lowest : float, optional
+        The window starts at this frequency (cycles per pixel) at the
+        lowest: below it the flat field removes power (see
+        :func:`passband_frequency`).  :attr:`PeakFit.cut` tells whether the
+        window would otherwise have reached further down.
 
     Returns
     -------
@@ -495,15 +663,18 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0):
         If the window is too small or the fit does not converge.
     """
     peak = peaks[primary]
-    smooth = _smooth(profile)
+    smooth = _smooth(profile if floor is None else profile + floor)
     # The width as seen on the smoothed profile sets the window.  For a peak
     # narrower than the smoothing kernel this is wider than the peak itself,
     # which is intended: such peaks typically stand on a broad skirt, and a
     # window that ends inside the skirt would mistake it for the baseline.
     half = max(4, int(math.ceil(FIT_WINDOW_FWHM * peak.smoothed_fwhm)))
     # Never reach beyond the valley that separates the peak from the rise
-    # towards zero frequency.
-    valley = MIN_PEAK_BIN + int(np.argmin(smooth[MIN_PEAK_BIN:peak.index + 1]))
+    # towards zero frequency, nor below *lowest*.
+    start = MIN_PEAK_BIN
+    if lowest is not None:
+        start = min(max(start, int(np.searchsorted(frequency, lowest))), peak.index)
+    valley = start + int(np.argmin(smooth[start:peak.index + 1]))
     first = max(valley, peak.index - half)
     last = min(len(profile) - 1, peak.index + half)
     # Stop at the valley towards a neighbouring peak, but only at a deep one:
@@ -519,6 +690,9 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0):
             first = max(first, dip)
         else:
             last = min(last, dip)
+    # Cut short by *lowest*: the window starts there, and would have reached
+    # further down (decided only now, as a neighbor may have moved the start).
+    cut = lowest is not None and first == start and peak.index - half < start
     if last - first < 6 or min(peak.index - first, last - peak.index) < 2:
         raise AnalysisError("Too few points around the peak for a fit; enlarge the region.")
 
@@ -553,7 +727,7 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0):
                    # the reference point to the fitted centre.
                    base=(base + slope * center) * scale, slope=slope * scale / step,
                    center_error=errors[1] * step, sigma_error=errors[2] * step,
-                   first=first, last=last)
+                   first=first, last=last, cut=cut)
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +746,22 @@ class SpectrumResult(object):
     nm_per_pixel : float or None
         Pixel size; ``None`` if the image is uncalibrated (lengths in pixels).
     frequency, profile, counts : ndarray
-        The azimuthal profile (see :func:`radial_profile`).
+        The azimuthal profile (see :func:`radial_profile`), the profile less
+        *noise_floor*.
+    noise_floor : float or None
+        The noise floor subtracted from *profile* (see :func:`noise_floor`);
+        None if none was (the profile is then as measured).
+    flat_field : float or None
+        Standard deviation in pixels of the blur subtracted from the region
+        before the spectrum was taken (see :func:`flat_field`); None if the
+        region was analyzed as it was.
+    first_pass : SpectrumResult or None
+        With a flat field, the analysis of the region as it was (the first
+        pass, which set the blur), complete with its own spectrum, noise
+        floor and fit, in the same weighting and pixel size; None without.
+    ignored_peaks : int
+        With a flat field, how many peaks below ``1 / sigma`` (half the
+        frequency of the first pass's peak) were ignored.
     peaks : list of Peak
         All significant peaks, ordered by frequency (empty if none was found).
     primary : int or None
@@ -593,14 +782,20 @@ class SpectrumResult(object):
         cycles per pixel.
     spectrum : ndarray, shape (h, w // 2 + 1), or None
         Half the 2-D power spectrum (float32), as :func:`power_spectrum`
-        gives it; :meth:`whole` makes the full one.
+        gives it (of the flat-fielded region, without subtracting the noise
+        floor); :meth:`whole` makes the full one.  *view* is a part of it.
     notes : list of str
         Remarks on the reliability of the result.
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
-                 view, view_step, notes, weighting=0, spectrum=None, problem=None):
+                 view, view_step, notes, weighting=0, spectrum=None, problem=None,
+                 noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0):
         self.weighting = int(weighting)
+        self.noise_floor = noise_floor
+        self.flat_field = flat_field
+        self.first_pass = first_pass
+        self.ignored_peaks = int(ignored_peaks)
         self.problem = problem
         self.shape = (int(shape[0]), int(shape[1]))
         self.nm_per_pixel = nm_per_pixel
@@ -668,13 +863,15 @@ class SpectrumResult(object):
         if weighting == self.weighting:
             return self
         fit, notes, problem = _fit_with_notes(self.frequency, self.profile, self.peaks,
-                                              self.primary, weighting, self.nm_per_pixel)
+                                              self.primary, weighting, self.nm_per_pixel,
+                                              self.noise_floor, self._fit_lowest())
         if self.primary is None:
             problem = self.problem              # (no peak: the reason stays the same)
+        first_pass = self.first_pass.reweighted(weighting) if self.first_pass else None
         return self._derived(SpectrumResult(
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum,
-            problem))
+            problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks))
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
@@ -685,10 +882,49 @@ class SpectrumResult(object):
         notes = (_notes(self.frequency, self.fit, self.peaks, self.primary, nm_per_pixel)
                  if self.fit is not None
                  else _unfitted_notes(self.peaks, self.primary, nm_per_pixel))
+        first_pass = self.first_pass.with_pixel_size(nm_per_pixel) if self.first_pass else None
         return self._derived(SpectrumResult(
             self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
-            self.spectrum, self.problem))
+            self.spectrum, self.problem, self.noise_floor, self.flat_field, first_pass,
+            self.ignored_peaks))
+
+    def _fit_lowest(self):
+        """Where a fit window must start at the lowest (see :func:`fit_peak`)."""
+        return passband_frequency(self.flat_field) if self.flat_field else None
+
+    @property
+    def measured_profile(self):
+        """The profile as measured on the region as it was: without the flat
+        field (the first pass's) and without subtracting a noise floor."""
+        plain = self.first_pass or self
+        return plain.profile if plain.noise_floor is None else plain.profile + plain.noise_floor
+
+    def corrections(self):
+        """What was done to the region and the profile beyond the plain
+        analysis, as two texts in the unit of the result: ``(filter,
+        noise)``, the flat field (with the peaks it made ignored and a fit
+        window it cut short) and the noise floor."""
+        unit, per_pixel = self.length_unit
+        if self.flat_field is None:
+            filtered = u"none (no peak in a first pass to set the blur)"
+        else:
+            filtered = u"Gaussian high-pass, \u03c3 = %s %s" % (
+                units.format_number(self.flat_field * per_pixel, 3), unit)
+            if self.ignored_peaks:
+                filtered += u"; %d peak%s below 1/\u03c3 ignored" % (
+                    self.ignored_peaks, "" if self.ignored_peaks == 1 else "s")
+            if self.fit is not None and self.fit.cut:
+                filtered += u"; fit window cut at %s/\u03c3" % PASSBAND_EDGE
+        above = u"%s %s\u207b\u00b9" % (units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3), unit)
+        if self.noise_floor is None:
+            noise = u"no floor subtracted (the spectrum does not level off above k = %s)" % above
+        else:
+            noise = u"floor subtracted, the median above k = %s" % above
+            if self.primary is not None:
+                noise += u" (%s%% of the peak)" % units.format_number(
+                    100.0 * self.noise_floor / self.peak.height, 2)
+        return filtered, noise
 
     # -- spacing -----------------------------------------------------------
     @property
@@ -867,15 +1103,43 @@ def analyze(region, nm_per_pixel=None, weighting=0):
         nothing to show).
     """
     weighting = _check_weighting(weighting)
+    # First pass, on the region as it is: the spacing sets the blur of the
+    # flat field (step 0).
+    plain = _analyze_once(region, nm_per_pixel, weighting)
+    if plain.primary is None:
+        return plain
+    found = plain.peak.frequency
+    sigma = FLAT_FIELD_PERIODS / found
+    result = _analyze_once(flat_field(region, sigma), nm_per_pixel, weighting, sigma)
+    result.first_pass = plain
+    return result
+
+
+def _analyze_once(region, nm_per_pixel, weighting, sigma=None):
+    """One pass of :func:`analyze` on *region* (flat-fielded with a blur of
+    *sigma* pixels, or as it is), ignoring peaks below *1/sigma*."""
     power = power_spectrum(region)
     width = region.shape[1]
     frequency, profile, counts = radial_profile(power, width)
+    lowest = 1.0 / sigma if sigma is not None else None
     try:
-        peaks, primary = find_peaks(frequency, profile, counts)
+        peaks, primary = find_peaks(frequency, profile, counts, lowest)
+        problem = None
     except AnalysisError as error:
         peaks, primary, problem = [], None, u"%s" % error
+    ignored = 0
+    if lowest is not None:
+        try:
+            ignored = sum(peak.frequency < lowest
+                          for peak in find_peaks(frequency, profile, counts)[0])
+        except AnalysisError:
+            pass
+    floor = noise_floor(frequency, profile, peaks)
+    if floor is not None:
+        profile = profile - floor
+    fit_lowest = passband_frequency(sigma) if sigma else None
     fit, notes, fit_problem = _fit_with_notes(frequency, profile, peaks, primary, weighting,
-                                              nm_per_pixel)
+                                              nm_per_pixel, floor, fit_lowest)
     if primary is not None:
         problem = fit_problem
     # The extent of the 2-D view is taken from the unweighted fit, so that it
@@ -884,7 +1148,7 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     plain = fit
     if primary is not None and weighting != 0:
         try:
-            plain = fit_peak(frequency, profile, peaks, primary)
+            plain = fit_peak(frequency, profile, peaks, primary, floor=floor, lowest=fit_lowest)
         except AnalysisError:
             pass
     if plain is None:
@@ -897,17 +1161,21 @@ def analyze(region, nm_per_pixel=None, weighting=0):
     view = _central_view(power, width, extent)
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
-                          primary, fit, view, view_step, notes, weighting, power, problem)
+                          primary, fit, view, view_step, notes, weighting, power, problem,
+                          floor, sigma, ignored_peaks=ignored)
 
 
-def _fit_with_notes(frequency, profile, peaks, primary, weighting, nm_per_pixel):
+def _fit_with_notes(frequency, profile, peaks, primary, weighting, nm_per_pixel, floor,
+                    lowest=None):
     """Fit the primary peak and remark on the fit: ``(fit, notes, problem)``;
     without a peak ``(None, [], None)``; if the fit fails ``(None, notes,
-    why)``, the notes naming the peaks found (:func:`_unfitted_notes`)."""
+    why)``, the notes naming the peaks found (:func:`_unfitted_notes`).
+    *profile* is less the noise *floor*, and the window starts at *lowest*
+    at the lowest (see :func:`fit_peak`)."""
     if primary is None:
         return None, [], None
     try:
-        fit = fit_peak(frequency, profile, peaks, primary, weighting)
+        fit = fit_peak(frequency, profile, peaks, primary, weighting, floor, lowest)
     except AnalysisError as error:
         return None, _unfitted_notes(peaks, primary, nm_per_pixel), u"%s" % error
     return fit, _notes(frequency, fit, peaks, primary, nm_per_pixel), None
@@ -945,7 +1213,11 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     ==============  ==========================================================
     ``k``           spatial frequency, in 1/unit (the unit of the result)
     ``spacing``     ``1/k`` in that unit (empty for the zero frequency)
-    ``I``           azimuthally averaged power, arbitrary units
+    ``I``           azimuthally averaged power less the noise floor (the
+                    head says how much), arbitrary units
+    ``raw I``       the same as measured on the region as it was: without
+                    the flat field and the noise floor
+                    (:attr:`SpectrumResult.measured_profile`)
     ``k^nI(k)``     the weighted curve that was fitted (only if ``n > 0``)
     ``pixels``      number of Fourier pixels averaged in the ring
     ``fit``         the fitted Gaussian on its baseline, inside the fit
@@ -984,6 +1256,16 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     head.append(u"Pixel size: %s nm/px" % number(result.nm_per_pixel)
                 if result.nm_per_pixel else u"Pixel size: unknown (lengths in pixels)")
     head.append(u"Unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
+    if result.flat_field is None:
+        head.append(u"Flat field: none (no peak found in a first pass)")
+    else:
+        head.append(u"Flat field: a Gaussian blur of sigma = %s px subtracted from the region "
+                    u"before the FFT" % number(result.flat_field))
+    if result.noise_floor is None:
+        head.append(u"Noise floor: none subtracted")
+    else:
+        head.append(u"Noise floor: %s (a.u.) subtracted from I, the median of the ring averages "
+                    u"above k = %s 1/px" % (number(result.noise_floor), NOISE_FLOOR_FREQUENCY))
     if fit is None:
         head.append(u"No Gaussian fitted: %s" % result.problem)
     else:
@@ -998,7 +1280,9 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
                        number(result.spacing_error_px * per_pixel), unit))
     head.extend(u"Note: %s" % note for note in result.notes)
 
-    columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)"]
+    head.append(u"Raw I: the profile as measured, without the flat field and the noise floor")
+    columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)", u"raw I (a.u.)"]
+    raw = result.measured_profile
     if weighting:
         columns.append(u"%s (a.u.)" % curve)
     columns.extend([u"pixels", u"fit (a.u.)", u"baseline (a.u.)"])
@@ -1006,7 +1290,8 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     lines = [u"# " + line for line in head] + [delimiter.join(columns)]
     for index, frequency in enumerate(result.frequency):
         k = frequency / per_pixel
-        row = [number(k), number(1.0 / k) if k > 0 else u"", number(result.profile[index])]
+        row = [number(k), number(1.0 / k) if k > 0 else u"", number(result.profile[index]),
+               number(raw[index])]
         if weighting:
             row.append(number(weighted[index]))
         row.append(u"%d" % result.counts[index])
@@ -1027,8 +1312,9 @@ def write_spectrum(result, path):
     ======================  ==================================================
     ``power``               the full spectrum as analyzed (float32, shape
                             (h, w) for a region of h x w pixels): linear
-                            power, arbitrary units, of the Hann-windowed
-                            region, unweighted, zero frequency at
+                            power, arbitrary units, of the flat-fielded,
+                            Hann-windowed region, unweighted, without
+                            subtracting the noise floor, zero frequency at
                             ``[h // 2, w // 2]``
     ``k_extent``            ``(kx_min, kx_max, ky_min, ky_max)`` of *power*
                             in cycles per pixel: the outer edges of the
@@ -1047,6 +1333,10 @@ def write_spectrum(result, path):
                             fit)
     ``gaussian_fitted_to``  the curve that the Gaussian was fitted to, one of
                             :data:`FIT_CURVES` (e.g. ``"k^2I(k)"``)
+    ``flat_field_sigma``    standard deviation in pixels of the blur
+                            subtracted before the FFT (NaN: none)
+    ``noise_floor``         the noise floor subtracted from the profile (NaN:
+                            none), in the units of *power*
     ======================  ==================================================
 
     Raises
@@ -1068,4 +1358,10 @@ def write_spectrum(result, path):
                  length_unit=str(unit),
                  k0=float(result.fit.center) if result.fit is not None else float("nan"),
                  sigma=float(result.fit.sigma) if result.fit is not None else float("nan"),
-                 gaussian_fitted_to=FIT_CURVES[result.weighting])
+                 gaussian_fitted_to=FIT_CURVES[result.weighting],
+                 flat_field_sigma=_or_nan(result.flat_field),
+                 noise_floor=_or_nan(result.noise_floor))
+
+
+def _or_nan(value):
+    return float("nan") if value is None else float(value)

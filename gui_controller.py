@@ -1134,7 +1134,9 @@ class Controller(object):
         *lines* are lists of ``(title, text)`` parts (see
         :meth:`gui_base.View.show_result`): the region that was analyzed
         ("Region:", its size in the unit of the result) and what the fit gave
-        ("Result:"); then one line per note ("Note:").
+        ("Result:"); then the corrections made ("Filter:", the flat field, and
+        "Noise:", the noise floor; ``SpectrumResult.corrections``); then one
+        line per note ("Note:").
 
         Symbols: ``k₀`` and ``σ`` are position and standard deviation of the
         fitted Gaussian; ``L₀ = 1/k₀`` is the spacing and ``SD = σ/k₀²`` its
@@ -1157,12 +1159,15 @@ class Controller(object):
         if full:
             region += u" (full image)"
         headline = result.summary()
+        filtered, noise = result.corrections()
+        corrections = [(u"Filter:", filtered), (u"Noise:", noise)]
         if not result.has_fit:
             headline = u"No result"                 # (why: in the line below)
             lines = [[(u"Region:", region),
                       (u"Result:", u"No Gaussian fitted to %s: %s" % (
                           plotting.weighting_label(result.weighting, mathtext=False),
-                          result.problem))]]
+                          result.problem))],
+                     corrections]
             lines.extend([(u"Note:", note)] for note in result.notes)
             return headline, lines
         lines = [[
@@ -1174,6 +1179,6 @@ class Controller(object):
                              units.format_number(fit.sigma / per_pixel, 3), frequency,
                              units.format_number(result.spacing_error_px * per_pixel, 2),
                              label)),
-        ]]
+        ], corrections]
         lines.extend([(u"Note:", note)] for note in result.notes)
         return headline, lines

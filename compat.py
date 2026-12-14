@@ -12,7 +12,7 @@ Nothing in this module may import a GUI toolkit.
 from numpy import fft as _numpy_fft
 from PIL import Image
 
-__all__ = ["fft", "rfft2", "rfftfreq", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
+__all__ = ["fft", "rfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
            "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
            "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
            "set_canvas_cursor", "drop_pending_draw", "font_key"]
@@ -41,6 +41,21 @@ fft = _pick_fft_module()
 # its rfftfreq means something else).
 rfft2 = getattr(fft, "rfft2", None) or _numpy_fft.rfft2
 rfftfreq = _numpy_fft.rfftfreq
+
+
+def dct2(data, inverse=False):
+    """The orthonormal 2-D discrete cosine transform of type II of *data*
+    (with *inverse*, its inverse).  Single precision stays single.
+
+    ``dctn`` and ``idctn`` exist only in ``scipy.fft`` (SciPy >= 1.4); the
+    1-D transforms, which ``scipy.fftpack`` has too, do the same one axis
+    after the other.
+    """
+    if hasattr(fft, "dctn"):
+        return (fft.idctn if inverse else fft.dctn)(data, type=2, norm="ortho")
+    transform = fft.idct if inverse else fft.dct
+    return transform(transform(data, type=2, axis=0, norm="ortho"), type=2, axis=1,
+                     norm="ortho")
 
 
 # ---------------------------------------------------------------------------

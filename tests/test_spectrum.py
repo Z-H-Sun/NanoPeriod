@@ -93,6 +93,140 @@ def test_ring_is_recovered(q0, sigma):
     assert result.fit.first < result.peak.index < result.fit.last
 
 
+def test_flat_field_is_a_reflecting_gaussian_high_pass():
+    """The flat field is the region less its Gaussian blur, reflected at the
+    borders as in ``ndimage.gaussian_filter(mode="reflect")``, also for a
+    side that is slow to transform and for a blur wider than the region; it
+    removes a slow brightness variation and keeps the periodic pattern."""
+    from scipy import ndimage
+    rng = np.random.RandomState(7)
+    for shape, sigma in (((97, 131), 3.0), ((277, 413), 25.0), ((64, 90), 200.0)):
+        region = ndimage.gaussian_filter(rng.normal(0.0, 1.0, shape), 2.0) * 40.0 + 100.0
+        region += np.linspace(0.0, 30.0, shape[1])[None, :]          # a ramp
+        flat = spectrum.flat_field(region, sigma)
+        expected = region - ndimage.gaussian_filter(region, sigma, mode="reflect")
+        assert flat.dtype == np.float32 and flat.shape == shape
+        assert np.abs(flat - expected).max() < 1e-4 * np.ptp(region)
+    image = synthetic.ring_texture((300, 420), 0.15, 0.01, seed=8, noise_sigma=0.0, slow=40.0)
+    before = spectrum.radial_profile(spectrum.power_spectrum(image), 420)[1]
+    after = spectrum.radial_profile(
+        spectrum.power_spectrum(spectrum.flat_field(image, 2.0 / 0.15)), 420)[1]
+    assert after[1] < 0.01 * before[1] and after[2] < 0.05 * before[2]   # the rise is gone
+    ring = int(round(0.15 * 300))
+    assert after[ring] == pytest.approx(before[ring], rel=0.01)          # the peak stays
+
+
+def test_noise_floor_is_the_level_of_white_noise():
+    """White noise of variance s**2 adds s**2 to the profile; the floor is
+    found above 0.4 cycles/px from the ring averages and subtracted.  Where
+    the profile is not flat there, or too few rings are free of peaks, none
+    is."""
+    image = synthetic.ring_texture((512, 600), 0.08, 0.008, seed=9, noise_sigma=6.0, slow=20.0)
+    result = spectrum.analyze(image)
+    assert result.noise_floor == pytest.approx(36.0, rel=0.03)
+    frequency = result.frequency
+    measured = spectrum.radial_profile(spectrum.power_spectrum(
+        spectrum.flat_field(image, result.flat_field)), 600)[1]
+    assert np.allclose(result.profile + result.noise_floor, measured)
+    assert abs(np.median(result.profile[frequency >= 0.4])) < 1.0     # about zero there
+    # Not flat: a profile still falling above 0.4 (a tail, a roll-off).
+    falling = 36.0 * (1.0 + 10.0 * (0.5 - frequency))         # 72 at 0.4, 36 at 0.5
+    assert spectrum.noise_floor(frequency, falling) is None
+    assert spectrum.noise_floor(frequency, np.full(len(frequency), 36.0)) == 36.0
+    # A peak whose fit window covers the band leaves too few rings.
+    wide = spectrum.Peak(200, 0.45, 1.0, 1.0, 60.0, smoothed_fwhm=60.0)
+    assert spectrum.noise_floor(frequency, np.full(len(frequency), 36.0), [wide]) is None
+    # The floor does not change the Gaussian (its baseline takes a constant),
+    # only the curve: the same fit on the profile with or without it.
+    plain = spectrum.fit_peak(frequency, measured, result.peaks, result.primary,
+                              lowest=spectrum.passband_frequency(result.flat_field))
+    assert result.fit.center == pytest.approx(plain.center, rel=1e-6)
+    assert result.fit.sigma == pytest.approx(plain.sigma, rel=1e-6)
+    assert (result.fit.first, result.fit.last) == (plain.first, plain.last)
+
+
+def test_analysis_flat_fields_with_twice_the_spacing():
+    """The blur of the flat field is twice the spacing found by a first pass;
+    derived results keep both corrections; a region without a peak in the
+    first pass is analyzed as it is."""
+    image = synthetic.ring_texture((400, 500), 0.05, 0.005, seed=10, noise_sigma=4.0, slow=30.0)
+    result = spectrum.analyze(image, 2.0)
+    assert result.flat_field == pytest.approx(2.0 / 0.05, rel=0.03)
+    raw = spectrum.radial_profile(spectrum.power_spectrum(image), 500)[1]
+    assert result.profile[2] + result.noise_floor < 0.05 * raw[2]
+    for other in (result.reweighted(2), result.with_pixel_size(None)):
+        assert other.flat_field == result.flat_field
+        assert other.noise_floor == result.noise_floor
+        assert other.profile is result.profile
+    # The first pass is a whole analysis of the region as it was, also in
+    # the derived results; the raw profile comes from it.
+    first = result.first_pass
+    assert first.flat_field is None and first.first_pass is None and first.has_fit
+    assert first.spacing == pytest.approx(result.spacing, rel=0.01)
+    assert np.allclose(result.measured_profile, raw)
+    assert result.reweighted(2).first_pass.weighting == 2
+    assert result.with_pixel_size(None).first_pass.nm_per_pixel is None
+    noise = np.random.RandomState(11).normal(100.0, 5.0, (200, 200))
+    plain = spectrum.analyze(noise)
+    assert not plain.has_fit and plain.flat_field is None and plain.first_pass is None
+    assert plain.noise_floor == pytest.approx(25.0, rel=0.05)
+    assert plain.corrections()[0] == u"none (no peak in a first pass to set the blur)"
+
+
+def test_flat_field_ignores_the_hump_it_makes():
+    """The high-pass turns a steep rise into a hump well below the peak: in
+    the flat-fielded region peaks below half the first pass's frequency are
+    ignored, and a fit window does not reach below where the filter removes
+    power.  The corrections say both."""
+    # The passband: 98.6% of the power from 1 / (2 sigma) on.
+    sigma = 40.0
+    k = spectrum.passband_frequency(sigma)
+    assert k == pytest.approx(0.5 / sigma)
+    assert (1.0 - np.exp(-2.0 * np.pi ** 2 * sigma ** 2 * k ** 2)) ** 2 == pytest.approx(0.9857,
+                                                                                          abs=1e-4)
+    # A low peak below the limit is not a candidate.
+    image = synthetic.ring_texture((400, 500), 0.05, 0.005, seed=12, noise_sigma=2.0)
+    y, x = np.mgrid[0:400, 0:500]
+    image = image + 30.0 * np.cos(2 * np.pi * 0.014 * x)          # far below 0.05 / 2 (and no
+    # integer fraction of it, which would be taken for the fundamental)
+    frequency, profile, counts = spectrum.radial_profile(spectrum.power_spectrum(image), 500)
+    every = spectrum.find_peaks(frequency, profile, counts)[0]
+    assert any(peak.frequency < 0.02 for peak in every)
+    bounded = spectrum.find_peaks(frequency, profile, counts, lowest=0.025)[0]
+    assert bounded and all(peak.frequency >= 0.025 for peak in bounded)
+    result = spectrum.analyze(image)
+    assert result.fit.center == pytest.approx(0.05, rel=0.02)
+    assert result.ignored_peaks >= 1 and all(p.frequency >= 0.025 for p in result.peaks)
+    assert u"; 1 peak below 1/\u03c3 ignored" in result.corrections()[0]
+    # A broad peak: the window stops at the passband instead of 2.5 FWHM down.
+    broad = synthetic.ring_texture((500, 600), 0.06, 0.016, seed=13, noise_sigma=3.0, slow=30.0)
+    wide = spectrum.analyze(broad)
+    limit = spectrum.passband_frequency(wide.flat_field)
+    assert wide.fit.cut and wide.frequency[wide.fit.first] >= limit
+    assert wide.frequency[wide.fit.first - 1] < limit
+    assert wide.corrections()[0].endswith(u"; fit window cut at 0.5/\u03c3")
+    assert wide.reweighted(1).fit.first >= wide.fit.first          # (also when refitted)
+
+
+def test_window_cut_only_where_it_starts_at_the_limit():
+    """The fit window counts as cut by the flat field only if it really starts
+    at the lowest frequency allowed; a deep valley towards a lower neighbor
+    that moves its start up is no cut."""
+    rings = np.arange(200)
+    frequency = rings / 400.0
+    gauss = lambda center, width, height: height * np.exp(-0.5 * ((rings - center) / width) ** 2)
+    # The primary peak at ring 60, a neighbor at ring 30 beyond a deep valley
+    # (a little background in it, so that the lowest point is at ring 20).
+    profile = 0.5 + gauss(60, 4.0, 100.0) + gauss(30, 3.0, 100.0) + gauss(45, 4.0, 2.0)
+    primary = spectrum.Peak(60, frequency[60], 100.0, 99.0, 9.4, smoothed_fwhm=20.0)
+    neighbor = spectrum.Peak(30, frequency[30], 100.0, 99.0, 7.1, smoothed_fwhm=8.0)
+    lowest = frequency[20]
+    alone = spectrum.fit_peak(frequency, profile, [primary], 0, lowest=lowest)
+    assert alone.first == 20 and alone.cut                        # down to the limit
+    beside = spectrum.fit_peak(frequency, profile, [neighbor, primary], 1, lowest=lowest)
+    assert 35 < beside.first < 50 and not beside.cut               # at the valley instead
+
+
 def test_physical_units():
     image = synthetic.ring_texture((512, 512), 0.08, 0.008, seed=4)
     pixels = spectrum.analyze(image)
@@ -208,7 +342,7 @@ def test_real_sample_spacing(sample):
     import databar
     from sem_image import SEMImage
     path, nm_per_pixel = sample[0], sample[1]
-    expected = {"IrPS-40-1001.tif": (30.07, 6.17), "Pt100PS25-1-75-c40o30-2.tif": (55.73, 11.06),
+    expected = {"IrPS-40-1001.tif": (30.03, 6.08), "Pt100PS25-1-75-c40o30-2.tif": (55.73, 11.06),
                 "Pt100PS25-1-75-c40o30-1.tif": (59.17, 14.93),
                 "69oldthin-5.tif": (17.53, 0.16)}.get(path.replace("\\", "/").split("/")[-1])
     if expected is None:
@@ -323,9 +457,12 @@ def test_peak_found_but_not_fitted():
     assert result.with_pixel_size(None).notes[0].endswith(
         u"%s px, but it could not be fitted." % units.format_number(spacing, 4))
     # ... and that a larger region would not help: it is at the Nyquist limit.
-    assert len(result.notes) == 2
+    # There no noise floor can be told apart either.
+    assert len(result.notes) == 2 and result.noise_floor is None
     assert result.notes[1].startswith(u"The peak lies close to the Nyquist limit (a spacing "
                                       u"of %s px;" % units.format_number(spacing, 3))
+    assert result.corrections()[1].startswith(u"no floor subtracted (the spectrum does not "
+                                              u"level off above k = ")
     # With further peaks, the note names the primary one and the others.
     peaks = [spectrum.Peak(10, 0.1, 1.0, 1.0, 2.0), spectrum.Peak(40, 0.4, 1.0, 1.0, 2.0)]
     notes = spectrum._unfitted_notes(peaks, 1, None)

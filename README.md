@@ -168,11 +168,13 @@ The numbers:
 
   | Key | Content |
   |---|---|
-  | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the Hann-windowed region, unweighted, shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
+  | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the flat-fielded, Hann-windowed region, unweighted, without subtracting the noise floor, shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
   | `k_extent` | `(kx_min, kx_max, ky_min, ky_max)` of `power` in cycles per pixel: the outer edges of the outer cells, so that with `imshow(..., origin="lower", extent=...)` each value sits at its frequency (row 0 is the most negative k_y) |
   | `pixel_size`, `length_unit` | the pixel size in the unit the result is given in (`"nm"`, `"um"`, `"mm"`, ...), so that `k_extent / pixel_size` is in 1/`length_unit`; for an uncalibrated image `1.0` and `"px"` |
   | `k0`, `sigma` | peak position and standard deviation of the fitted Gaussian, cycles per pixel |
   | `gaussian_fitted_to` | the curve of the fit: `"I(k)"`, `"kI(k)"`, `"k^2I(k)"` or `"k^3I(k)"` |
+  | `flat_field_sigma` | standard deviation in pixels of the blur subtracted from the region before the FFT (NaN if none was) |
+  | `noise_floor` | the noise floor subtracted from the profile, in the units of `power` (NaN if none was) |
 
   To plot it in 1/`length_unit` (`extent=d["k_extent"]` alone plots it in
   1/px):
@@ -192,11 +194,11 @@ The numbers:
   Without the last but one line, k_y grows upward: the same spectrum,
   mirrored top to bottom.)
 - **Save 1D...**: the azimuthal profile with the fit as a table,
-  comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k),
-  the weighted curve if one was fitted, the number of pixels per ring, fit
+  comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k)
+  less the noise floor, the weighted curve if one was fitted, the number of pixels per ring, fit
   and baseline inside the fit window, in the unit shown. Lines starting with
   `#` at the top describe the result (the image with its full path, the
-  region, the fit).
+  region, the flat field and the noise floor, the fit).
 
 The picture is the plot alone, as it is shown: a PNG image with a
 transparent background at 300 or 96 DPI, or an SVG drawing with editable
@@ -321,7 +323,7 @@ Each step is documented in detail at the top of its module.
 | Display | `display.py` | As saved, or a linear stretch between the 0.175% and 99.825% percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
 | Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
-| Analysis | `spectrum.py` | Hann window, FFT power, azimuthal average, peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
+| Analysis | `spectrum.py` | Flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average less the noise floor (median above 0.4 cycles/px), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
 ## Layout of the code

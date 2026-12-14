@@ -368,7 +368,8 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert bar.get_window_extent().height == pytest.approx(picture.get_window_extent().height)
     assert bar.get_window_extent().y0 == pytest.approx(picture.get_window_extent().y0)
     assert view._result_headline.text() == result.summary()
-    # Below: the region in the unit of the result, then what the fit gave; notes follow.
+    # Below: the region in the unit of the result, then what the fit gave; then the
+    # corrections made; notes follow.
     details = view._result_details.text()
     assert details.startswith(u"<b>Region:</b> (840, 600) nm (full image)" + u"&nbsp;" * 4
                               + u"<b>Result:</b> Gaussian fitted to I(k): "
@@ -377,7 +378,12 @@ def test_analyze_shows_the_result(loaded, qtbot):
     # The formulas, not the numbers: those are in the headline right above.
     assert u"nm\u207b\u00b9; L\u2080 = 1/k\u2080, SD = \u03c3/k\u2080\u00b2; " in first
     assert u"fit uncertainty \u03b4L\u2080 = \u00b1" in first and "pixel size" not in details
-    assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[1:])
+    filtered, noise = result.corrections()
+    assert details.split(u"<br>")[1] == (u"<b>Filter:</b> %s" % filtered + u"&nbsp;" * 4
+                                         + u"<b>Noise:</b> %s" % noise)
+    assert filtered.startswith(u"Gaussian high-pass, \u03c3 = ") and filtered.endswith(u" nm")
+    assert noise.startswith(u"floor subtracted, the median above k = ")
+    assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[2:])
 
     # A second analysis (of a rotated region) redraws the same window and figure.
     panel.set_roi(RotatedRect(210, 150, 240, 180, 30.0))
@@ -1961,9 +1967,13 @@ def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
         return np.frombuffer(data, np.uint8).reshape(shot.height(), -1, 4)[:, :shot.width(), :3]
 
     def note_box(shot, plain):
-        """Where *shot* differs from *plain*: (left, top, right, bottom), and
-        the mean brightness there (0 ... 255) in both."""
-        rows, columns = np.nonzero((shot != plain).any(axis=2))
+        """Where the text of the note in *shot* is, the pixels darker than in
+        *plain*: (left, top, right, bottom), and the mean brightness there
+        (0 ... 255) in both.  (The box itself, the figure's background a
+        little translucent, only brightens what it covers, and changes
+        nothing where the figure is white.)"""
+        darker = (plain.astype(np.int16) - shot.astype(np.int16)).max(axis=2) > 60
+        rows, columns = np.nonzero(darker)
         part = (slice(rows.min(), rows.max() + 1), slice(columns.min(), columns.max() + 1))
         return ((columns.min(), rows.min(), columns.max(), rows.max()),
                 shot[part].mean(), plain[part].mean())
@@ -1975,11 +1985,11 @@ def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
     assert canvas._note == region
     (left, top, right, bottom), noted, before = note_box(picture(), plain)
     height, width = plain.shape[:2]
-    # A light box, in the middle, a two-line note of moderate size.
-    assert noted > 200                                      # (the black text included)
+    # Dark text on a light box, in the middle, two lines of moderate size.
+    assert noted > 200                                      # (the dark text included)
     assert 0.5 * (left + right) == pytest.approx(0.5 * width, abs=2)
-    assert 0.5 * (top + bottom) == pytest.approx(0.5 * height, abs=2)
-    assert 0.1 * width < right - left < 0.8 * width and 30 < bottom - top < 0.5 * height
+    assert 0.5 * (top + bottom) == pytest.approx(0.5 * height, abs=4)
+    assert 0.1 * width < right - left < 0.8 * width and 20 < bottom - top < 0.5 * height
     two_lines = bottom - top
     assert draws == []
     controller.reset_roi()                                  # the analyzed region again
@@ -2010,7 +2020,7 @@ def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
     canvas.PENDING_NOTE = None                              # (the same, without the note)
     (left, top, right, bottom), noted, before = note_box(waiting, picture())
     del canvas.PENDING_NOTE
-    assert noted > 200 and bottom - top < two_lines         # one line
+    assert noted > 150 and bottom - top < two_lines         # one line, bold
     qtbot.wait(_LazyCanvas.SETTLE_MS + 250)
     assert canvas._picture is None and canvas._note is None
 
@@ -2781,19 +2791,28 @@ def test_save_data(loaded, tmp_path):
     assert "Image: %s" % os.path.abspath(controller.image.path) in head
     assert any(line.startswith("Peak position k0 = ") for line in head)
     assert any("Spacing L0 = 1/k0 = %.8g nm" % result.spacing in line for line in head)
+    # The corrections made: the flat field, and the floor taken off the I column.
+    assert "Flat field: a Gaussian blur of sigma = %.8g px subtracted from the region before " \
+        "the FFT" % result.flat_field in head
+    assert any(line.startswith("Noise floor: %.8g (a.u.) subtracted from I" % result.noise_floor)
+               for line in head)
     body = [line for line in lines if line and not line.startswith("#")]
-    assert body[0] == "k (1/nm),spacing (nm),I (a.u.),pixels,fit (a.u.),baseline (a.u.)"
+    assert body[0] == ("k (1/nm),spacing (nm),I (a.u.),raw I (a.u.),pixels,fit (a.u.),"
+                       "baseline (a.u.)")
     rows = [line.split(",") for line in body[1:]]
-    assert len(rows) == len(result.frequency) and all(len(row) == 6 for row in rows)
+    assert len(rows) == len(result.frequency) and all(len(row) == 7 for row in rows)
     k = np.array([float(row[0]) for row in rows])
     assert k == pytest.approx(result.frequency / NM_PER_PIXEL)
     assert np.array([float(row[2]) for row in rows]) == pytest.approx(result.profile, rel=1e-6)
+    # Raw: as measured on the region as it was (the first pass, with its floor).
+    raw = result.first_pass.profile + result.first_pass.noise_floor
+    assert np.array([float(row[3]) for row in rows]) == pytest.approx(raw, rel=1e-6)
     assert rows[0][1] == "" and float(rows[5][1]) == pytest.approx(1.0 / k[5])
-    fitted = [i for i, row in enumerate(rows) if row[4]]
+    fitted = [i for i, row in enumerate(rows) if row[5]]
     assert fitted == list(range(result.fit.first, result.fit.last + 1))
     peak = result.peak.index
-    assert float(rows[peak][4]) == pytest.approx(float(result.fit(result.frequency[peak])), rel=1e-6)
-    assert float(rows[peak][5]) < float(rows[peak][4])
+    assert float(rows[peak][5]) == pytest.approx(float(result.fit(result.frequency[peak])), rel=1e-6)
+    assert float(rows[peak][6]) < float(rows[peak][5])
 
     # Tab-separated, with a weighting and in pixels: one more column, other units.
     view._weighting_actions[2].trigger()
@@ -2801,12 +2820,12 @@ def test_save_data(loaded, tmp_path):
     tsv = controller.save_plot("profile", str(tmp_path / "numbers.tsv"))
     lines = open(tsv, encoding="ascii").read().split("\n")
     body = [line for line in lines if line and not line.startswith("#")]
-    assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "k^2I(k) (a.u.)",
-                                   "pixels", "fit (a.u.)", "baseline (a.u.)"]
+    assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "raw I (a.u.)",
+                                   "k^2I(k) (a.u.)", "pixels", "fit (a.u.)", "baseline (a.u.)"]
     assert any("fitted to $k^2I(k)$ between" in line for line in lines)
     assert any("Unit of length: px" in line for line in lines)
     row = body[1 + controller.result.peak.index].split("\t")
-    assert float(row[3]) == pytest.approx(float(row[2]) * (float(row[0])) ** 2, rel=1e-5)
+    assert float(row[4]) == pytest.approx(float(row[2]) * (float(row[0])) ** 2, rel=1e-5)
     view.ask_save_path = lambda title, suggestion, formats: (u"", -1)
     assert controller.save_plot("profile") is None            # cancelled
 
@@ -2818,8 +2837,8 @@ def test_save_data(loaded, tmp_path):
     assert view._status.text() == u"Saved %s" % target
     result = controller.result                    # (in pixels on screen; the file has the size)
     saved = np.load(target)                       # (no pickled objects: allow_pickle stays off)
-    assert sorted(saved.files) == ["gaussian_fitted_to", "k0", "k_extent", "length_unit",
-                                   "pixel_size", "power", "sigma"]
+    assert sorted(saved.files) == ["flat_field_sigma", "gaussian_fitted_to", "k0", "k_extent",
+                                   "length_unit", "noise_floor", "pixel_size", "power", "sigma"]
     power = saved["power"]
     height, width = result.shape
     assert power.shape == (height, width) and power.dtype == np.float32
@@ -2838,6 +2857,8 @@ def test_save_data(loaded, tmp_path):
     assert str(saved["length_unit"]) == unit == "nm" and float(saved["pixel_size"]) == per_pixel
     assert float(saved["k0"]) == result.fit.center and float(saved["sigma"]) == result.fit.sigma
     assert str(saved["gaussian_fitted_to"]) == "k^2I(k)"           # the weighting chosen above
+    assert float(saved["flat_field_sigma"]) == result.flat_field
+    assert float(saved["noise_floor"]) == result.noise_floor
     saved.close()
     # Not a type on offer: refused.  (Written directly, another name stays
     # as it is, which np.savez alone would not do.)  An uncalibrated result
@@ -2858,6 +2879,7 @@ def test_save_data(loaded, tmp_path):
 
 
 def test_full_range(loaded):
+    import plotting
     controller, view, panel = loaded
     view._analyze.click()
     figure, canvas = view._result_canvas.figure, view._result_canvas
@@ -2876,7 +2898,13 @@ def test_full_range(loaded):
     # All frequencies up to the Nyquist limit, and the whole curve from ring 1 on.
     assert ax.get_xlim() == pytest.approx((0.0, k[-1]))
     low, high = ax.get_ylim()
-    assert low <= result.profile[1:].min() and high >= result.profile[1:].max()
+    # (Less the noise floor, the profile scatters about zero at high k: the
+    # logarithmic axis reaches down to the weak positive values, not to the
+    # smallest, and at most LOG_DECADES below the top.)
+    positive = result.profile[1:][result.profile[1:] > 0]
+    assert high >= result.profile[1:].max()
+    assert low == pytest.approx(max(0.6 * np.percentile(positive, plotting.LOG_BOTTOM_PERCENTILE),
+                                    high * 10.0 ** -plotting.LOG_DECADES))
     data = ax.get_lines()[0]
     assert len(data.get_xdata()) == len(k) - 1 and data.get_xdata()[0] == pytest.approx(k[1])
     # Also with a logarithmic frequency axis, which cannot start at zero.
