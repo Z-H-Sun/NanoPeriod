@@ -857,7 +857,8 @@ class Controller(object):
                 return None
             options = formats[index][2]
             dpi, outlines = options.get("dpi"), options.get("outlines", False)
-        picture = os.path.splitext(path)[1].lower() not in DATA_EXTENSIONS[which]
+        ext = os.path.splitext(path)[1].lower()
+        picture = ext not in DATA_EXTENSIONS[which]
         self.view.set_cursor("wait")
         try:
             if picture:
@@ -865,7 +866,7 @@ class Controller(object):
             elif which == "spectrum":
                 spectrum.write_spectrum(self.result, path)
             else:
-                tabs = os.path.splitext(path)[1].lower() in (".tsv", ".tab")
+                tabs = ext in (".tsv", ".tab")
                 spectrum.write_table(self._shown_result(), path, u"\t" if tabs else u",",
                                      title=self._result_context[4])    # the full path of the image
         except (ValueError, OSError) as error:
@@ -946,8 +947,7 @@ class Controller(object):
             self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
             summary = result.summary()
-            self._set_status(u"Result: %s" % summary if result.has_fit
-                             else summary[:1].upper() + summary[1:])
+            self._set_status(u"Result: " + summary if result.has_fit else summary)
         self._show_result_options()
 
     # ------------------------------------------------------------------
@@ -1156,13 +1156,13 @@ class Controller(object):
             region = u"(%d, %d) px" % (int(round(width)), int(round(height)))
         if full:
             region += u" (full image)"
-        headline = result.summary()[0].upper() + result.summary()[1:]
+        headline = result.summary()
         if not result.has_fit:
             headline = u"No result"                 # (why: in the line below)
             lines = [[(u"Region:", region),
-                      (u"Result:", u"no Gaussian fitted to %s: %s" % (
+                      (u"Result:", u"No Gaussian fitted to %s: %s" % (
                           plotting.weighting_label(result.weighting, mathtext=False),
-                          result.problem[:1].lower() + result.problem[1:]))]]
+                          result.problem))]]
             lines.extend([(u"Note:", note)] for note in result.notes)
             return headline, lines
         lines = [[

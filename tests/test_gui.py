@@ -367,7 +367,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     bar, picture = figure.get_axes()[0].child_axes[0], figure.get_axes()[0]
     assert bar.get_window_extent().height == pytest.approx(picture.get_window_extent().height)
     assert bar.get_window_extent().y0 == pytest.approx(picture.get_window_extent().y0)
-    assert view._result_headline.text() == "S" + result.summary()[1:]      # capitalised
+    assert view._result_headline.text() == result.summary()
     # Below: the region in the unit of the result, then what the fit gave; notes follow.
     details = view._result_details.text()
     assert details.startswith(u"<b>Region:</b> (840, 600) nm (full image)" + u"&nbsp;" * 4
@@ -409,9 +409,9 @@ def test_region_without_a_peak_is_shown_without_a_fit(program, tmp_path):
     assert result is not None and not result.has_fit and result.problem
     assert result.spacing is None and result.notes == []
     assert view._result_window is not None and view._result_window.isVisible()
-    assert view._status.text() == u"No result: " + result.problem[:1].lower() + result.problem[1:]
+    assert view._status.text() == u"No result: " + result.problem
     assert view._result_headline.text() == u"No result"
-    assert u"no Gaussian fitted to I(k):" in view._result_details.text()
+    assert u"No Gaussian fitted to I(k): " + result.problem in view._result_details.text()
     figure = view._result_canvas.figure
     assert plotting.fit_artists(figure) == []
     assert figure.nanoperiod_heading.get_text() == u"noise.tif: no peak found"
@@ -432,7 +432,7 @@ def test_region_without_a_peak_is_shown_without_a_fit(program, tmp_path):
     view.ask_save_path = lambda title, suggestion, formats: (target, 0)
     actions["save_profile"].trigger()
     lines = open(target, encoding="ascii").read().split("\n")
-    assert any(line.startswith("# no Gaussian fitted: ") for line in lines)
+    assert any(line.startswith("# No Gaussian fitted: ") for line in lines)
     rows = [line.split(",") for line in lines if line and not line.startswith("#")][1:]
     assert rows and all(row[-1] == "" and row[-2] == "" for row in rows)
 
@@ -445,7 +445,7 @@ def test_region_without_a_peak_is_shown_without_a_fit(program, tmp_path):
     assert not actions["full_range"].isChecked() and actions["full_range"].isEnabled()
     assert actions["show_legend"].isChecked() and actions["show_legend"].isEnabled()
     assert view._fit_color_action.isEnabled() and plotting.fit_artists(figure)
-    assert view._status.text().startswith(u"Result: spacing")
+    assert view._status.text().startswith(u"Result: Spacing")
 
     # Too small to analyze at all: a message, and the result stays.
     from roi import RotatedRect
@@ -928,7 +928,7 @@ def test_result_menus(loaded):
     assert view._result_canvas.figure is figure and len(figure.get_axes()) == 2
     assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
     assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
-    assert view._result_headline.text() == "S" + weighted.summary()[1:]
+    assert view._result_headline.text() == weighted.summary()
     assert view._status.text() == u"Result: " + weighted.summary()
 
     # Scale: only the profile changes.
@@ -1168,7 +1168,7 @@ def test_result_physical_unit_option(loaded):
     assert controller.result is calibrated                    # the result itself keeps its pixel size
     in_pixels = calibrated.with_pixel_size(None)
     assert in_pixels.spacing == pytest.approx(calibrated.spacing / NM_PER_PIXEL)
-    assert view._result_headline.text() == "S" + in_pixels.summary()[1:]
+    assert view._result_headline.text() == in_pixels.summary()
     assert " px" in view._result_headline.text() and " nm" not in view._result_headline.text()
     assert "px$^{-1}$" in figure.get_axes()[1].get_xlabel()
     assert "px$^{-1}$" in figure.get_axes()[0].get_xlabel()
@@ -2778,9 +2778,9 @@ def test_save_data(loaded, tmp_path):
     head = [line[2:] for line in lines if line.startswith("# ")]
     # (The image with its full path.)
     assert head[0].startswith("NanoPeriod")
-    assert "image: %s" % os.path.abspath(controller.image.path) in head
-    assert any(line.startswith("peak position k0 = ") for line in head)
-    assert any("spacing L0 = 1/k0 = %.8g nm" % result.spacing in line for line in head)
+    assert "Image: %s" % os.path.abspath(controller.image.path) in head
+    assert any(line.startswith("Peak position k0 = ") for line in head)
+    assert any("Spacing L0 = 1/k0 = %.8g nm" % result.spacing in line for line in head)
     body = [line for line in lines if line and not line.startswith("#")]
     assert body[0] == "k (1/nm),spacing (nm),I (a.u.),pixels,fit (a.u.),baseline (a.u.)"
     rows = [line.split(",") for line in body[1:]]
@@ -2804,7 +2804,7 @@ def test_save_data(loaded, tmp_path):
     assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "k^2I(k) (a.u.)",
                                    "pixels", "fit (a.u.)", "baseline (a.u.)"]
     assert any("fitted to $k^2I(k)$ between" in line for line in lines)
-    assert any("unit of length: px" in line for line in lines)
+    assert any("Unit of length: px" in line for line in lines)
     row = body[1 + controller.result.peak.index].split("\t")
     assert float(row[3]) == pytest.approx(float(row[2]) * (float(row[0])) ** 2, rel=1e-5)
     view.ask_save_path = lambda title, suggestion, formats: (u"", -1)

@@ -763,19 +763,17 @@ class SpectrumResult(object):
         return self.spacing_sd_px * self.length_unit[1] if self.fit is not None else None
 
     def summary(self):
-        """Result in one line, e.g. ``"spacing 29.99 nm, SD 5.93 nm (20 %)"``;
-        without a fit ``"no result: "`` and why (:attr:`problem`, its first
-        letter in lower case).
+        """Result in one line, e.g. ``"Spacing 29.99 nm, SD 5.93 nm (20%)"``;
+        without a fit ``"No result: "`` and why (:attr:`problem`).
 
         The spacing is given with four significant digits and the standard
         deviation with the same number of decimals.
         """
         if self.fit is None:
-            reason = self.problem or u"no fit"
-            return u"no result: %s" % (reason[:1].lower() + reason[1:])
+            return u"No result: " + (self.problem or u"No fit.")
         label = self.length_unit[0]
         decimals = max(0, 3 - int(math.floor(math.log10(abs(self.spacing)))))
-        return u"spacing %.*f %s, SD %.*f %s (%.0f %%)" % (
+        return u"Spacing %.*f %s, SD %.*f %s (%.0f%%)" % (
             decimals, self.spacing, label, decimals, self.spacing_sd, label,
             100.0 * self.relative_sd)
 
@@ -811,7 +809,7 @@ def _notes(frequency, fit, peaks, primary, nm_per_pixel):
                      u"allows, so the spacing SD is an upper limit; a larger region resolves "
                      u"it better.")
     if fit.sigma / fit.center > 0.2:
-        notes.append(u"The peak is broad (SD more than 20 % of the spacing); the SD from "
+        notes.append(u"The peak is broad (SD more than 20% of the spacing); the SD from "
                      u"first-order propagation is approximate.")
     if min(fit.center - frequency[fit.first], frequency[fit.last] - fit.center) < 1.5 * fit.sigma:
         notes.append(u"The fit window covers less than 1.5 standard deviations on one side "
@@ -980,25 +978,25 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
 
     head = [u"NanoPeriod: azimuthally averaged power spectrum"]
     if title:
-        head.append(u"image: %s" % title)
+        head.append(u"Image: %s" % title)
     head.extend(remarks)
-    head.append(u"region analyzed: %d x %d px" % (result.shape[1], result.shape[0]))
-    head.append(u"pixel size: %s nm/px" % number(result.nm_per_pixel)
-                if result.nm_per_pixel else u"pixel size: unknown (lengths in pixels)")
-    head.append(u"unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
+    head.append(u"Region analyzed: %d x %d px" % (result.shape[1], result.shape[0]))
+    head.append(u"Pixel size: %s nm/px" % number(result.nm_per_pixel)
+                if result.nm_per_pixel else u"Pixel size: unknown (lengths in pixels)")
+    head.append(u"Unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
     if fit is None:
-        head.append(u"no Gaussian fitted: %s" % result.problem)
+        head.append(u"No Gaussian fitted: %s" % result.problem)
     else:
         head.append(u"Gaussian on a linear baseline fitted to $%s$ between k = %s and %s" % (
             curve, number(result.frequency[fit.first] / per_pixel),
             number(result.frequency[fit.last] / per_pixel)))
-        head.append(u"peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
+        head.append(u"Peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
             number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
-        head.append(u"spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, "
+        head.append(u"Spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, "
                     u"fit uncertainty of L0 = %s %s"
                     % (number(result.spacing), unit, number(result.spacing_sd), unit,
                        number(result.spacing_error_px * per_pixel), unit))
-    head.extend(u"note: %s" % note for note in result.notes)
+    head.extend(u"Note: %s" % note for note in result.notes)
 
     columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)"]
     if weighting:

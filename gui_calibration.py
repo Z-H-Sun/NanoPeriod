@@ -986,7 +986,7 @@ class CalibrationEditor(object):
         chosen = self._chosen()
         entries = []
         for index, (kind, name, value) in enumerate(sources):
-            difference = PREFERRED if index == 0 else u"%+.2g %%" % (
+            difference = PREFERRED if index == 0 else u"%+.2g%%" % (
                 100.0 * (value / sources[0][2] - 1.0))
             entries.append(SOURCE_ENTRY % (name, format_number(value, PIXEL_DIGITS), difference))
         return entries, (sources.index(chosen) if chosen is not None else -1)

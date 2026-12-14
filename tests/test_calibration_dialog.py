@@ -370,7 +370,7 @@ def test_marking_the_bar_sets_its_length(program):
         combo.activated.emit(2)
         assert combo.currentIndex() == 2
         # In use, the bar is compared with the metadata (2 nm/px) as well.
-        assert info(dialog.editor, u"WARNING:").startswith(u"the scalebar")
+        assert info(dialog.editor, u"WARNING:").startswith(u"The scalebar")
         assert u"differs from the metadata" in info(dialog.editor, u"WARNING:")
         return True
 
@@ -1021,14 +1021,14 @@ def test_metadata_box_list_of_pixel_sizes_and_info(program):
         # The file is named in the title instead.
         assert dialog.windowTitle() == u"texture.tif - NanoPeriod Image Calibration Editor"
         # The pixel size box is the scale bar's: 100 nm over 50 px.
-        assert str(combo.itemText(2)) == u"Scalebar: 2 nm/px (+0 %)"
+        assert str(combo.itemText(2)) == u"Scalebar: 2 nm/px (+0%)"
         # Typing a pixel size: an entered value, and it is chosen.
         type_into(dialog, "pixel", "2.2")
-        assert str(combo.itemText(2)) == u"Entered: 2.2 nm/px (+10 %)"
+        assert str(combo.itemText(2)) == u"Entered: 2.2 nm/px (+10%)"
         assert combo.currentIndex() == 2
         assert info(editor, u"Pixel size:").startswith(u"2.2 nm/px (entered by the user")
         type_into(dialog, "nm", "110")                       # 110 nm / 50 px: the bar's again
-        assert str(combo.itemText(2)) == u"Scalebar: 2.2 nm/px (+10 %)"
+        assert str(combo.itemText(2)) == u"Scalebar: 2.2 nm/px (+10%)"
         assert combo.currentIndex() == 2
         # Choosing the metadata leaves the boxes alone.
         dialog.editor.source_chosen(0)
@@ -1040,7 +1040,7 @@ def test_metadata_box_list_of_pixel_sizes_and_info(program):
     in_dialog(view, look)
     assert controller.calibrate_dialog() is True
     assert controller.calibration.source == "metadata"
-    assert seen["warning"].startswith(u"the scalebar")       # 110 nm over 50 px is 10 % off
+    assert seen["warning"].startswith(u"The scalebar")       # 110 nm over 50 px is 10 % off
 
 
 def test_a_marked_bar_is_never_an_entered_pixel_size(program, two_scales):

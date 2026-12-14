@@ -119,9 +119,9 @@ def _compare_with_bar(value, bar, what):
         return None
     difference = bar.nm_per_pixel / value - 1.0
     if abs(difference) <= _bar_tolerance(bar):
-        return CHECK, u"%s gives %s/px, %+.1f %% from the %s (consistent)." % (
+        return CHECK, u"%s gives %s/px, %+.1f%% from the %s (consistent)." % (
             _bar_text(bar), units.format_length(bar.nm_per_pixel, 5), 100 * difference, what)
-    return WARNING, (u"the scalebar (%s = %s/px) differs from the %s by %+.1f %%. The image "
+    return WARNING, (u"The scalebar (%s = %s/px) differs from the %s by %+.1f%%. The image "
                      u"may have been resized, or the label was misread."
                      % (_bar_text(bar), units.format_length(bar.nm_per_pixel, 5), what,
                         100 * difference))
@@ -177,9 +177,9 @@ def calibrate(image, layout, user_nm_per_pixel=None):
 
     if bar is not None and bar.nm_per_pixel is not None:
         notes = [(NOTE, u"No pixel size in the file metadata; the scalebar is good to about "
-                        u"%.1f %% (half a pixel of its length)." % (50.0 / bar.length_px))]
+                        u"%.1f%% (half a pixel of its length)." % (50.0 / bar.length_px))]
         if not bar.label.confident:
-            notes.append((WARNING, u"the scalebar label was read as \"%s\" with low "
+            notes.append((WARNING, u"The scalebar label was read as \"%s\" with low "
                                    u"confidence; please check it." % bar.label.text))
         detail = u"scalebar, %s" % _bar_text(bar)
         return Calibration(bar.nm_per_pixel, SOURCE_SCALEBAR, detail, notes, bar)

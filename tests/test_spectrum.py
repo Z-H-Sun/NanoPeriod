@@ -98,7 +98,7 @@ def test_physical_units():
     pixels = spectrum.analyze(image)
     assert not pixels.is_calibrated and pixels.length_unit == ("px", 1.0)
     assert pixels.spacing == pytest.approx(12.5, rel=0.01)
-    assert pixels.summary().startswith("spacing 12.") and " px" in pixels.summary()
+    assert pixels.summary().startswith("Spacing 12.") and " px" in pixels.summary()
     nm = spectrum.analyze(image, nm_per_pixel=4.0)
     assert nm.length_unit == ("nm", 4.0)
     assert nm.spacing == pytest.approx(50.0, rel=0.01)
@@ -285,7 +285,7 @@ def test_no_peak_gives_a_result_without_a_fit(tmp_path):
     result = spectrum.analyze(synthetic.noise((256, 256), seed=1), 2.0)
     assert not result.has_fit and result.peaks == [] and result.primary is None
     assert result.peak is None and result.fit is None and result.notes == []
-    assert "peak" in result.problem and result.summary().startswith("no result: ")
+    assert "peak" in result.problem and result.summary().startswith("No result: ")
     assert (result.spacing, result.spacing_sd, result.relative_sd) == (None, None, None)
     assert result.view.shape == (256, 256)                    # the whole spectrum
     assert result.reweighted(2).problem == result.problem

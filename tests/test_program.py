@@ -75,12 +75,12 @@ def test_batch_mode(frame, tmp_path, capsys):
     figure = str(tmp_path / "result.png")
     assert NanoPeriod.main(["--no-gui", frame, "--figure", figure]) == 0
     out = capsys.readouterr().out
-    assert "frame.tif: spacing 25." in out and " nm" in out        # 100 nm / 50 px / 0.08
+    assert "frame.tif: Spacing 25." in out and " nm" in out        # 100 nm / 50 px / 0.08
     assert "scalebar, 100 nm over 50 px" in out and "removed bottom panel" in out
     assert os.path.getsize(figure) > 10000
 
     assert NanoPeriod.main(["--no-gui", frame, "--pixel-size", "4 nm"]) == 0
-    assert "spacing 50." in capsys.readouterr().out                 # the user's value wins
+    assert "Spacing 50." in capsys.readouterr().out                 # the user's value wins
 
     # The choices of the result window's menus, from the command line.
     import spectrum
@@ -96,7 +96,7 @@ def test_batch_mode(frame, tmp_path, capsys):
     # --pixel: the same result in pixels (2 nm per pixel here).
     assert NanoPeriod.main(["--no-gui", frame, "--pixel", "--figure", figure]) == 0
     out = capsys.readouterr().out
-    assert "frame.tif: spacing 12." in out and " px" in out.splitlines()[0]
+    assert "frame.tif: Spacing 12." in out and " px" in out.splitlines()[0]
     # --no-grid, --no-legend, --font: as in the menu Graph.
     import matplotlib
     import plotting
@@ -138,7 +138,7 @@ def test_batch_mode(frame, tmp_path, capsys):
     missing = str(tmp_path / "missing.tif")
     assert NanoPeriod.main(["--no-gui", missing, frame]) == 1      # reported, the rest still runs
     out = capsys.readouterr().out
-    assert "missing.tif: FAILED" in out and "frame.tif: spacing" in out
+    assert "missing.tif: FAILED" in out and "frame.tif: Spacing" in out
 
 
 def test_batch_mode_without_a_peak(tmp_path, capsys):
@@ -150,7 +150,7 @@ def test_batch_mode_without_a_peak(tmp_path, capsys):
     synthetic.save_tiff(path, synthetic.noise((300, 400), seed=4))
     assert NanoPeriod.main(["--no-gui", path, "--figure", figure]) == 1
     out = capsys.readouterr().out
-    assert "noise.tif: FAILED: " in out and "figure: %s" % figure in out
+    assert "noise.tif: FAILED: " in out and "Figure: %s" % figure in out
     assert os.path.getsize(figure) > 10000
 
 

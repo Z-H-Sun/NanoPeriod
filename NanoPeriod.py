@@ -203,13 +203,13 @@ def run_batch(arguments):
             print(u"%s: FAILED: %s" % (image.name, result.problem))
             failures += 1
         removed = (u"; removed %s" % layout.describe()) if layout.has_panel else u""
-        print(u"    image: %d x %d px (%d x %d px retained)%s" % (
+        print(u"    Image: %d x %d px (%d x %d px retained)%s" % (
             image.width, image.height, kept.width, kept.height, removed))
-        print(u"    pixel size: %s" % scale.describe())
+        print(u"    Pixel size: %s" % scale.describe())
         for title, note in scale.notes:
-            print(u"    note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
+            print(u"    Note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
         for note in result.notes:
-            print(u"    note: %s" % note)
+            print(u"    Note: %s" % note)
         if arguments.figure:
             import plotting
             from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -222,7 +222,7 @@ def run_batch(arguments):
                                             scheme=arguments.plot_mode or "light")
             FigureCanvasAgg(figure)
             figure.savefig(arguments.figure, dpi=150)
-            print(u"    figure: %s" % arguments.figure)
+            print(u"    Figure: %s" % arguments.figure)
     return 1 if failures else 0
 
 
