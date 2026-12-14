@@ -85,7 +85,8 @@ def test_batch_mode(frame, tmp_path, capsys):
     # The choices of the result window's menus, from the command line.
     import spectrum
     from sem_image import SEMImage
-    weighted = spectrum.analyze(SEMImage.load(frame).gray[:300], 2.0, weighting=2)
+    weighted = spectrum.analyze(SEMImage.load(frame).gray[:300], 2.0, weighting=2,
+                                filtered=False)          # (the default of the command line)
     for logscale, colormap in (("xy", "grayscale"), ("none", "plasma"), ("y", "default"),
                                ("y", "Viridis")):
         assert NanoPeriod.main(["--no-gui", frame, "--integration", "2", "--logscale", logscale,
@@ -177,3 +178,15 @@ def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
     assert done.returncode == 0, done.stderr.decode(errors="replace")
     assert os.path.getsize(target) > 2000
     assert os.path.getsize(str(tmp_path / "shot_result.png")) > 2000
+
+
+def test_batch_mode_corrections(frame, capsys):
+    """--filter switches the high-pass filter on, --no-subtraction the
+    spectral subtraction off; the lines below the result say so."""
+    import NanoPeriod
+    assert NanoPeriod.main(["--no-gui", frame]) == 0
+    out = capsys.readouterr().out
+    assert "    Filter: off\n" in out and "    Noise: spectral subtraction, by" in out
+    assert NanoPeriod.main(["--no-gui", frame, "--filter", "--no-subtraction"]) == 0
+    out = capsys.readouterr().out
+    assert "    Filter: Gaussian high-pass" in out and "    Noise: spectral subtraction off\n" in out

@@ -56,7 +56,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only); on by default |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -149,6 +149,8 @@ menus have no such letters.)
 
 | Menu | Choices | Effect |
 |---|---|---|
+| **Processing** | High-pass filter (an option, off by default) | flat-field the region before the FFT: subtract a Gaussian blur of twice the spacing that a first pass found, which removes the rise towards zero frequency; peaks below half the first pass's frequency, which the filter makes of that rise, are ignored, and the fit starts at a quarter of it at the lowest. It also removes real slow variations (film thickness, domain density) |
+| | **Spectral subtraction** (an option, on by default) | subtract the noise floor (white detector noise, measured above 0.4 cycles/px) from the profile and the 2D spectrum |
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
@@ -254,6 +256,7 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 
 | Option | Menu | Meaning |
 |---|---|---|
+| `--filter`, `--no-subtraction` | Processing | switch the high-pass filter on; switch the spectral subtraction off |
 | `--integration N` | Integration | fit the Gaussian to k^N I(k), N = 0 (default) to 3 |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
 | `--pixel` | Scale | results in pixels ("Physical unit" off) |
@@ -323,7 +326,7 @@ Each step is documented in detail at the top of its module.
 | Display | `display.py` | As saved, or a linear stretch between the 0.175% and 99.825% percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
 | Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
-| Analysis | `spectrum.py` | Flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average with spectral subtraction of the noise floor (median above 0.4 cycles/px; for a turned region allowing for the damping of noise by the resampling), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
+| Analysis | `spectrum.py` | Optional flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average with optional spectral subtraction of the noise floor (median above 0.4 cycles/px; for a turned region allowing for the damping of noise by the resampling), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
 ## Layout of the code

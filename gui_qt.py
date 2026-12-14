@@ -1799,6 +1799,15 @@ class QtView(View):
         # entry to mark (set_result_options).
         controller = self.controller
         bar = self._result_window.menuBar()
+        # Processing: the two corrections of the analysis, each an option.
+        processing_menu = bar.addMenu(LABELS["menu_processing"])
+        self._processing_actions = {}
+        for name, callback in (("high_pass_filter", controller.set_flat_field),
+                               ("spectral_subtraction", controller.set_spectral_subtraction)):
+            action = processing_menu.addAction(LABELS[name])
+            action.setCheckable(True)
+            action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
+            self._processing_actions[name] = action
         self._weighting_actions = self._choice_menu(
             bar.addMenu(LABELS["menu_integration"]), WEIGHTING_CHOICES, controller.set_weighting)
         scale_menu = bar.addMenu(LABELS["menu_scale"])
@@ -1846,6 +1855,12 @@ class QtView(View):
             action.triggered.connect(lambda checked=False, callback=callback: callback())
             self._graph_actions[name] = action
         return canvas
+
+    def set_processing_options(self, filtered, subtracted):
+        if self._result_window is None:
+            return
+        self._processing_actions["high_pass_filter"].setChecked(bool(filtered))
+        self._processing_actions["spectral_subtraction"].setChecked(bool(subtracted))
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):
         if self._result_window is None:
@@ -1920,6 +1935,15 @@ class QtView(View):
         if handle is not None and not self._watching_result_screen:
             handle.screenChanged.connect(self._result_icon)
             self._watching_result_screen = True
+
+    def show_result_window(self, title=None):
+        if self._result_window is None:
+            return
+        if title is not None:
+            self._result_window.setWindowTitle(title)
+        self._result_window.show()
+        self._result_window.raise_()
+        self._result_icon()
 
     def set_result_note(self, title, text=None):
         if self._result_canvas is not None:

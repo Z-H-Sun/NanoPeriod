@@ -119,6 +119,7 @@ All frequencies inside this module are in cycles per pixel;
 :class:`SpectrumResult` converts to physical units.
 """
 
+import copy
 import io
 import math
 
@@ -132,7 +133,7 @@ __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "Analy
            "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
            "analyze", "write_table", "write_spectrum", "FIT_CURVES", "flat_field",
            "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency",
-           "corrected_region", "resampling_noise"]
+           "corrected_region", "resampling_noise", "flat_fielded"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
@@ -876,6 +877,12 @@ class SpectrumResult(object):
     noise_floor : float or None
         The noise floor subtracted from *profile* (see :func:`noise_floor`);
         None if none was (the profile is then as measured).
+    measured_floor : float or None
+        The noise floor as measured, also while it is not subtracted
+        (:meth:`with_subtraction`); None if none could be.
+    filter_off : bool
+        Whether the flat field was switched off (*flat_field* is then None,
+        as it is when it was on but no peak set the blur).
     noise_shape : ndarray or None
         For a turned region, how resampling it changed the noise ring by
         ring (:func:`resampling_noise`): what was subtracted is the floor
@@ -921,9 +928,11 @@ class SpectrumResult(object):
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
                  view, view_step, notes, weighting=0, spectrum=None, problem=None,
                  noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0,
-                 noise_shape=None):
+                 noise_shape=None, measured_floor=None, filter_off=False):
         self.weighting = int(weighting)
         self.noise_floor = noise_floor
+        self.measured_floor = measured_floor
+        self.filter_off = bool(filter_off)
         self.noise_shape = noise_shape
         self.flat_field = flat_field
         self.first_pass = first_pass
@@ -991,6 +1000,38 @@ class SpectrumResult(object):
             return self.profile
         return self.profile * self.frequency ** self.weighting
 
+    def _replace(self, **changes):
+        """A copy with some attributes changed (sharing the spectrum, and the
+        full spectrum while it is kept)."""
+        other = copy.copy(self)
+        other.__dict__.update(changes)
+        return other
+
+    def with_subtraction(self, on):
+        """The same analysis with the spectral subtraction on or off (and so
+        its first pass): the measured floor taken off the profile and the
+        2-D spectrum or added back, and the fit redone (the window and the
+        peaks stay).  ``self`` if nothing changes or no floor was measured."""
+        first_pass = self.first_pass.with_subtraction(on) if self.first_pass else None
+        if self.measured_floor is None or on == (self.noise_floor is not None):
+            return self if first_pass is self.first_pass else \
+                self._replace(first_pass=first_pass)
+        values = self.measured_floor if self.noise_shape is None else \
+            self.measured_floor * self.noise_shape
+        profile = self.profile - values if on else self.profile + values
+        fit, notes, problem = _fit_with_notes(self.frequency, profile, self.peaks, self.primary,
+                                              self.weighting, self.nm_per_pixel,
+                                              values if on else None, self._fit_lowest())
+        if self.primary is None:
+            problem = self.problem
+        view = _less_floor(self.view.copy(), self.frequency, values if on else -values,
+                           self.ring_step, self.shape)
+        other = self._replace(profile=profile, fit=fit, notes=notes, problem=problem, view=view,
+                              noise_floor=self.measured_floor if on else None,
+                              first_pass=first_pass)
+        other._kept = [None]                    # (the full spectrum changes with it)
+        return other
+
     def reweighted(self, weighting):
         """The same analysis with the Gaussian fitted to another weighting
         of the profile (see :data:`WEIGHTINGS`).
@@ -1018,7 +1059,7 @@ class SpectrumResult(object):
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum,
             problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks,
-            self.noise_shape))
+            self.noise_shape, self.measured_floor, self.filter_off))
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
@@ -1034,7 +1075,7 @@ class SpectrumResult(object):
             self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
             self.spectrum, self.problem, self.noise_floor, self.flat_field, first_pass,
-            self.ignored_peaks, self.noise_shape))
+            self.ignored_peaks, self.noise_shape, self.measured_floor, self.filter_off))
 
     def _fit_lowest(self):
         """Where a fit window must start at the lowest (see :func:`fit_peak`)."""
@@ -1062,7 +1103,9 @@ class SpectrumResult(object):
         noise)``, the flat field (with the peaks it made ignored and a fit
         window it cut short) and the noise floor."""
         unit, per_pixel = self.length_unit
-        if self.flat_field is None:
+        if self.filter_off:
+            filtered = u"off"
+        elif self.flat_field is None:
             filtered = u"none (no peak in a first pass to set the blur)"
         else:
             filtered = u"Gaussian high-pass, \u03c3 = %s %s" % (
@@ -1073,7 +1116,9 @@ class SpectrumResult(object):
             if self.fit is not None and self.fit.cut:
                 filtered += u"; fit window cut at %s/\u03c3" % PASSBAND_EDGE
         above = u"%s %s\u207b\u00b9" % (units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3), unit)
-        if self.noise_floor is None:
+        if self.noise_floor is None and self.measured_floor is not None:
+            noise = u"spectral subtraction off"
+        elif self.noise_floor is None:
             noise = u"no spectral subtraction (the spectrum does not level off above k = %s)" \
                 % above
         else:
@@ -1238,7 +1283,8 @@ def _nyquist_notes(frequency):
             % units.format_number(1.0 / frequency, 3)]
 
 
-def analyze(region, nm_per_pixel=None, weighting=0, turned=None):
+def analyze(region, nm_per_pixel=None, weighting=0, turned=None, filtered=True,
+            subtracted=True):
     """Measure the characteristic spacing of an image region.
 
     Parameters
@@ -1253,6 +1299,13 @@ def analyze(region, nm_per_pixel=None, weighting=0, turned=None):
         The angle (degrees) of a region that was resampled to make it
         upright (see :func:`roi.extract`; not for a quarter turn), for the
         noise floor (:func:`resampling_noise`).
+    filtered : bool
+        Flat-field the region (step 0), with a first pass to set the blur;
+        otherwise the first pass is the result (:attr:`SpectrumResult.
+        filter_off`), and :func:`flat_fielded` can add the second later.
+    subtracted : bool
+        Subtract the noise floor (spectral subtraction); it is measured
+        either way, and :meth:`SpectrumResult.with_subtraction` switches.
 
     Returns
     -------
@@ -1271,12 +1324,22 @@ def analyze(region, nm_per_pixel=None, weighting=0, turned=None):
     # First pass, on the region as it is: the spacing sets the blur of the
     # flat field (step 0).
     plain = _analyze_once(region, nm_per_pixel, weighting, turned=turned)
+    result = flat_fielded(region, plain) if filtered else plain._replace(filter_off=True)
+    return result if subtracted else result.with_subtraction(False)
+
+
+def flat_fielded(region, plain):
+    """The second pass of :func:`analyze`: *region* flat-fielded with a blur
+    of :data:`FLAT_FIELD_PERIODS` spacings of the first pass *plain* (the
+    analysis of *region* as it is, with the spectral subtraction on), which
+    the result keeps (:attr:`SpectrumResult.first_pass`).  Without a peak in
+    *plain*, *plain* itself (as filtered: no blur could be set)."""
+    plain = plain._replace(filter_off=False)
     if plain.primary is None:
         return plain
-    found = plain.peak.frequency
-    sigma = FLAT_FIELD_PERIODS / found
-    result = _analyze_once(flat_field(region, sigma), nm_per_pixel, weighting, sigma,
-                           plain.noise_shape if turned is not None else None)
+    sigma = FLAT_FIELD_PERIODS / plain.peak.frequency
+    result = _analyze_once(flat_field(region, sigma), plain.nm_per_pixel, plain.weighting,
+                           sigma, plain.noise_shape)
     result.first_pass = plain
     return result
 
@@ -1336,7 +1399,8 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turne
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
                           primary, fit, view, view_step, notes, weighting, power, problem,
-                          floor, sigma, ignored_peaks=ignored, noise_shape=shape)
+                          floor, sigma, ignored_peaks=ignored, noise_shape=shape,
+                          measured_floor=floor)
 
 
 def corrected_region(region, result):
@@ -1476,12 +1540,17 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     head.append(u"Pixel size: %s nm/px" % number(result.nm_per_pixel)
                 if result.nm_per_pixel else u"Pixel size: unknown (lengths in pixels)")
     head.append(u"Unit of length: %s; k = 1/spacing in 1/%s" % (unit, unit))
-    if result.flat_field is None:
+    if result.filter_off:
+        head.append(u"Flat field: off")
+    elif result.flat_field is None:
         head.append(u"Flat field: none (no peak found in a first pass)")
     else:
         head.append(u"Flat field: a Gaussian blur of sigma = %s px subtracted from the region "
                     u"before the FFT" % number(result.flat_field))
-    if result.noise_floor is None:
+    if result.noise_floor is None and result.measured_floor is not None:
+        head.append(u"Spectral subtraction from I: off (noise floor %s (a.u.), not subtracted)"
+                    % number(result.measured_floor))
+    elif result.noise_floor is None:
         head.append(u"Spectral subtraction from I: none")
     elif result.noise_shape is None:
         head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.), the median "

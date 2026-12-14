@@ -1147,10 +1147,14 @@ def test_bar_drawn_over_the_micrograph(program, overlay_path):
         back, line = bar._box_artists[0]
         assert line.get_visible() and line.get_path().codes[-1] == line.get_path().CLOSEPOLY
         assert back.get_linewidth() == pytest.approx(2 * line.get_linewidth())
-        # ... until the mouse moves over it, with the message under it.
+        # ... while the mouse moves over it (the message under it goes) ...
         mouse(bar, "motion_notify_event", 2, 2)
-        assert bar.boxes == [] and not bar._box_artists[0][1].get_visible()
         assert dialog.bar_tip.text_shown() == BAR_TIP
+        assert len(bar.boxes) == 2 and bar._box_artists[0][1].get_visible()
+        # ... until the scalebar line is changed.
+        line = bar.line
+        bar.set_line(type(line)(line.x0 + 1, line.y0, line.x1, line.y1))
+        assert bar.boxes == [] and not bar._box_artists[0][1].get_visible()
         return True
 
     in_dialog(view, act)

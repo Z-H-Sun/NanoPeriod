@@ -118,6 +118,8 @@ LEGEND_OFF_WARNING = (u"The legend entries are also the switches for the fitted 
 #: another image ("Image") or another region ("Region") than the analyzed
 #: one: the title, and the text below it.
 STALE_NOTE = (u"%s changed", u"Analyze again to show updated results")
+#: Over the result window while an analysis runs (as :data:`STALE_NOTE`).
+PENDING_ANALYSIS_NOTE = (u"Pending analysis...", None)
 #: Pixels (and degrees) by which a region may differ from the analyzed one
 #: and still be the same: going through another view rounds a little.
 REGION_TOLERANCE = 1e-6
@@ -258,6 +260,14 @@ class Controller(object):
         # (picture, its auto-contrast limits).  Each one is kept once made,
         # until the next analysis.
         self._region_images = {}
+        # The corrections of the analysis ("Processing" menu): the Gaussian
+        # (high-pass) filter, off by default, and the spectral subtraction, on.
+        self.flat_field = False
+        self.spectral_subtraction = True
+        # The analyses of the last region, with the filter (True) and without
+        # (False), as far as made: switching the filter shows the other one,
+        # made the first time it is needed (see _switch_result).
+        self._results = {}
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -694,6 +704,15 @@ class Controller(object):
             return None
         rect = self.panel.roi
         self._set_status(u"Analyzing...")
+        # The result window at once, empty, saying that its result is on the way.
+        if self.result_panel is not None and self.result is not None:
+            self.result_panel.clear()
+        self._result_panel()
+        self.view.show_result_window(
+            u"%s - NanoPeriod Results" % self.image.name if self.result is None
+            else None)
+        self._stale = u"Pending"                # (_show_stale puts the right note back)
+        self.view.set_result_note(*PENDING_ANALYSIS_NOTE)
         self.view.set_cursor("wait")
         self.backend.process_events()
         try:
@@ -703,16 +722,24 @@ class Controller(object):
             # spectrum.resampling_noise); a quarter turn only moves pixels.
             turned = absolute.angle if absolute.normalized().quarter_turns is None else None
             result = spectrum.analyze(pixels, self.calibration.nm_per_pixel, self.weighting,
-                                      turned)
+                                      turned, self.flat_field, self.spectral_subtraction)
             picture = display.to_uint8(spectrum.corrected_region(pixels, result))
             del pixels
         except (spectrum.AnalysisError, ValueError) as error:
             self._set_status(u"Analysis failed: %s" % error)
+            if self._analyzed is None:
+                self._stale = None
+                self.view.set_result_note(None)
+            else:
+                self._show_stale()              # the result shown, as it was
             return None
         finally:
             self.panel.restore_cursor()
         self.result = result
         self._region_images = {_corrections(result): (picture, display.auto_contrast_limits(picture))}
+        self._results = {self.flat_field: result}
+        if self.flat_field:                     # (the analysis without the filter, at hand)
+            self._results[False] = (result.first_pass or result)._replace(filter_off=True)
         # What the result refers to, in words; the region and the viewport
         # may change while the result stays on display.
         region = self._absolute(rect)
@@ -743,6 +770,60 @@ class Controller(object):
         self.weighting = weighting
         self._show_result()
         return self.result is None or self.result.has_fit
+
+    # -- the "Processing" menu ------------------------------------------------
+    def set_flat_field(self, enabled):
+        """Switch the Gaussian (high-pass) filter of the analysis on or off.
+        The result on display shows the analysis with or without it: kept
+        from the analysis, or made from it the first time (the second pass,
+        from the region as it was analyzed)."""
+        self.flat_field = bool(enabled)
+        self._switch_result()
+
+    def set_spectral_subtraction(self, enabled):
+        """Switch the spectral subtraction of the noise floor on or off; the
+        floor measured by the analysis is taken off or added back."""
+        self.spectral_subtraction = bool(enabled)
+        self._switch_result()
+
+    def _switch_result(self):
+        """Show the result of the last analysis with the corrections now
+        chosen (see :meth:`set_flat_field`)."""
+        if self.result is not None:
+            base = self._results.get(self.flat_field)
+            if base is None:
+                pixels = self._analyzed_pixels()
+                if pixels is None:
+                    self._set_status(u"Analyze again to apply the filter: the image has "
+                                     u"changed.")
+                    self._show_result_options()
+                    return
+                base = self._results[True] = spectrum.flat_fielded(pixels, self._results[False])
+            self.result = base.reweighted(self.weighting).with_subtraction(
+                self.spectral_subtraction)
+            self._make_region_image(self.result)
+            self._show_result()
+            self._show_region_image()
+        else:
+            self._show_result_options()
+
+    def _analyzed_pixels(self):
+        """The region of the result as it was analyzed, cut out again; None
+        if the image (or its crop) has changed since."""
+        if self._analyzed is None or self._analyzed[0] is not self.image:
+            return None
+        return roi.extract(self.micrograph, self._analyzed[1])
+
+    def _make_region_image(self, result):
+        """Make the picture of the corrected region for *result* if there is
+        none for its corrections yet (see :meth:`_show_region_image`)."""
+        key = _corrections(result)
+        if key in self._region_images:
+            return
+        pixels = self._analyzed_pixels()
+        if pixels is not None:
+            picture = display.to_uint8(spectrum.corrected_region(pixels, result))
+            self._region_images[key] = (picture, display.auto_contrast_limits(picture))
 
     def set_profile_scale(self, scale):
         """Choose the axis scales of the profile: ``"log-log"``,
@@ -954,6 +1035,7 @@ class Controller(object):
         return True
 
     def _show_result_options(self):
+        self.view.set_processing_options(self.flat_field, self.spectral_subtraction)
         calibrated = self.result is None or self.result.is_calibrated
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
                                      self.result_physical_unit and calibrated, calibrated,
@@ -972,10 +1054,7 @@ class Controller(object):
             if not self.result_physical_unit:
                 result = result.with_pixel_size(None)       # the same, in pixels
             name = self._result_context[0]
-            if self.result_panel is None:
-                # The result window keeps one figure, which is redrawn every time.
-                self.result_panel = ResultPanel(plotting.new_figure(), self.view)
-                self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
+            self._result_panel()
             self.result_panel.draw(result, name, self.profile_scale, self.colormap,
                                    self.fit_color, self.show_grid, self.show_legend,
                                    self.full_range, self.result_scheme)
@@ -989,6 +1068,14 @@ class Controller(object):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+    def _result_panel(self):
+        """The result panel, with the result window made for it the first
+        time (hidden): the window keeps one figure, redrawn every time."""
+        if self.result_panel is None:
+            self.result_panel = ResultPanel(plotting.new_figure(), self.view)
+            self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
+        return self.result_panel
+
     def _display_limits(self):
         if self.auto_contrast:
             return display.auto_contrast_limits(self.gray)

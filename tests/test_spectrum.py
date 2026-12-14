@@ -291,6 +291,36 @@ def test_noise_of_a_turned_region_allows_for_the_resampling():
     assert result.corrections()[1].endswith(u", corrected for the resampling of the turned region")
 
 
+def test_corrections_can_be_switched():
+    """Without the filter the first pass is the result; flat_fielded adds the
+    second pass later, as analyze would have made it.  The spectral
+    subtraction switches back and forth on the measured floor, also in the
+    first pass, in the 2-D spectrum and in the fit."""
+    image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=25, noise_sigma=6.0, slow=20.0)
+    both = spectrum.analyze(image)
+    plain = spectrum.analyze(image, filtered=False)
+    assert plain.filter_off and plain.flat_field is None and plain.first_pass is None
+    assert plain.corrections()[0] == u"off"
+    later = spectrum.flat_fielded(image, plain)
+    assert not later.filter_off and later.flat_field == both.flat_field
+    assert later.fit.center == both.fit.center and later.first_pass.spacing == plain.spacing
+    off = spectrum.analyze(image, subtracted=False)
+    assert off.noise_floor is None and off.measured_floor == both.noise_floor
+    assert off.first_pass.noise_floor is None
+    assert np.allclose(off.profile, both.profile + both.noise_floor)
+    assert np.allclose(off.view, both.view + np.float32(both.noise_floor), atol=1e-3)
+    assert np.allclose(off.whole(), both.whole() + np.float32(both.noise_floor), atol=1e-3)
+    assert off.corrections()[1] == u"spectral subtraction off"
+    assert off.ring_gains is None
+    back = off.with_subtraction(True)
+    assert back.noise_floor == both.noise_floor
+    assert np.allclose(back.profile, both.profile) and back.fit.center == pytest.approx(
+        both.fit.center, rel=1e-9)
+    assert both.with_subtraction(True) is both
+    weighted = off.reweighted(2)
+    assert weighted.noise_floor is None and weighted.measured_floor == both.noise_floor
+
+
 def test_window_cut_only_where_it_starts_at_the_limit():
     """The fit window counts as cut by the flat field only if it really starts
     at the lowest frequency allowed; a deep valley towards a lower neighbor

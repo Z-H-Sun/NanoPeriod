@@ -293,6 +293,20 @@ class ResultPanel(object):
             self._set_range(low + kept[0] * (high - low), (kept[1] - kept[0]) * (high - low))
         self._apply()
 
+    def clear(self):
+        """Take everything off the figure (its background stays, in its
+        scheme), e.g. while the next result is being computed; :meth:`draw`
+        fills it again.  Drawn at once."""
+        plotting.prepare_clear(self.figure)
+        self.figure.clear()
+        for key in [key for key in vars(self.figure)
+                    if key.startswith("nanoperiod_") and key != "nanoperiod_scheme"]:
+            delattr(self.figure, key)
+        self._targets = self._background = self._bar_box = None
+        self._spectrum = self._widest = None
+        if self.canvas is not None:
+            self.canvas.draw()
+
     def set_visible(self, name, visible):
         """Show or hide a part of the fit (one of :data:`plotting.FIT_PARTS`)."""
         if name not in plotting.FIT_PARTS:

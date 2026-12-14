@@ -672,8 +672,8 @@ class BarPanel(ImagePanel):
         :data:`BAR_BOX_COLOR`), each drawn as a region's highlighted frame is
         (``_style_outline``, ``_frame``: two units of colour between two dark
         ones, on whole screen pixels), in its own colour.  They go when the
-        mouse next moves over the picture (when the dialog's message goes),
-        or with :meth:`clear_boxes`, or with a new picture."""
+        user changes the scalebar line (not when the dialog's message goes),
+        with :meth:`clear_boxes`, or with a new picture."""
         self.boxes = list(boxes)
         self._refresh()
 
@@ -723,11 +723,6 @@ class BarPanel(ImagePanel):
     def _extra_outline_points(self):
         return [np.asarray(pair[0].get_xy(), dtype=float)
                 for pair in self._box_artists if pair[0].get_visible()]
-
-    def _on_motion(self, event):
-        # The boxes go with the message that stands in for the tip.
-        self.clear_boxes()
-        super(BarPanel, self)._on_motion(event)
 
 
 # ---------------------------------------------------------------------------
@@ -1076,6 +1071,8 @@ class CalibrationEditor(object):
         (:attr:`_line_preview`); it becomes :attr:`line` when put down."""
         if self._quiet:
             return
+        if self.bar is not None:
+            self.bar.clear_boxes()                   # no longer the bar Auto read
         if line is None:
             if final:
                 # Removed: the boxes keep their numbers, no longer the bar's.

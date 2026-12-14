@@ -52,6 +52,9 @@ LABELS = {
     "contrast": u"Auto &contrast",
     "physical": u"&Physical unit",
     "analyze": u"&Analyze",
+    "menu_processing": u"&Processing",
+    "high_pass_filter": u"&High-pass filter",
+    "spectral_subtraction": u"&Spectral subtraction",
     "menu_integration": u"&Integration",
     "menu_scale": u"&Scale",
     "menu_theme": u"&Theme",
@@ -200,6 +203,9 @@ class View(object):
                                 ``choose_colormap()``
                                 for "Other..."; ``choose_fit_color()`` for
                                 "Fitted line..."
+    result menu "Processing"    the options "High-pass filter" and "Spectral
+                                subtraction": ``set_flat_field(bool)``,
+                                ``set_spectral_subtraction(bool)``
     result menu "Graph"         the options "Show grid", "Show legend" and
                                 "Full range": ``set_show_grid(bool)``,
                                 ``set_show_legend(bool)``,
@@ -463,6 +469,13 @@ class View(object):
         which the plots could not be read."""
         raise NotImplementedError
 
+    def show_result_window(self, title=None):
+        """Show the result window (made by :meth:`make_result_canvas`) and
+        bring it to the front, as it is: before a result has been drawn into
+        it, or while the next one is being computed.  *title* replaces the
+        window's title if given."""
+        raise NotImplementedError
+
     def set_result_note(self, title, text=None):
         """Show a note over the plots of the result window, in the middle,
         in the font of the figure: *title* in bold and below it *text* (or
@@ -483,6 +496,13 @@ class View(object):
         it is disabled if not *physical_available* (uncalibrated image).
         May be called before the result window exists, in which case nothing
         happens."""
+        raise NotImplementedError
+
+    def set_processing_options(self, filtered, subtracted):
+        """Check or uncheck the options "High-pass filter" and "Spectral
+        subtraction" of the "Processing" menu of the result window (without
+        notifying the controller).  May be called before the result window
+        exists, in which case nothing happens."""
         raise NotImplementedError
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):

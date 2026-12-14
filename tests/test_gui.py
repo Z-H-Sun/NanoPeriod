@@ -359,9 +359,10 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert window.parent() is None            # not kept in front of the main window
     assert "Subplots" not in [a.text() for a in view._result_toolbar.actions()]
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
-    # The status line names the corrections applied, without numbers.
-    assert view._status.text() == (u"Result: " + result.summary() + u", with Gaussian high-pass "
-                                   u"filter and spectral subtraction applied")
+    # The status line names the corrections applied, without numbers (by
+    # default the spectral subtraction alone).
+    assert view._status.text() == (u"Result: " + result.summary() + u", with spectral "
+                                   u"subtraction applied")
     figure = view._result_canvas.figure
     # Spectrum and profile; the color bar belongs to the spectrum and is as high as it.
     assert len(figure.get_axes()) == 2 and len(figure.get_axes()[0].child_axes) == 1
@@ -383,7 +384,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     filtered, noise = result.corrections()
     assert details.split(u"<br>")[1] == (u"<b>Filter:</b> %s" % filtered + u"&nbsp;" * 4
                                          + u"<b>Noise:</b> %s" % noise)
-    assert filtered.startswith(u"Gaussian high-pass, \u03c3 = ") and filtered.endswith(u" nm")
+    assert filtered == u"off"                                    # (off by default)
     assert noise.startswith(u"spectral subtraction, by the median above k = ")
     assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[2:])
 
@@ -894,17 +895,21 @@ def test_result_menus(loaded):
     window, figure = view._result_window, view._result_canvas.figure
     # (Axes of the figure: spectrum, profile, colour bar.)
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
-    assert titles == ["Integration", "Scale", "Theme", "Graph"]
-    assert [a.text() for a in window.menuBar().actions()[0].menu().actions()] \
+    assert titles == ["Processing", "Integration", "Scale", "Theme", "Graph"]
+    processing = window.menuBar().actions()[0].menu().actions()
+    assert [a.text() for a in processing] == [u"&High-pass filter", u"&Spectral subtraction"]
+    assert all(a.isCheckable() for a in processing)
+    assert [a.isChecked() for a in processing] == [False, True]   # the defaults
+    assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
         == ([u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"] if sys.platform == "darwin"
             else [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"])
-    assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
+    assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     # No line before "Other...", one after it; three full stops, not an ellipsis.
-    assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
+    assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
         == ["&Light", "D&ark", "", "&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...",
             "", "&Fitted line..."]
-    assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
+    assert [a.text() for a in window.menuBar().actions()[4].menu().actions()] \
         == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
             "Save &2D...", "Save &1D..."]
     # Every menu has its own letter for Alt, and so has every entry within a menu.
@@ -2026,6 +2031,86 @@ def test_corrected_region_is_shown_over_the_analyzed_region(loaded, frame_path):
     assert not panel.region_image_shown
 
 
+def test_processing_menu_switches_the_corrections(loaded):
+    """The options of the "Processing" menu switch the corrections of the
+    result on display without a new analysis: the spectral subtraction adds
+    the measured floor back or takes it off; the high-pass filter shows the
+    second pass, made from the analyzed region the first time and kept
+    after that.  The status line, the menu marks and the corrected region
+    follow."""
+    controller, view, panel = loaded
+    view._analyze.click()
+    filtered, subtracted = (view._processing_actions[name]
+                            for name in ("high_pass_filter", "spectral_subtraction"))
+    plain = controller.result
+    assert plain.flat_field is None and plain.filter_off and plain.noise_floor is not None
+    assert view._status.text().endswith(u", with spectral subtraction applied")
+    calls = []
+    import spectrum
+    original = spectrum.flat_fielded
+    spectrum.flat_fielded = lambda *arguments: calls.append(1) or original(*arguments)
+    try:
+        filtered.trigger()                                      # on: the second pass
+        assert controller.flat_field and filtered.isChecked() and calls == [1]
+        on = controller.result
+        assert on.flat_field is not None and on.first_pass is not None
+        assert view._status.text().endswith(u", with Gaussian high-pass filter and spectral "
+                                            u"subtraction applied")
+        assert panel.region_image_shown and panel._region_data is not None
+        filtered.trigger()                                      # off: the first result
+        assert controller.result.flat_field is None and controller.result.filter_off
+        assert controller.result.spacing == plain.spacing
+        filtered.trigger()                                      # on again: kept, not redone
+        assert calls == [1] and controller.result.flat_field == on.flat_field
+    finally:
+        spectrum.flat_fielded = original
+    subtracted.trigger()                                        # off: the floor added back
+    off = controller.result
+    assert not controller.spectral_subtraction and not subtracted.isChecked()
+    assert off.noise_floor is None and off.measured_floor == on.noise_floor
+    assert np.allclose(off.profile, on.profile + on.noise_floor)
+    assert view._status.text().endswith(u", with Gaussian high-pass filter applied")
+    assert controller.result.corrections()[1] == u"spectral subtraction off"
+    subtracted.trigger()
+    assert np.allclose(controller.result.profile, on.profile)
+    filtered.trigger()
+    subtracted.trigger()                                        # neither: nothing named
+    assert view._status.text() == u"Result: " + controller.result.summary()
+
+
+def test_analysis_shows_a_pending_note(loaded, monkeypatch):
+    """While an analysis runs, the result window is shown with an empty
+    figure and "Pending analysis..." over it, besides "Analyzing..." in the
+    status line; the note goes with the result."""
+    from gui_controller import PENDING_ANALYSIS_NOTE
+    import spectrum
+    controller, view, panel = loaded
+    seen = []
+    original = spectrum.analyze
+
+    def watched(*arguments, **options):
+        canvas = view._result_canvas
+        seen.append((view._result_window.isVisible(), canvas._note,
+                     len(canvas.figure.get_axes()), view._status.text()))
+        return original(*arguments, **options)
+
+    monkeypatch.setattr(spectrum, "analyze", watched)
+    view._analyze.click()                                       # the first: an empty window
+    assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
+    assert view._result_canvas._note is None
+    assert len(view._result_canvas.figure.get_axes()) == 2
+    view._analyze.click()                                       # again: the figure cleared first
+    assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
+    assert view._result_canvas._note is None and controller.result.has_fit
+    # A failed analysis leaves the result shown as it was, with its note.
+    def failing(*arguments, **options):
+        raise spectrum.AnalysisError("too small")
+    monkeypatch.setattr(spectrum, "analyze", failing)
+    view._analyze.click()
+    assert view._status.text() == u"Analysis failed: too small"
+    assert view._result_canvas._note is None
+
+
 def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
     """The result window says so over its plots when the main window shows
     another region or image than the analyzed one, and while it waits to be
@@ -2857,6 +2942,7 @@ def test_save_plots(loaded, tmp_path):
 
 def test_save_data(loaded, tmp_path):
     controller, view, panel = loaded
+    controller.set_flat_field(True)               # (both corrections in the files)
     view._analyze.click()
     result = controller.result
     target = str(tmp_path / "numbers.csv")

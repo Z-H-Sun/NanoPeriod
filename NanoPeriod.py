@@ -133,6 +133,12 @@ def build_parser():
     parser.add_argument("--integration", type=int, choices=(0, 1, 2, 3), default=0, metavar="N",
                         help="fit the Gaussian to k^N I(k), N = 0 (default), 1, 2 or 3 "
                              "(menu Integration of the result window)")
+    parser.add_argument("--filter", action="store_true",
+                        help="flat-field the region with a Gaussian high-pass filter before "
+                             "the FFT (switches on High-pass filter in the menu Processing)")
+    parser.add_argument("--no-subtraction", action="store_true",
+                        help="do not subtract the noise floor from the spectrum (switches off "
+                             "Spectral subtraction in the menu Processing)")
     parser.add_argument("--logscale", choices=sorted(LOGSCALES), default="y",
                         help="logarithmic axes of the profile: xy (frequency and power), "
                              "y (power only, the default) or none (menu Scale)")
@@ -189,7 +195,8 @@ def run_batch(arguments):
             kept = layout.content
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
             result = spectrum.analyze(image.gray[kept.slices], scale.nm_per_pixel,
-                                      arguments.integration)
+                                      arguments.integration, filtered=arguments.filter,
+                                      subtracted=not arguments.no_subtraction)
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
             print(u"%s: FAILED: %s" % (os.path.basename(path), error))
             failures += 1
@@ -245,6 +252,8 @@ def run_gui(arguments):
         print(u"--ui-mode %s: %s; ignored." % (arguments.ui_mode, problem), file=sys.stderr)
     controller = Controller(backend, arguments.pixel_size)
     # The choices of the menus of the result window, to begin with.
+    controller.set_flat_field(arguments.filter)
+    controller.set_spectral_subtraction(not arguments.no_subtraction)
     controller.set_weighting(arguments.integration)
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
     if arguments.plot_mode:                 # else as the system is set up
