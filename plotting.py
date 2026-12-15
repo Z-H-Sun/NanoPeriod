@@ -66,7 +66,7 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
            "fit_spectrum_title", "settle_layout", "defer_layout", "keep_layout",
-           "note_picture", "NOTE_BOX_ALPHA", "NOTE_SIZES", "SCHEMES",
+           "note_picture", "NOTE_BOX_ALPHA", "NOTE_SIZES", "SCHEMES", "set_scheme",
            "DEFAULT_SCHEME", "PALETTES"]
 
 # -- palette (a validated reference palette; text never wears a data colour) --
@@ -1152,9 +1152,10 @@ def fit_spectrum_title(figure, renderer=None):
     return True
 
 
-def new_figure(figsize=(11.5, 4.9)):
-    """An empty figure of the right size and layout for :func:`draw_result`
-    (which also gives it the background of its color scheme).
+def new_figure(figsize=(11.5, 4.9), scheme=DEFAULT_SCHEME):
+    """An empty figure of the right size and layout for :func:`draw_result`,
+    in the color *scheme* (see :func:`set_scheme`; :func:`draw_result` sets
+    the scheme of each result).
 
     Returns
     -------
@@ -1162,8 +1163,22 @@ def new_figure(figsize=(11.5, 4.9)):
         A figure without a canvas; attach one to show or save it.
     """
     from matplotlib.figure import SubplotParams
-    return constrained_figure(LAYOUT_PADS, figsize=figsize,
-                              subplotpars=SubplotParams(**SUBPLOT_PARAMS))
+    figure = constrained_figure(LAYOUT_PADS, figsize=figsize,
+                                subplotpars=SubplotParams(**SUBPLOT_PARAMS))
+    set_scheme(figure, scheme)
+    return figure
+
+
+def set_scheme(figure, scheme):
+    """Give a result *figure* the color *scheme* (one of :data:`SCHEMES`):
+    its background, and the scheme its texts and notes are drawn in (see
+    :func:`note_picture`), also while it is empty."""
+    try:
+        colors = PALETTES[scheme]
+    except KeyError:
+        raise ValueError("Unknown color scheme: %r" % (scheme,))
+    figure.nanoperiod_scheme = scheme
+    figure.set_facecolor(colors["surface"])
 
 
 def result_figure(result, title=None, figsize=(11.5, 4.9), scale=DEFAULT_SCALE,
@@ -1405,12 +1420,8 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
     """
     prepare_clear(figure)                       # (settle_layout switched the layout off)
     figure.clear()
-    try:
-        colors = PALETTES[scheme]
-    except KeyError:
-        raise ValueError("Unknown color scheme: %r" % (scheme,))
-    figure.nanoperiod_scheme = scheme
-    figure.set_facecolor(colors["surface"])
+    set_scheme(figure, scheme)
+    colors = PALETTES[scheme]
     spectrum_axes, profile_axes = figure.subplots(1, 2)
     figure.nanoperiod_grid = spectrum_axes.get_subplotspec().get_gridspec()
     figure.nanoperiod_axes = (spectrum_axes, profile_axes)

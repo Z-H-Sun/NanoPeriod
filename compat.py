@@ -15,7 +15,7 @@ from PIL import Image
 __all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
            "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
            "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
-           "set_canvas_cursor", "drop_pending_draw", "font_key"]
+           "set_canvas_cursor", "drop_pending_draw", "font_key", "picture_size"]
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +186,18 @@ def prepare_clear(figure):
     there (where the layout is a flag) it is switched on again."""
     if getattr(figure, "compat_layout_engine", None) is True:
         _constrained_flag_on(figure)
+
+
+def picture_size(canvas):
+    """``(width, height)`` of the picture Matplotlib makes for the figure on
+    *canvas*: the figure's size in pixels, truncated (Agg allocates no
+    fraction of a pixel).  Since Matplotlib 3.5, ``get_width_height`` gives
+    that size divided by the display scaling unless ``physical=True``; before,
+    it has no argument and gives the size as it is, in any backend."""
+    try:
+        return tuple(canvas.get_width_height(physical=True))
+    except TypeError:
+        return tuple(canvas.get_width_height())
 
 
 def pixel_ratio(canvas):

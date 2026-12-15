@@ -69,6 +69,7 @@ _REJECT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "RejectRole")
 _WARNING_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Warning")
 _INFORMATION_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Information")
 _NO_USER_INPUT = qt.enum(QtCore.QEventLoop, "ProcessEventsFlag", "ExcludeUserInputEvents")
+_WAIT_CURSOR = qt.qt_enum("CursorShape", "WaitCursor")
 
 #: Main window: space between the controls of the first row, smallest width
 #: of the field with the path of the image, and what the Analyze button is
@@ -411,8 +412,20 @@ class _LazyCanvas(qt.FigureCanvas):
 
     def paintEvent(self, event):
         if self._picture is None:
-            super(_LazyCanvas, self).paintEvent(event)
-            self._paint_margin()
+            if self._shown is None:
+                # Not drawn yet (the result window shown at once for the first
+                # analysis, with its note): there is no picture to copy, and
+                # Matplotlib before 3.5 then paints nothing, which leaves the
+                # opaque canvas black.  The background of the figure instead
+                # (in its scheme, see plotting.set_scheme).
+                painter = QtGui.QPainter(self)
+                painter.fillRect(self.rect(), QtGui.QColor(to_hex(self.figure.get_facecolor())))
+                painter.end()
+                if getattr(self, "_draw_pending", False):   # a drawing that is due: now
+                    super(_LazyCanvas, self).paintEvent(event)
+            else:
+                super(_LazyCanvas, self).paintEvent(event)
+                self._paint_margin()
         else:
             painter = QtGui.QPainter(self)
             # The canvas paints all of itself: fill what the picture leaves
@@ -489,8 +502,7 @@ class _LazyCanvas(qt.FigureCanvas):
         # over every window of the program, so that it does not look frozen.
         # (Matplotlib's own wait cursor shows only over the canvas, and not
         # again within a second.)
-        QtWidgets.QApplication.setOverrideCursor(
-            QtGui.QCursor(qt.qt_enum("CursorShape", "WaitCursor")))
+        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(_WAIT_CURSOR))
         try:
             result = super(_LazyCanvas, self).draw(*args, **kwargs)
         finally:
@@ -676,7 +688,10 @@ class _EventHook(QtCore.QObject):
         watched.installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if event.type() in self._types:
+        # (PyQt5 may still pass events while the watched window is being
+        # destroyed, when the attributes of this object are gone already.)
+        types = getattr(self, "_types", None)
+        if types is not None and event.type() in types:
             self._callback()
         return False
 
@@ -1623,8 +1638,7 @@ class QtView(View):
             return
         self._busy = busy
         if busy:
-            QtWidgets.QApplication.setOverrideCursor(
-                QtGui.QCursor(qt.qt_enum("CursorShape", "WaitCursor")))
+            QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(_WAIT_CURSOR))
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
 
@@ -1804,6 +1818,9 @@ class QtView(View):
         layout.addWidget(self._result_details)
         self._result_window.setCentralWidget(content)
         self._result_canvas = canvas
+        # The minimum height follows the width (see _fit_result_minimum).
+        self._result_minimum_hook = _EventHook(self._result_window, ("Resize",),
+                                               self._fit_result_minimum)
 
         # Single-choice menus; the controller holds the state and tells which
         # entry to mark (set_result_options).
@@ -1933,6 +1950,7 @@ class QtView(View):
         # line.  (The texts never contain "<", ">" or "&".)
         self._result_details.setText(u"<br>".join(
             (u"&nbsp;" * 4).join(u"<b>%s</b> %s" % part for part in line) for line in lines))
+        self._fit_result_minimum()
         # A text of another number of lines changes the room left for the
         # canvas.  Lay the window out now, before the figure is drawn: the
         # canvas then has its new size first, and the drawing that follows
@@ -1957,6 +1975,24 @@ class QtView(View):
         if title is not None:
             self._result_window.setWindowTitle(title)
         self._front_result_window()
+
+    def _fit_result_minimum(self):
+        """Make the result window's minimum height what its column needs
+        at its present width.  Qt takes the minimum from the labels below
+        the figure as wide as they like to be; narrower, they wrap into more
+        lines, and at that minimum height the canvas (which never gets
+        smaller than RESULT_MINIMUM) would reach under the toolbar and the
+        labels.  Called when the window changes its size and when the text
+        changes."""
+        window = self._result_window
+        hint = window.minimumSizeHint()
+        left, _, right, _ = RESULT_FOOTER_MARGINS
+        width = max(window.width(), hint.width()) - left - right
+        extra = sum(max(0, label.heightForWidth(width) - label.minimumSizeHint().height())
+                    for label in (self._result_headline, self._result_details))
+        minimum = QtCore.QSize(hint.width(), hint.height() + extra)
+        if window.minimumSize() != minimum:
+            window.setMinimumSize(minimum)
 
     def _front_result_window(self):
         """Show the result window in front, with the focus, restored if it

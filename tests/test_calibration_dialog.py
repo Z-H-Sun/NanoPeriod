@@ -1119,14 +1119,17 @@ def test_bar_drawn_over_the_micrograph(program, overlay_path):
         assert dialog.crop.isChecked() and editor.crop
         x = margin_x(frame)
         drag(frame, (x, 300), (x, 200))                         # the border line above the bar
-        assert editor.border == Border(True, 200) and editor.region_side == 1
+        # (Within a row of 200: one screen pixel spans more than half a row,
+        # and Matplotlib before 3.5 hands over whole screen pixels.)
+        border = seen["border"] = editor.border.copy()
+        assert border.horizontal and abs(border.position - 200) <= 1 and editor.region_side == 1
         assert len(frame._cut_marks[0].get_xydata())            # (what Crop would cut off)
         dialog.crop.click()
         assert not editor.crop and not len(frame._cut_marks[0].get_xydata())
         assert info(editor, u"Cropped:") == CROP_OFF
         drag(frame, (20, 210), (170, 275))                       # around label and bar
         dialog.auto.click()
-        assert editor.border == Border(True, 200)                # kept: no panel detected
+        assert editor.border == border                          # kept: no panel detected
         assert dialog.bar_tip.text_shown().startswith(u"Scalebar found: 500 nm")
         assert abs(parse_number(dialog.fields["px"].text()) - 120) <= 1.5
         assert dialog.fields["nm"].text() == u"500"
@@ -1165,7 +1168,7 @@ def test_bar_drawn_over_the_micrograph(program, overlay_path):
     def again(dialog):
         editor = dialog.editor
         assert not dialog.crop.isChecked() and not editor.crop
-        assert editor.border == Border(True, 200) and editor.region.bounds() == seen["region"]
+        assert editor.border == seen["border"] and editor.region.bounds() == seen["region"]
         assert not len(editor.frame._cut_marks[0].get_xydata())
         assert editor.leave_question() is None                  # (Calibrate...: not automatic)
         return False

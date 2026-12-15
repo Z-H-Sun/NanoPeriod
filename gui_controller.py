@@ -755,9 +755,14 @@ class Controller(object):
         rect = self.panel.roi
         self._set_status(u"Analyzing...")
         # The result window at once, empty, saying that its result is on the way.
-        if self.result_panel is not None and self.result is not None:
-            self.result_panel.clear()
-        self._result_panel()
+        # (Its figure may still show a result of an earlier image: opening
+        # another image drops the result, but the window keeps its picture.)
+        # In the scheme the plots will have (it may have changed meanwhile),
+        # set before the figure is cleared, which draws it.
+        panel = self._result_panel()
+        plotting.set_scheme(panel.figure, self.result_scheme)
+        if panel.figure.get_axes():
+            panel.clear()
         self.view.show_result_window(
             u"%s - NanoPeriod Results" % self.image.name if self.result is None
             else None)
@@ -1178,7 +1183,8 @@ class Controller(object):
         """The result panel, with the result window made for it the first
         time (hidden): the window keeps one figure, redrawn every time."""
         if self.result_panel is None:
-            self.result_panel = ResultPanel(plotting.new_figure(), self.view)
+            self.result_panel = ResultPanel(plotting.new_figure(scheme=self.result_scheme),
+                                            self.view)
             self.result_panel.peak_chosen = self.choose_peak
             self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
         return self.result_panel

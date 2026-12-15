@@ -513,11 +513,12 @@ def test_note_pictures_follow_the_scheme_and_the_oldest_goes(qtbot):
 
     for number in range(count + 1):
         shown = show(u"Note %d" % number)
-    assert shown == [(u"Note %d" % number, None) for number in range(1, count + 1)]
+    # (A new figure is in the light scheme, plotting.new_figure.)
+    assert shown == [(u"Note %d" % number, "light") for number in range(1, count + 1)]
     canvas.figure.nanoperiod_scheme = "dark"
     shown = show(u"Note %d" % count)
-    assert len(shown) == count and shown[0] == (u"Note 2", None)
-    assert shown[-2:] == [(u"Note %d" % count, None), (u"Note %d" % count, "dark")]
+    assert len(shown) == count and shown[0] == (u"Note 2", "light")
+    assert shown[-2:] == [(u"Note %d" % count, "light"), (u"Note %d" % count, "dark")]
     light, dark = list(canvas._note_pictures.values())[-2:]
     assert light.size() == dark.size() and light != dark
 
@@ -1088,9 +1089,21 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
     profile = results.figure.nanoperiod_axes[1]
     # (Matplotlib takes a motion for a drag until it has seen a release.)
     result_mouse(canvas, "button_release_event", 3, 3, 3)
+
+    def on_fit():
+        """A point on a flank of the Gaussian, well inside the plot, away from
+        the line at the peak position (Matplotlib before 3.5 hands over whole
+        pixels, rounded down: a point at the edge of the plot, where the
+        baseline may run, can fall outside it)."""
+        line = parts()["fit"][1][0]
+        box = profile.bbox
+        inside = [(px, py) for px, py in line.get_transform().transform(line.get_xydata())
+                  if box.x0 + 10 < px < box.x1 - 10 and box.y0 + 10 < py < box.y1 - 10]
+        return inside[len(inside) // 4]
+
     for tool, cursor in ((toolbar.zoom, cursors.SELECT_REGION), (toolbar.pan, cursors.MOVE)):
         tool()
-        x, y = on_line("baseline")
+        x, y = on_fit()
         # A point on the profile, near the line but clear of every part
         # (events come in whole pixels: a few pixels to spare).
         box = profile.bbox
@@ -1107,19 +1120,19 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
         limits = profile.get_xlim(), profile.get_ylim()
         result_mouse(canvas, "button_press_event", x, y, 1)
         result_mouse(canvas, "button_release_event", x + 2, y - 2, 1)
-        assert "baseline" in results.hidden
+        assert "fit" in results.hidden
         assert profile.get_xlim() == pytest.approx(limits[0], rel=0.02)   # (pan: hardly moved)
-        x, y = on_legend("baseline")
+        x, y = on_legend("fit")
         result_mouse(canvas, "button_press_event", x, y, 3)
         result_mouse(canvas, "button_release_event", x, y, 3)
-        assert "baseline" not in results.hidden
+        assert "fit" not in results.hidden
         canvas.draw()
         # A drag from a line is the tool's: nothing is hidden.
-        x, y = on_line("baseline")
+        x, y = on_fit()
         result_mouse(canvas, "button_press_event", x, y, 1)
         result_mouse(canvas, "motion_notify_event", x + 30, y + 30, 1)
         result_mouse(canvas, "button_release_event", x + 30, y + 30, 1)
-        assert "baseline" not in results.hidden
+        assert "fit" not in results.hidden
         toolbar.home()
         tool()                                                # off again
         canvas.draw()
@@ -1660,9 +1673,10 @@ def test_set_ui_mode(loaded, monkeypatch):
     with a palette (QT_STYLE_OVERRIDE): then nothing changes and the reason
     is returned.  None (the system's) turns a light-only style of Qt's
     choosing into Fusion if the palette is dark, keeping that palette."""
-    import gui_base
     import gui_qt
     from gui_qt import QtGui, QtWidgets, qt
+    if not qt.follows_system_live:
+        pytest.skip("Qt 5 settles the mode at the start (test_qt5_fixes_the_ui_mode_...)")
     controller, view, panel = loaded
     backend = controller.backend
     application = QtWidgets.QApplication.instance()
@@ -1717,7 +1731,10 @@ def test_set_ui_mode(loaded, monkeypatch):
     finally:
         backend.ui_mode = None
         restore()
-    # A toolkit without UI modes says so.
+
+
+def test_toolkit_without_ui_modes_says_so():
+    import gui_base
     assert gui_base.Backend().set_ui_mode(None) is None
     assert gui_base.Backend().set_ui_mode("dark") == "not supported with this toolkit"
 
@@ -1770,6 +1787,8 @@ def test_light_only_style_turns_fusion_when_the_system_turns_dark(loaded, monkey
     from gui_qt import QtGui, QtWidgets, qt
     controller, view, panel = loaded
     application = QtWidgets.QApplication.instance()
+    if not qt.follows_system_live:
+        pytest.skip("Qt 5 does not follow the system's mode while running")
     if "windowsvista" not in [name.lower() for name in QtWidgets.QStyleFactory.keys()]:
         pytest.skip("no windowsvista style here")
     monkeypatch.delenv("QT_STYLE_OVERRIDE", raising=False)
@@ -2090,15 +2109,23 @@ def test_analysis_shows_a_pending_note(loaded, monkeypatch, qtbot):
     seen = []
     original = spectrum.analyze
 
+    corners = []
+
     def watched(*arguments, **options):
         canvas = view._result_canvas
         seen.append((view._result_window.isVisible(), canvas._note,
                      len(canvas.figure.get_axes()), view._status.text()))
+        # What the canvas shows meanwhile: the figure's background around the
+        # note (before its first drawing too, not black).
+        picture = canvas.grab().toImage()
+        corners.append(picture.pixelColor(3, 3).name())
         return original(*arguments, **options)
 
     monkeypatch.setattr(spectrum, "analyze", watched)
     view._analyze.click()                                       # the first: an empty window
     assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
+    from matplotlib.colors import to_hex
+    assert corners[-1] == to_hex(view._result_canvas.figure.get_facecolor())
     assert view._result_canvas._note is None
     assert len(view._result_canvas.figure.get_axes()) == 2
     # The same region again: nothing computed, the window brought back
@@ -2130,6 +2157,15 @@ def test_analysis_shows_a_pending_note(loaded, monkeypatch, qtbot):
     view._analyze.click()
     assert view._status.text() == u"Analysis failed: too small"
     assert view._result_canvas._note == (STALE_NOTE[0] % u"Region", STALE_NOTE[1])
+    # Another image (which drops the result, but not the window's picture):
+    # the figure is cleared before the note shows, too.
+    monkeypatch.setattr(spectrum, "analyze", watched)
+    view._analyze.click()
+    assert controller.result.has_fit
+    assert controller.open_image(controller.image.path) and controller.result is None
+    assert len(view._result_canvas.figure.get_axes()) == 2
+    view._analyze.click()
+    assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
 
 
 def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
@@ -3561,3 +3597,99 @@ def test_redrawing_shows_the_wait_cursor(loaded, qtbot, monkeypatch):
     monkeypatch.setattr(view, "set_busy", busy.append)
     controller.set_spectral_subtraction(False)
     assert busy == [True, False]
+
+
+def test_result_window_minimum_height_follows_the_text(loaded, qtbot):
+    """The text below the figure wraps into more lines in a narrow window;
+    the window's minimum height grows with it, so that at that height the
+    canvas (never smaller than its minimum) does not reach under the
+    toolbar and the text."""
+    import gui_qt
+    controller, view, panel = loaded
+    show_result(view, qtbot)
+    window, canvas, toolbar = view._result_window, view._result_canvas, view._result_toolbar
+    content = window.centralWidget()
+    heights = {}
+    for width in (gui_qt.RESULT_MINIMUM[0], 1400):
+        window.resize(width, window.height())
+        qtbot.wait(20)
+        heights[width] = window.minimumHeight()
+        window.resize(width, window.minimumHeight())        # (off-screen Qt does not hold it)
+        qtbot.wait(20)
+        toolbar_top = toolbar.mapTo(content, toolbar.rect().topLeft()).y()
+        details = view._result_details
+        assert canvas.height() >= gui_qt.RESULT_MINIMUM[1]
+        assert canvas.geometry().bottom() < toolbar_top
+        assert details.mapTo(content, details.rect().bottomLeft()).y() <= content.height()
+    assert heights[gui_qt.RESULT_MINIMUM[0]] > heights[1400]  # more lines when narrow
+
+
+def test_whole_pixels_also_when_only_a_trace_is_missing(loaded):
+    """A width converted to inches and back may come out a trace short
+    (994.9999999999999), which Matplotlib's picture cuts down by a whole
+    pixel: the last column of the canvas would show nothing (and the right
+    side of a frame there would be missing).  The panel adds it back."""
+    controller, view, panel = loaded
+    figure, dpi = panel.figure, panel.figure.dpi
+    height = figure.get_size_inches()[1]
+    lossy = []
+    for width in range(400, 2000):
+        figure.set_size_inches(width / dpi, height, forward=False)
+        if int(figure.bbox.width) != width:
+            lossy.append(width)
+    if not lossy:
+        pytest.skip("no width at %g dpi comes back short" % dpi)
+    for width in lossy[:20]:
+        figure.set_size_inches(width / dpi, height, forward=False)
+        assert int(figure.bbox.width) == width - 1               # (what Matplotlib would make)
+        panel._whole_pixels()
+        assert int(figure.bbox.width) == width
+
+
+def test_pending_note_in_the_scheme_of_the_plots(loaded, monkeypatch):
+    """The first analysis in the dark scheme: the empty figure, the canvas
+    around the note and the note itself are dark before anything is drawn."""
+    import plotting
+    import spectrum
+    controller, view, panel = loaded
+    controller.set_result_scheme("dark")
+    seen = {}
+    original = spectrum.analyze
+
+    def watched(*arguments, **options):
+        canvas = view._result_canvas
+        seen["scheme"] = canvas.figure.nanoperiod_scheme
+        seen["corner"] = canvas.grab().toImage().pixelColor(3, 3).name()
+        return original(*arguments, **options)
+
+    monkeypatch.setattr(spectrum, "analyze", watched)
+    view._analyze.click()
+    assert seen == dict(scheme="dark", corner=plotting.PALETTES["dark"]["surface"])
+
+
+def test_whole_pixel_helpers():
+    """A size within a few units in the last place of a whole number
+    is that number, a real fraction is truncated; the inches chosen make
+    exactly the whole pixels asked for, and the picture Matplotlib makes has
+    them (the probe agrees with what Agg allocates)."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from compat import picture_size
+    from gui_image_panel import fit_to_whole_pixels, inches_for, whole_pixels
+    assert whole_pixels(994.9999999999999) == 995 and whole_pixels(995.0000000000001) == 995
+    assert whole_pixels(633.75) == 633 and whole_pixels(1000.0) == 1000
+    assert whole_pixels(999.9) == 999                         # a real fraction
+    for dpi in (96.0, 100.0, 120.0, 125.0, 150.0, 100.0 * 100.0 / 96.0):
+        figure = Figure(dpi=dpi)
+        canvas = FigureCanvasAgg(figure)
+        for width in range(300, 2001, 7):
+            figure.set_size_inches(inches_for(width, dpi), inches_for(width - 100, dpi))
+            assert int(figure.bbox.width) == width and int(figure.bbox.height) == width - 100
+            assert figure.bbox.width - width <= 4 * np.spacing(float(width))
+            assert picture_size(canvas) == (width, width - 100)
+        # A size a trace short, and a real fraction: both sized to whole pixels.
+        for asked, expected in ((float(np.nextafter(995.0, 0.0)), 995), (633.75, 633)):
+            figure.set_size_inches(asked / dpi, 400.0 / dpi)
+            assert fit_to_whole_pixels(figure) == (expected, 400)
+            canvas.draw()
+            assert canvas.buffer_rgba().shape[:2] == (400, expected)    # what Agg made

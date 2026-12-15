@@ -106,7 +106,7 @@ from matplotlib.transforms import Affine2D, Bbox
 import gui_base
 import plotting
 import ruler
-from compat import pixel_ratio
+from compat import picture_size, pixel_ratio
 from roi import CORNERS, EDGE, SIDES, RoiInteraction, resize_direction
 
 __all__ = ["ImagePanel", "clip_line"]
@@ -157,10 +157,11 @@ LARGE_PIXELS = 1000000
 PREVIEW_PIXELS = 500000
 #: ... until the size has not changed for this many milliseconds.
 SETTLE_MS = 250
-#: Sizes in pixels are truncated to whole ones (see ImagePanel._whole_pixels),
-#: but a size short of a whole pixel by less than this is rounding error of
-#: the conversion to inches and back (1020 coming back as 1019.9999).
-PIXEL_SLACK = 1e-3
+#: How far (in units in the last place) a size in pixels may lie from a whole
+#: number and still be that number (see whole_pixels): the error of converting
+#: it to inches and back (one division and one multiplication, half a unit
+#: each), and a margin.
+WHOLE_PIXEL_ULPS = 4
 #: Zooming the view of the panel itself (:meth:`ImagePanel.zoom_view`, used
 #: by the calibration dialog; the main window's zoom is the program's): the
 #: factor per wheel notch, and the smallest view in pixels.
@@ -192,6 +193,44 @@ def clip_line(line, rect):
         return line
     return ruler.Ruler(line.x0 + low * dx, line.y0 + low * dy, line.x0 + high * dx,
                        line.y0 + high * dy)
+
+
+def whole_pixels(size):
+    """The whole number of pixels a size in pixels stands for: the nearest
+    whole number if *size* lies within :data:`WHOLE_PIXEL_ULPS` units in the
+    last place of it (994.9999999999999 is 995, spoiled by the conversion to
+    inches and back); otherwise the size truncated, as Matplotlib makes the
+    picture (633.75, a widget at a scaling of 125%, is 633)."""
+    nearest = round(size)
+    if abs(size - nearest) <= WHOLE_PIXEL_ULPS * np.spacing(float(nearest)):
+        return int(nearest)
+    return int(math.floor(size))
+
+
+def inches_for(pixels, dpi):
+    """The smallest size in inches that Matplotlib turns into at least
+    *pixels* at *dpi* (``inches * dpi``, as its figure box computes it): so
+    that the picture has exactly that many whole pixels, none lost to
+    truncation."""
+    inches = float(pixels) / dpi
+    while inches * dpi < pixels:
+        inches = float(np.nextafter(inches, np.inf))
+    return inches
+
+
+def fit_to_whole_pixels(figure):
+    """Size *figure* to the whole pixels it stands for (see
+    :func:`whole_pixels`) if its picture (:func:`compat.picture_size`) would
+    have others, or its size has a fraction left, so that the picture and the
+    figure's own coordinates agree.  Returns ``(width, height)`` in pixels."""
+    box = figure.bbox
+    width, height = whole_pixels(box.width), whole_pixels(box.height)
+    exact = (box.width - width < WHOLE_PIXEL_ULPS * np.spacing(float(width))
+             and box.height - height < WHOLE_PIXEL_ULPS * np.spacing(float(height)))
+    if picture_size(figure.canvas) != (width, height) or not exact:
+        figure.set_size_inches(inches_for(width, figure.dpi), inches_for(height, figure.dpi),
+                               forward=False)
+    return width, height
 
 
 class ImagePanel(object):
@@ -573,8 +612,7 @@ class ImagePanel(object):
         width, height = x1 - x0, y1 - y0
         box = self.figure.bbox
         # (Whole pixels, see _whole_pixels.)
-        canvas_width = int(box.width + PIXEL_SLACK)
-        canvas_height = int(box.height + PIXEL_SLACK)
+        canvas_width, canvas_height = whole_pixels(box.width), whole_pixels(box.height)
         if canvas_width <= 0 or canvas_height <= 0:
             return
         room = 2.0 * self.margin * self._device_ratio()
@@ -707,10 +745,22 @@ class ImagePanel(object):
         """Make the picture as large as the canvas widget.
 
         The Qt canvas sets the figure size in inches from its size in pixels;
-        converted back, 1020 pixels may come out as 1019.9999, which
-        Matplotlib cuts down to 1019 when it allocates the picture.  The last
+        converted back, 995 pixels may come out as 994.9999999999999, which
+        Matplotlib cuts down to 994 when it allocates the picture.  The last
         column or row of the widget would then show nothing, and a frame
-        drawn there would be missing.  Add the lost fraction back.
+        drawn there would be missing.  The figure gets the size in inches
+        that makes exactly 995 (see :func:`fit_to_whole_pixels`).
+
+        (An earlier version did this with fixed tolerances::
+
+            width, height = int(box.width + 1e-3), int(box.height + 1e-3)
+            if abs(box.width - width) > 1e-6 or abs(box.height - height) > 1e-6:
+                self.figure.set_size_inches((width + 1e-7) / dpi,
+                                            (height + 1e-7) / dpi, forward=False)
+
+        A size like 994.9999999999999, short by about 1e-13, passed the test
+        as whole, and the picture lost its last column at some widths only,
+        995 at 100 dpi for one.)
 
         At a scaling such as 125 % the widget's size in screen pixels need
         not be whole (633.75, say).  Matplotlib's Qt canvas shows only as many
@@ -720,11 +770,7 @@ class ImagePanel(object):
         row the widget may have beyond it shows the canvas's background (see
         ``gui_qt._image_canvas``).
         """
-        box, dpi = self.figure.bbox, self.figure.dpi
-        width, height = int(box.width + PIXEL_SLACK), int(box.height + PIXEL_SLACK)
-        if abs(box.width - width) > 1e-6 or abs(box.height - height) > 1e-6:
-            self.figure.set_size_inches((width + 1e-7) / dpi, (height + 1e-7) / dpi,
-                                        forward=False)
+        fit_to_whole_pixels(self.figure)
 
     def _on_resize(self, event):
         """The canvas changed its size: fit the image again, and show a large
