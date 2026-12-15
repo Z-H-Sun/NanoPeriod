@@ -13,6 +13,9 @@ baseline or the dotted line at
 the peak position (profile)
 pointer on the legend entry of  the cursor becomes a hand; a click hides the
 one of these parts              part, or shows it again if it is hidden
+pointer on the marker of a      the cursor becomes a hand; a click (left or
+peak that is not fitted         right button) fits that peak instead
+(profile)                       (:attr:`ResultPanel.peak_chosen`)
 mouse wheel over the spectrum   narrow (away from the user) or widen the color
 or its color bar                range by :data:`RANGE_ZOOM` per notch
 Shift+wheel there, or a         move the color range up (away from the user)
@@ -143,6 +146,10 @@ class ResultPanel(object):
     canvas : the toolkit's Matplotlib canvas, or ``None`` before :meth:`attach`
     hidden : set of str
         Names (:data:`plotting.FIT_PARTS`) of the parts that are hidden.
+    peak_chosen : callable or None
+        Called with the index of a peak (into the result's ``peaks``) when
+        its marker is clicked (see :func:`plotting.peak_markers`); without
+        it the markers are not clickable.
     """
 
     def __init__(self, figure, view=None):
@@ -150,6 +157,7 @@ class ResultPanel(object):
         self.view = view
         self.canvas = None
         self.hidden = set()
+        self.peak_chosen = None
         self._hand = False
         self._click = None                  # a press on a part while a tool is active
         self._redrawing = False             # drawing again from _on_draw
@@ -425,16 +433,21 @@ class ResultPanel(object):
         return None
 
     def target_at(self, x, y):
-        """What a click at the display position ``(x, y)`` would toggle.
+        """What a click at the display position ``(x, y)`` would toggle or
+        choose.
 
         Returns
         -------
-        str or None
-            The name of the part whose legend entry is at the point, else of
-            the visible part whose line is nearest to it (within the pick
-            radius).
+        str, int or None
+            The index of the peak whose marker is at the point (if markers
+            can be clicked, see :attr:`peak_chosen`), else the name of the
+            part whose legend entry is at the point, else of the visible part
+            whose line is nearest to it (within the pick radius).
         """
-        radius, targets = self._hit_targets()
+        radius, targets, markers = self._hit_targets()
+        for index, plot, (mx, my), reach in markers:
+            if plot.contains(x, y) and math.hypot(x - mx, y - my) <= reach:
+                return index
         best, best_distance = None, radius
         for name, plot, segments, box in targets:
             if box is not None and box.contains(x, y):
@@ -455,6 +468,10 @@ class ResultPanel(object):
         the figure changes; so this is worked out once and kept until the
         figure is drawn again (:meth:`_on_draw`), or a part is shown or
         hidden, or the figure is redrawn for another result.
+
+        Then, if they can be clicked, the markers of the peaks: ``(index of
+        the peak, box of its plot, its center, how far from it a click
+        reaches)``.
         """
         if self._targets is None:
             radius = self._pick_radius()
@@ -464,7 +481,16 @@ class ResultPanel(object):
                 box = self._legend_box(ax, line.get_label())
                 targets.append((name, ax.bbox.frozen(), _segments(line),
                                 box.padded(0.5 * radius) if box is not None else None))
-            self._targets = (radius, targets)
+            markers = []
+            if self.peak_chosen is not None:
+                for index, marker in plotting.peak_markers(self.figure):
+                    center = marker.get_transform().transform(marker.get_xydata())[0]
+                    if not np.isfinite(center).all() or not marker.get_visible():
+                        continue
+                    # Half the marker (its size is in points) and half the radius.
+                    reach = 0.5 * marker.get_markersize() * self.figure.dpi / 72.0 + 0.5 * radius
+                    markers.append((index, marker.axes.bbox.frozen(), tuple(center), reach))
+            self._targets = (radius, targets, markers)
         return self._targets
 
     # ------------------------------------------------------------------
@@ -538,8 +564,13 @@ class ResultPanel(object):
             self._toggle(name, event)
 
     def _toggle(self, name, event):
-        """Hide the part *name*, or show it again, after a click at *event*."""
-        self.set_visible(name, name in self.hidden)
+        """Hide the part *name*, or show it again, after a click at *event*;
+        or, for the index of a peak, have that peak fitted (see
+        :attr:`peak_chosen`)."""
+        if isinstance(name, str):
+            self.set_visible(name, name in self.hidden)
+        else:
+            self.peak_chosen(name)
         # Redraw at once rather than when idle: the redraw resets the cursor
         # (see _set_hand), and it has to be put right after that, not before.
         self.canvas.draw()

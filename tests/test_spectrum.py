@@ -798,3 +798,74 @@ def test_text_sizes_do_not_follow_matplotlib_defaults():
     assert set(plain[key] for key in plain if key != "note") <= {9.0, 10.0, 11.0}
     kinds = set(key[:2] for key in plain if key != "note")
     assert ("log-log", "minor") in kinds and ("linear-linear", "offset") in kinds
+
+
+def two_rings(shape=(600, 800)):
+    """A texture with a strong ring at 0.06 cycles/px and a weaker one at 0.13."""
+    return synthetic.ring_texture(shape, 0.06, 0.006, seed=3) + synthetic.ring_texture(
+        shape, 0.13, 0.008, seed=4, contrast=12.0, mean=0.0, noise_sigma=0.0)
+
+
+def test_another_peak_can_be_fitted(tmp_path):
+    """with_peak fits another peak in place of the primary one; the choice
+    stays through the other ways of deriving a result, and the notes, the
+    corrections and the table say which peak it is."""
+    result = spectrum.analyze(two_rings(), 2.0)
+    assert len(result.peaks) == 2 and result.selected == result.primary == 0
+    assert not result.other_peak and result.fitted_peak is result.peak
+    assert result.with_peak(0) is result
+    with pytest.raises(ValueError):
+        result.with_peak(2)
+    other = result.with_peak(1)
+    assert other.selected == 1 and other.other_peak and other.primary == 0
+    assert other.fitted_peak is other.peaks[1] and other.peak is result.peak
+    assert other.fit.center == pytest.approx(0.13, rel=0.03)
+    assert other.profile is result.profile and other.view is result.view    # inside the view
+    assert other.notes[-1] == u"The primary peak is at spacing %s nm." % units.format_number(
+        2.0 / result.peak.frequency, 4)
+    assert result.notes[-1].startswith(u"1 further peak at spacing ")
+    # The floor in percent of the peak that is fitted.
+    floor = other.corrections()[1]
+    assert floor.endswith(u"%s%% of the peak)" % units.format_number(
+        100.0 * other.noise_floor / other.peaks[1].height, 2))
+    # Kept through another weighting, the subtraction and the pixel size.
+    for derived in (other.reweighted(2), other.with_subtraction(False),
+                    other.with_pixel_size(None), other.reweighted(1).with_subtraction(False)):
+        assert derived.selected == 1 and derived.fit.center == pytest.approx(0.13, rel=0.05)
+    assert other.with_peak(0).fit.center == result.fit.center
+    # A peak whose circle would lie outside the view widens it.
+    narrow = result._replace(view=spectrum._central_view(result.spectrum, 800, 0.08))
+    if result.noise_floor is not None:
+        spectrum._less_floor(narrow.view, result.frequency, result.floor_values,
+                             result.ring_step, result.shape)
+    wider = narrow.with_peak(1)
+    rows, cols = wider.view.shape
+    assert min(rows // 2 * wider.view_step[0], cols // 2 * wider.view_step[1]) \
+        >= 1.25 * wider.fit.center - 0.01
+    assert wider.view[rows // 2, cols // 2 + 3] == pytest.approx(
+        result.view[result.view.shape[0] // 2, result.view.shape[1] // 2 + 3])
+    # The table says so.
+    path = str(tmp_path / "other.csv")
+    spectrum.write_table(other, path)
+    head = [line[2:] for line in open(path, encoding="ascii") if line.startswith("# ")]
+    assert any(line.startswith("Peak fitted: a selected one, in place of the primary peak (at k = ")
+               for line in head)
+    spectrum.write_table(result, path)
+    head = [line[2:] for line in open(path, encoding="ascii") if line.startswith("# ")]
+    assert "Peak fitted: the primary peak\n" in head
+    for chosen, primary in ((result, True), (other, False)):
+        spectrum.write_spectrum(chosen, str(tmp_path / "other.npz"))
+        with np.load(str(tmp_path / "other.npz")) as saved:
+            assert bool(saved["is_primary"]) is primary
+            assert float(saved["k0"]) == chosen.fit.center
+
+
+def test_selected_peak_not_fitted_says_so():
+    result = spectrum.analyze(two_rings(), 2.0)
+    peaks = result.peaks
+    notes = spectrum._unfitted_notes(peaks, 1, 2.0, 0)
+    assert notes[0] == u"The selected peak, at spacing %s nm, could not be fitted." % \
+        units.format_number(2.0 / peaks[1].frequency, 4)
+    assert notes[1] == u"The primary peak is at spacing %s nm." % \
+        units.format_number(2.0 / peaks[0].frequency, 4)
+    assert spectrum._unfitted_notes(peaks, 0, 2.0)[0].startswith(u"The primary peak, at spacing ")

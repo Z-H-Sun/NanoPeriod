@@ -1923,6 +1923,13 @@ class QtView(View):
         # line.  (The texts never contain "<", ">" or "&".)
         self._result_details.setText(u"<br>".join(
             (u"&nbsp;" * 4).join(u"<b>%s</b> %s" % part for part in line) for line in lines))
+        # A text of another number of lines changes the room left for the
+        # canvas.  Lay the window out now, before the figure is drawn: the
+        # canvas then has its new size first, and the drawing that follows
+        # comes at once at that size (see _LazyCanvas.draw), instead of the
+        # last picture stretched under "Pending redraw..." until the size has
+        # settled, which is meant for resizing the window by hand.
+        self._result_window.centralWidget().layout().activate()
         self._result_window.setWindowTitle(title)
         # The figure was redrawn from scratch: forget the zoom history of the
         # previous result.

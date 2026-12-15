@@ -49,6 +49,17 @@ the figure, as does the colour of what the fit drew ("Fitted Line..." in the
 menu "Theme", where the colour maps are).  A fourth, independent option at the end of the "Scale" menu,
 "Physical unit", presents the result in nm (or whatever fits) or in pixels,
 like the checkbox of the main window does for the sizes there.
+
+The peak that is fitted
+-----------------------
+The fit is made to the primary peak of the profile, unless the user clicks
+the marker of another peak in the result window (:meth:`Controller.choose_peak`);
+a click on the marker of the primary peak goes back to it.  The choice is
+kept for the region, by ring number, through another weighting and the
+"Processing" menu (if the peaks found with the other filter setting do not
+include that ring, the primary peak is fitted, until they do); a new
+analysis starts with the primary peak again.  Fits take milliseconds, so
+they are simply made again whenever they are needed.
 """
 
 import os
@@ -146,9 +157,22 @@ SOURCE_NAMES = {
 }
 
 
+#: Which peak was fitted, the primary one or one chosen in place of it (see
+#: Controller.choose_peak): in the status line ("Result: ..., from the primary
+#: peak") and in the text below the result figure ("Gaussian fitted to I(k)
+#: at the primary peak").
+PEAK_NAMES = (u"primary", u"selected")
 #: The names of the corrections, as the status line names those applied.
 FLAT_FIELD_NAME = u"Gaussian high-pass filter"
 SUBTRACTION_NAME = u"spectral subtraction"
+
+
+def _peak_name(result):
+    """``"primary"`` or ``"selected"``: the peak fitted to *result* (see
+    :data:`PEAK_NAMES`); None if no peak was found."""
+    if result.selected is None:
+        return None
+    return PEAK_NAMES[1] if result.other_peak else PEAK_NAMES[0]
 
 
 def _applied(result):
@@ -268,6 +292,9 @@ class Controller(object):
         # (False), as far as made: switching the filter shows the other one,
         # made the first time it is needed (see _switch_result).
         self._results = {}
+        # The peak fitted: None for the primary one, else the ring number of
+        # the peak chosen (see choose_peak).
+        self.peak_choice = None
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -736,6 +763,7 @@ class Controller(object):
         finally:
             self.panel.restore_cursor()
         self.result = result
+        self.peak_choice = None
         self._region_images = {_corrections(result): (picture, display.auto_contrast_limits(picture))}
         self._results = {self.flat_field: result}
         if self.flat_field:                     # (the analysis without the filter, at hand)
@@ -799,13 +827,42 @@ class Controller(object):
                     self._show_result_options()
                     return
                 base = self._results[True] = spectrum.flat_fielded(pixels, self._results[False])
-            self.result = base.reweighted(self.weighting).with_subtraction(
-                self.spectral_subtraction)
+            self.result = self._with_choice(base.reweighted(self.weighting).with_subtraction(
+                self.spectral_subtraction))
             self._make_region_image(self.result)
             self._show_result()
             self._show_region_image()
         else:
             self._show_result_options()
+
+    def choose_peak(self, index):
+        """Fit the peak *index* (into the ``peaks`` of the result on display)
+        in place of the one fitted now, and show that result: a click on the
+        marker of the peak in the result window.
+
+        Returns
+        -------
+        bool
+            Whether that peak could be fitted; if not, the result is shown
+            without a fit, and the status line says why.
+        """
+        if self.result is None:
+            return False
+        peak = self.result.peaks[index]
+        self.peak_choice = None if index == self.result.primary else peak.index
+        self.result = self._with_choice(self.result)
+        self._show_result()
+        return self.result.has_fit
+
+    def _with_choice(self, result):
+        """*result* with the peak chosen (:attr:`peak_choice`) fitted: the
+        primary one, or the one in the same ring if there is one."""
+        index = result.primary
+        if self.peak_choice is not None:
+            for number, peak in enumerate(result.peaks):
+                if peak.index == self.peak_choice:
+                    index = number
+        return result if index is None else result.with_peak(index)
 
     def _analyzed_pixels(self):
         """The region of the result as it was analyzed, cut out again; None
@@ -1061,8 +1118,8 @@ class Controller(object):
             self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
             summary = result.summary()
-            self._set_status(u"Result: " + summary + _applied(result) if result.has_fit
-                             else summary)
+            self._set_status(u"Result: %s, from the %s peak%s" % (
+                summary, _peak_name(result), _applied(result)) if result.has_fit else summary)
         self._show_result_options()
 
     # ------------------------------------------------------------------
@@ -1073,6 +1130,7 @@ class Controller(object):
         time (hidden): the window keeps one figure, redrawn every time."""
         if self.result_panel is None:
             self.result_panel = ResultPanel(plotting.new_figure(), self.view)
+            self.result_panel.peak_chosen = self.choose_peak
             self.result_panel.attach(self.view.make_result_canvas(self.result_panel.figure))
         return self.result_panel
 
@@ -1308,17 +1366,19 @@ class Controller(object):
         if not result.has_fit:
             headline = u"No result"                 # (why: in the line below)
             lines = [[(u"Region:", region),
-                      (u"Result:", u"No Gaussian fitted to %s: %s" % (
+                      (u"Result:", u"No Gaussian fitted to %s%s: %s" % (
                           plotting.weighting_label(result.weighting, mathtext=False),
-                          result.problem))],
+                          u" at the %s peak" % _peak_name(result) if _peak_name(result)
+                          else u"", result.problem))],
                      corrections]
             lines.extend([(u"Note:", note)] for note in result.notes)
             return headline, lines
         lines = [[
             (u"Region:", region),
-            (u"Result:", u"Gaussian fitted to %s: k₀ (±σ) = (%s ± %s) %s; "
+            (u"Result:", u"Gaussian fitted to %s%s: k₀ (±σ) = (%s ± %s) %s; "
                          u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
                              plotting.weighting_label(result.weighting, mathtext=False),
+                             u" at the %s peak" % _peak_name(result),
                              units.format_number(fit.center / per_pixel, 5),
                              units.format_number(fit.sigma / per_pixel, 3), frequency,
                              units.format_number(result.spacing_error_px * per_pixel, 2),

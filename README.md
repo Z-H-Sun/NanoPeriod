@@ -174,6 +174,7 @@ The numbers:
   | `k_extent` | `(kx_min, kx_max, ky_min, ky_max)` of `power` in cycles per pixel: the outer edges of the outer cells, so that with `imshow(..., origin="lower", extent=...)` each value sits at its frequency (row 0 is the most negative k_y) |
   | `pixel_size`, `length_unit` | the pixel size in the unit the result is given in (`"nm"`, `"um"`, `"mm"`, ...), so that `k_extent / pixel_size` is in 1/`length_unit`; for an uncalibrated image `1.0` and `"px"` |
   | `k0`, `sigma` | peak position and standard deviation of the fitted Gaussian, cycles per pixel |
+  | `is_primary` | whether the peak fitted is the primary one (False for a peak selected in place of it) |
   | `gaussian_fitted_to` | the curve of the fit: `"I(k)"`, `"kI(k)"`, `"k^2I(k)"` or `"k^3I(k)"` |
   | `flat_field_sigma` | standard deviation in pixels of the blur subtracted from the region before the FFT (NaN if none was) |
   | `noise_floor` | the noise floor subtracted from the profile, in the units of `power` (NaN if none was) |
@@ -238,6 +239,18 @@ ordinary Matplotlib lines, so their color, style and width can also be
 changed in the toolbar's "Customize" dialog (until the figure is next
 redrawn). The circle has a half-transparent white outline, which keeps it
 visible on any color map.
+
+The fit is made to the primary peak. Other peaks the search found are marked
+in the profile with small gray triangles. Over a triangle the cursor becomes a
+hand, and a click fits that peak instead: the Gaussian, the circle, the
+heading, the text below the plots and the status line of the main window are
+then of that peak, and so is the table saved with Save 1D. The text, the
+status line and the table say which peak was fitted, the primary or a
+selected one. The primary peak then has a light blue triangle with a dark
+outline; a click on it goes back. The plots keep the primary peak in view,
+and triangles outside the view are there to be panned in. The choice stays
+for the region through another weighting and the Processing menu; the next
+analysis starts with the primary peak again.
 
 The mouse wheel over the spectrum or its color bar changes the color range:
 turning it away from you narrows the range by 1.1× per notch, around the

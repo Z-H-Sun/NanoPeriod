@@ -361,7 +361,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
     # The status line names the corrections applied, without numbers (by
     # default the spectral subtraction alone).
-    assert view._status.text() == (u"Result: " + result.summary() + u", with spectral "
+    assert view._status.text() == (u"Result: " + result.summary() + u", from the primary peak, with spectral "
                                    u"subtraction applied")
     figure = view._result_canvas.figure
     # Spectrum and profile; the color bar belongs to the spectrum and is as high as it.
@@ -375,7 +375,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     # corrections made; notes follow.
     details = view._result_details.text()
     assert details.startswith(u"<b>Region:</b> (840, 600) nm (full image)" + u"&nbsp;" * 4
-                              + u"<b>Result:</b> Gaussian fitted to I(k): "
+                              + u"<b>Result:</b> Gaussian fitted to I(k) at the primary peak: "
                               + u"k\u2080 (\u00b1\u03c3) = (")
     first = details.split(u"<br>")[0]
     # The formulas, not the numbers: those are in the headline right above.
@@ -942,7 +942,7 @@ def test_result_menus(loaded):
     assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
     assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
     assert view._result_headline.text() == weighted.summary()
-    assert view._status.text().startswith(u"Result: " + weighted.summary() + u", with ")
+    assert view._status.text().startswith(u"Result: " + weighted.summary() + u", from the primary peak, with ")
 
     # Scale: only the profile changes.
     view._scale_actions["log-log"].trigger()
@@ -1185,7 +1185,7 @@ def test_result_physical_unit_option(loaded):
     assert " px" in view._result_headline.text() and " nm" not in view._result_headline.text()
     assert "px$^{-1}$" in figure.get_axes()[1].get_xlabel()
     assert "px$^{-1}$" in figure.get_axes()[0].get_xlabel()
-    assert view._status.text().startswith(u"Result: " + in_pixels.summary() + u", with ")
+    assert view._status.text().startswith(u"Result: " + in_pixels.summary() + u", from the primary peak, with ")
     # The choice holds for other options and for the next analysis ...
     view._weighting_actions[1].trigger()
     assert " px" in view._result_headline.text() and controller.result.is_calibrated
@@ -2075,7 +2075,8 @@ def test_processing_menu_switches_the_corrections(loaded):
     assert np.allclose(controller.result.profile, on.profile)
     filtered.trigger()
     subtracted.trigger()                                        # neither: nothing named
-    assert view._status.text() == u"Result: " + controller.result.summary()
+    assert view._status.text() == u"Result: " + controller.result.summary() + \
+        u", from the primary peak"
 
 
 def test_analysis_shows_a_pending_note(loaded, monkeypatch):
@@ -3003,8 +3004,10 @@ def test_save_data(loaded, tmp_path):
     assert view._status.text() == u"Saved %s" % target
     result = controller.result                    # (in pixels on screen; the file has the size)
     saved = np.load(target)                       # (no pickled objects: allow_pickle stays off)
-    assert sorted(saved.files) == ["flat_field_sigma", "gaussian_fitted_to", "k0", "k_extent",
-                                   "length_unit", "noise_floor", "pixel_size", "power", "sigma"]
+    assert sorted(saved.files) == ["flat_field_sigma", "gaussian_fitted_to", "is_primary", "k0",
+                                   "k_extent", "length_unit", "noise_floor", "pixel_size", "power",
+                                   "sigma"]
+    assert saved["is_primary"].dtype == bool and bool(saved["is_primary"])
     power = saved["power"]
     height, width = result.shape
     assert power.shape == (height, width) and power.dtype == np.float32
@@ -3066,11 +3069,13 @@ def test_full_range(loaded):
     low, high = ax.get_ylim()
     # (Less the noise floor, the profile scatters about zero at high k: the
     # logarithmic axis reaches down to the weak positive values, not to the
-    # smallest, and at most LOG_DECADES below the top.)
+    # smallest, nor to a fixed number of decades below the top; every peak in
+    # view lies above it.)
     positive = result.profile[1:][result.profile[1:] > 0]
     assert high >= result.profile[1:].max()
-    assert low == pytest.approx(max(0.6 * np.percentile(positive, plotting.LOG_BOTTOM_PERCENTILE),
-                                    high * 10.0 ** -plotting.LOG_DECADES))
+    assert low == pytest.approx(min([0.6 * np.percentile(positive, plotting.LOG_BOTTOM_PERCENTILE)]
+                                    + [0.5 * result.profile[peak.index] for peak in result.peaks
+                                       if result.profile[peak.index] > 0]))
     data = ax.get_lines()[0]
     assert len(data.get_xdata()) == len(k) - 1 and data.get_xdata()[0] == pytest.approx(k[1])
     # Also with a logarithmic frequency axis, which cannot start at zero.
@@ -3375,3 +3380,115 @@ def test_save_dialog_tells_the_chosen_type(loaded, monkeypatch):
     assert view.ask_save_path("t", "", formats) == ("C:/x/plot.v2.png", 1)
     reply = ("", "")
     assert view.ask_save_path("t", "", formats) == ("", -1)
+
+
+def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, qtbot):
+    """The marker of a peak that is not fitted is a switch: a hand over it,
+    and a click fits that peak instead, in the plots, the text, the status
+    line and the saved table; the primary peak then has a marker of its own
+    (in the color of the data), which goes back.  The choice stays through
+    another weighting and the "Processing" menu; a new analysis starts with
+    the primary peak.  Every peak but the one fitted has a marker, also
+    outside the view."""
+    import plotting
+    from matplotlib.backend_tools import cursors
+    from matplotlib.colors import to_hex
+    controller, view, panel = program
+    image = synthetic.ring_texture((300, 420), 0.06, 0.006, seed=3) + synthetic.ring_texture(
+        (300, 420), 0.13, 0.008, seed=4, contrast=12.0, mean=0.0, noise_sigma=0.0)
+    path = str(tmp_path / "two rings.tif")
+    synthetic.save_tiff(path, synthetic.to_uint8(image))
+    assert controller.open_image(path)
+    panel.canvas.draw()
+    canvas = show_result(view, qtbot)
+    first = controller.result
+    assert len(first.peaks) == 2 and first.selected == first.primary == 0
+    results = controller.result_panel
+    colors = plotting.PALETTES[results.figure.nanoperiod_scheme]
+    shown = []
+    monkeypatch.setattr(canvas, "set_cursor", shown.append, raising=False)
+
+    def markers():
+        return [(index, (to_hex(marker.get_color()), to_hex(marker.get_markeredgecolor())),
+                 tuple(marker.get_transform().transform(marker.get_xydata())[0]))
+                for index, marker in plotting.peak_markers(results.figure)]
+
+    other = (colors["ink_secondary"], colors["surface"])
+    primary = (colors["primary_marker"], colors["ink"])
+
+    def click(index):
+        point = [where for number, _, where in markers() if number == index][0]
+        result_mouse(canvas, "motion_notify_event", *point)
+        assert shown[-1] == cursors.HAND and results.target_at(*point) == index
+        result_mouse(canvas, "button_press_event", *(point + (1,)))
+
+    assert [(index, color) for index, color, _ in markers()] == [(1, other)]
+    click(1)
+    chosen = controller.result
+    assert chosen.selected == 1 and chosen.fit.center == pytest.approx(0.13, rel=0.04)
+    assert view._status.text().startswith(u"Result: " + chosen.summary() +
+                                          u", from the selected peak, with ")
+    assert u"Gaussian fitted to I(k) at the selected peak: " in view._result_details.text()
+    assert u"The primary peak is at spacing " in view._result_details.text()
+    assert [(index, color) for index, color, _ in markers()] == [(0, primary)]
+    # Both peaks in view; the circle of the peak fitted in the spectrum.
+    spectrum_axes, profile_axes = results.figure.nanoperiod_axes
+    low, high = profile_axes.get_xlim()
+    assert low <= first.peak.frequency and 1.3 * chosen.fit.center < high
+    circle = [artists[0] for name, _, artists in plotting.fit_artists(results.figure)
+              if name == "circle"][0]
+    assert np.hypot(*circle.get_xydata().T).max() == pytest.approx(chosen.fit.center)
+    # Another weighting, and the corrections: the same peak; back: the same fit.
+    assert controller.set_weighting(2) and controller.result.selected == 1
+    controller.set_weighting(0)
+    assert controller.result.selected == 1 and controller.result.fit.center == chosen.fit.center
+    controller.set_spectral_subtraction(False)
+    assert controller.result.selected == 1 and controller.result.noise_floor is None
+    controller.set_spectral_subtraction(True)
+    assert controller.result.selected == 1 and controller.result.fit.center == chosen.fit.center
+    # The table is of the peak fitted.
+    target = str(tmp_path / "two rings.csv")
+    assert controller.save_plot("profile", target) == target
+    head = [line[2:].rstrip("\n") for line in open(target, encoding="ascii")
+            if line.startswith("# ")]
+    assert any(line.startswith("Peak fitted: a selected one, in place of the primary peak")
+               for line in head)
+    assert "Peak position k0 = %.8g 1/px, standard deviation sigma = %.8g 1/px" % (
+        chosen.fit.center, chosen.fit.sigma) in head
+    # Back to the primary peak: the result as analyzed.
+    canvas.draw()
+    click(0)
+    assert controller.result.selected == 0 and controller.result.fit.center == first.fit.center
+    assert view._status.text().startswith(u"Result: " + first.summary() + u", from the primary "
+                                          u"peak, with ")
+    assert [(index, color) for index, color, _ in markers()] == [(1, other)]
+    # A marker outside the view is there too, for a pan to bring in.
+    spectrum_axes, profile_axes = results.figure.nanoperiod_axes
+    profile_axes.set_xlim(0.0, 0.1)
+    canvas.draw()
+    assert [index for index, _, _ in markers()] == [1]
+    assert results.target_at(*markers()[0][2]) is None        # (not clickable outside)
+    profile_axes.set_xlim(0.0, 0.2)
+    canvas.draw()
+    click(1)
+    assert controller.result.selected == 1
+    # A new analysis: the primary peak.
+    view._analyze.click()
+    assert controller.result.selected == controller.result.primary == 0
+
+
+def test_new_text_below_the_result_is_laid_out_before_drawing(loaded, qtbot):
+    """A text below the figure with more lines takes room from the canvas
+    at once, so that the figure is drawn at its new size, not stretched
+    under "Pending redraw..." until the size has settled (that is for
+    resizing the window by hand)."""
+    controller, view, panel = loaded
+    canvas = show_result(view, qtbot)
+    height = canvas.height()
+    headline, lines = controller._result_text(controller._shown_result())
+    view.show_result(u"test", headline, lines + [[(u"Note:", u"One more line.")]] * 3)
+    assert canvas.height() < height             # laid out already
+    canvas.draw()
+    assert canvas._picture is None              # drawn at the new size, nothing stretched
+    qtbot.wait(50)
+    assert canvas._picture is None and not canvas._settle.isActive()

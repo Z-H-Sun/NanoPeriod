@@ -62,7 +62,7 @@ __all__ = ["new_figure", "result_figure", "draw_result", "draw_spectrum", "draw_
            "SPECTRUM_COLORS", "DARK_SPECTRUM_COLORS", "PRESET_COLORMAPS", "OWN_COLORMAPS",
            "COLORMAP_ALIASES", "resolve_colormap", "SCALES", "DEFAULT_SCALE", "DEFAULT_COLORMAP",
            "weighting_label", "colormap_exists", "colormap_names", "colormap_colors",
-           "fit_artists", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
+           "fit_artists", "peak_markers", "FIT_PARTS", "FEATURED_COLORMAPS", "SERIES_FIT", "heading",
            "adapt_layout", "style_legends", "save_plot", "PLOTS", "PNG_DPI",
            "font_families", "current_font", "use_font", "steady_colorbar_ticks",
            "fit_spectrum_title", "settle_layout", "defer_layout", "keep_layout",
@@ -84,6 +84,11 @@ DARK_INK_HIDDEN = "#5f5f5f"
 DARK_GRID = "#404040"
 DARK_AXIS = "#626262"
 DARK_SERIES_DATA = "#338ced"
+#: The marker of the primary peak while another one is fitted: a light fill in
+#: the hue of the data with an outline in the ink of titles (a dark fill on a
+#: dark figure), against the neutral markers of the other peaks.
+PRIMARY_MARKER = "#9cc8f7"
+DARK_PRIMARY_MARKER = "#1f5fa6"
 #: Categorical slot 2: what the fit drew (the circle in the spectrum; the
 #: Gaussian, its baseline, the line at the peak position and its band in the
 #: profile).  This is the default of the ``fit_color`` arguments below.
@@ -121,13 +126,14 @@ BASELINE_DASHES = (0, (5, 3))
 #: The profile less the noise floor scatters about zero where only noise is
 #: left, and the flat field leaves the first rings near zero.  On a logarithmic
 #: power axis the bottom is therefore taken from this percentile of the positive
-#: values shown (not from the smallest one), and lies at most this many decades
-#: below the top.
+#: values shown (not from the smallest one), as the color range of the spectrum
+#: is (lower if a peak in view would lie below it).
 LOG_BOTTOM_PERCENTILE = 10
-LOG_DECADES = 4.0
-#: Markers of the other peaks in the profile: size, and width of their ring.
+#: Markers of the other peaks in the profile: size, and width of their ring;
+#: width of the outline of the primary peak's marker (see PRIMARY_MARKER).
 PEAK_MARKER_SIZE = 7
 PEAK_MARKER_EDGE = 1.5
+PRIMARY_MARKER_EDGE = 1.0
 #: A note over a figure (:func:`note_picture`): the opacity of the box behind
 #: it, which has the figure's background color (a little translucent), and the
 #: sizes of its title and its text in points.  The text has the color of titles.
@@ -159,9 +165,11 @@ SCHEMES = ("light", "dark")
 DEFAULT_SCHEME = "light"
 PALETTES = {
     "light": dict(surface=SURFACE, ink=INK, ink_secondary=INK_SECONDARY,
-                  ink_hidden=INK_HIDDEN, grid=GRID, axis=AXIS, data=SERIES_DATA),
+                  ink_hidden=INK_HIDDEN, grid=GRID, axis=AXIS, data=SERIES_DATA,
+                  primary_marker=PRIMARY_MARKER),
     "dark": dict(surface=DARK_SURFACE, ink=DARK_INK, ink_secondary=DARK_INK_SECONDARY,
-                 ink_hidden=DARK_INK_HIDDEN, grid=DARK_GRID, axis=DARK_AXIS, data=DARK_SERIES_DATA)
+                 ink_hidden=DARK_INK_HIDDEN, grid=DARK_GRID, axis=DARK_AXIS, data=DARK_SERIES_DATA,
+                 primary_marker=DARK_PRIMARY_MARKER)
 }
 
 #: Colors of the power spectrum.  The presets of the menu (capitalized) follow
@@ -263,6 +271,15 @@ def fit_artists(figure):
     for ax in figure.get_axes():
         for name, artists in getattr(ax, "nanoperiod_fit_artists", ()):
             found.append((name, ax, artists))
+    return found
+
+
+def peak_markers(figure):
+    """The markers of the peaks in a result figure that are not fitted (see
+    :func:`draw_profile`): a list of ``(index into result.peaks, marker)``."""
+    found = []
+    for ax in figure.get_axes():
+        found.extend(getattr(ax, "nanoperiod_peak_markers", ()))
     return found
 
 
@@ -685,21 +702,37 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     # With *full_range* everything is shown instead: all frequencies up to the
     # Nyquist limit and the whole range of the curve, from the first ring on
     # (ring 0 is the mean, which was removed).
+    # A peak chosen in place of the primary one (see SpectrumResult.with_peak):
+    # the view takes in the primary peak too, as if it were fitted (its width
+    # from its full width at half prominence).
     start = 1 if full_range else MIN_PEAK_BIN - 1
     q_max = float(q[-1]) if full_range else \
         min(float(q[-1]), max(2.6 * q0, q0 + 6.0 * sigma))
     q_min = float(q[start]) if log_frequency else 0.0
     first_visible = start if (log_frequency or full_range) else fit.first
+    if not full_range and getattr(result, "other_peak", False):
+        primary = result.peak
+        step = float(result.frequency[1] - result.frequency[0])
+        p0, p_sigma = primary.frequency, primary.fwhm * step / 2.3548
+        q_max = min(float(q[-1]), max(q_max, 2.6 * p0 * pixels_per_unit,
+                                      (p0 + 6.0 * p_sigma) * pixels_per_unit))
+        first_visible = max(start, min(first_visible, primary.index - int(
+            math.ceil(primary.smoothed_fwhm))))
     visible = (q <= q_max) & (np.arange(len(q)) >= first_visible)
     shown = profile[visible]
     if log_scale:
         # From a little below the weak visible rings to a little above the
         # peak; a rise towards zero frequency runs off the top.  Values at or
         # below zero (see LOG_BOTTOM_PERCENTILE) are left out of the curve.
+        # The peaks in view always lie above the bottom.
         top = 2.5 * float(shown.max())
         positive = shown[shown > 0]
-        low = float(np.percentile(positive, LOG_BOTTOM_PERCENTILE)) if len(positive) else 0.0
-        bottom = max(0.6 * low, top * 10.0 ** -LOG_DECADES)
+        bottom = 0.6 * float(np.percentile(positive, LOG_BOTTOM_PERCENTILE)) \
+            if len(positive) else top * 1e-4
+        heights = [float(profile[peak.index]) for peak in result.peaks if visible[peak.index]]
+        heights = [height for height in heights if height > 0]
+        if heights:
+            bottom = min(bottom, 0.5 * min(heights))
     else:
         # Down to zero, or a little below where the profile, less the noise
         # floor, scatters below it.
@@ -742,19 +775,28 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
                                      ("baseline", [base_line])]
         fit_lines = [fit_line, base_line, center_line]
 
-    # Other significant peaks: small neutral markers with a surface ring.
-    # Without a fit all of them, the primary one included (no line marks it):
-    # where the search looked.
+    # Other significant peaks: small neutral markers with a surface ring,
+    # all of them, also outside the view (a pan may bring them in).  Without
+    # a fit the fitted one too (no line marks it): where the search looked.
+    # The primary peak, if another one is fitted, stands out (see
+    # PRIMARY_MARKER).  A click on a marker fits that peak (see
+    # gui_result_panel); the figure keeps them as (index into result.peaks,
+    # marker) in nanoperiod_peak_markers.
+    selected = getattr(result, "selected", result.primary)
+    ax.nanoperiod_peak_markers = []
     for index, peak in enumerate(result.peaks):
         height = float(profile[peak.index])
-        if (index != result.primary or fit is None) and \
-                peak.frequency * pixels_per_unit <= q_max and height < top and \
-                (height > 0 or not log_scale):
-            ax.plot([peak.frequency * pixels_per_unit],
-                    [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
-                    markersize=PEAK_MARKER_SIZE, color=colors["ink_secondary"],
-                    markeredgecolor=colors["surface"],
-                    markeredgewidth=PEAK_MARKER_EDGE, linestyle="none", zorder=5)
+        if (index != selected or fit is None) and (height > 0 or not log_scale):
+            if index == result.primary and index != selected:
+                style = dict(color=colors["primary_marker"], markeredgecolor=colors["ink"],
+                             markeredgewidth=PRIMARY_MARKER_EDGE)
+            else:
+                style = dict(color=colors["ink_secondary"], markeredgecolor=colors["surface"],
+                             markeredgewidth=PEAK_MARKER_EDGE)
+            marker, = ax.plot([peak.frequency * pixels_per_unit],
+                              [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
+                              markersize=PEAK_MARKER_SIZE, linestyle="none", zorder=5, **style)
+            ax.nanoperiod_peak_markers.append((index, marker))
 
     if log_frequency:
         ax.set_xscale("log")
