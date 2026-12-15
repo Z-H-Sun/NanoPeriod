@@ -263,7 +263,9 @@ class View(object):
     def set_busy(self, busy):
         """Show the wait cursor over all windows of the program (*busy*
         True), or their own cursors again (False).  Used while a slow image
-        loads."""
+        loads, and while a result is computed anew or its figure is built
+        (the drawing itself shows the wait cursor too, see
+        :meth:`make_result_canvas`)."""
         raise NotImplementedError
 
     def shift_pressed(self, event):
@@ -453,7 +455,8 @@ class View(object):
         Drawing the result figure is slow.  The canvas should therefore not
         redraw it while the window is being resized, but show the last
         picture (scaled to fit, proportions kept) and redraw once the size has
-        settled.
+        settled.  While it draws the figure, it shows the wait cursor over all
+        windows of the program.
 
         Called once, before the first result is shown.  The controller redraws
         the same figure for every later analysis.
@@ -472,8 +475,9 @@ class View(object):
     def show_result_window(self, title=None):
         """Show the result window (made by :meth:`make_result_canvas`) and
         bring it to the front, as it is: before a result has been drawn into
-        it, or while the next one is being computed.  *title* replaces the
-        window's title if given."""
+        it, while the next one is being computed, or with the result of the
+        region it shows already.  It gets the focus, and a minimized window
+        is restored (also by :meth:`show_result`).  *title* replaces the window's title if given."""
         raise NotImplementedError
 
     def set_result_note(self, title, text=None):

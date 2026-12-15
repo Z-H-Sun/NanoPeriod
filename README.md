@@ -56,7 +56,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only); on by default |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close

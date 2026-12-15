@@ -186,7 +186,7 @@ def test_batch_mode_corrections(frame, capsys):
     import NanoPeriod
     assert NanoPeriod.main(["--no-gui", frame]) == 0
     out = capsys.readouterr().out
-    assert "    Filter: off\n" in out and "    Noise: spectral subtraction, by" in out
+    assert "    Background: Gaussian high-pass filter off\n" in out and "    Noise: spectral subtraction, by" in out
     assert NanoPeriod.main(["--no-gui", frame, "--filter", "--no-subtraction"]) == 0
     out = capsys.readouterr().out
-    assert "    Filter: Gaussian high-pass" in out and "    Noise: spectral subtraction off\n" in out
+    assert "    Background: Gaussian high-pass filter" in out and "    Noise: spectral subtraction off\n" in out

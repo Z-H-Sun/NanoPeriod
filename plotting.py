@@ -50,7 +50,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 from matplotlib.textpath import TextToPath
 from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocator
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, ScaledTranslation
 
 import units
 from compat import (constrained_figure, font_key, get_colormap, keep_drawn_layout,
@@ -85,8 +85,8 @@ DARK_GRID = "#404040"
 DARK_AXIS = "#626262"
 DARK_SERIES_DATA = "#338ced"
 #: The marker of the primary peak while another one is fitted: a light fill in
-#: the hue of the data with an outline in the ink of titles (a dark fill on a
-#: dark figure), against the neutral markers of the other peaks.
+#: the hue of the data with an outline in the ink of tick labels (a dark fill
+#: on a dark figure), against the neutral markers of the other peaks.
 PRIMARY_MARKER = "#9cc8f7"
 DARK_PRIMARY_MARKER = "#1f5fa6"
 #: Categorical slot 2: what the fit drew (the circle in the spectrum; the
@@ -129,11 +129,19 @@ BASELINE_DASHES = (0, (5, 3))
 #: values shown (not from the smallest one), as the color range of the spectrum
 #: is (lower if a peak in view would lie below it).
 LOG_BOTTOM_PERCENTILE = 10
-#: Markers of the other peaks in the profile: size, and width of their ring;
-#: width of the outline of the primary peak's marker (see PRIMARY_MARKER).
-PEAK_MARKER_SIZE = 7
+#: Markers of the other peaks in the profile: size in a plot roomy enough for
+#: the normal legend and in a smaller one (where the legend is compact, see
+#: draw_profile), width of their ring, and width of the outline of the
+#: primary peak's marker (see PRIMARY_MARKER).
+PEAK_MARKER_SIZE = 10
+COMPACT_MARKER_SIZE = 7
 PEAK_MARKER_EDGE = 1.5
 PRIMARY_MARKER_EDGE = 1.0
+#: Gap in points between the tip of a peak's marker and the curve below it
+#: (its highest point within PEAK_MARKER_RINGS rings of the peak's, whatever
+#: the size of the marker and the scale of the axis).
+PEAK_MARKER_GAP = 3.0
+PEAK_MARKER_RINGS = 2
 #: A note over a figure (:func:`note_picture`): the opacity of the box behind
 #: it, which has the figure's background color (a little translucent), and the
 #: sizes of its title and its text in points.  The text has the color of titles.
@@ -272,6 +280,18 @@ def fit_artists(figure):
         for name, artists in getattr(ax, "nanoperiod_fit_artists", ()):
             found.append((name, ax, artists))
     return found
+
+
+def _size_peak_marker(marker, size):
+    """Give a peak's marker (a downward triangle on the curve at the peak,
+    see :func:`draw_profile`) the *size* in points, lifted so that its tip
+    stays :data:`PEAK_MARKER_GAP` above the curve: by half the triangle and
+    half its outline, plus the gap."""
+    ax = marker.axes
+    lift = 0.5 * size + 0.5 * marker.get_markeredgewidth() + PEAK_MARKER_GAP
+    marker.set_markersize(size)
+    marker.set_transform(ax.transData + ScaledTranslation(0.0, lift / 72.0,
+                                                          ax.figure.dpi_scale_trans))
 
 
 def peak_markers(figure):
@@ -785,17 +805,18 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     selected = getattr(result, "selected", result.primary)
     ax.nanoperiod_peak_markers = []
     for index, peak in enumerate(result.peaks):
-        height = float(profile[peak.index])
+        near = profile[max(peak.index - PEAK_MARKER_RINGS, 0):peak.index + PEAK_MARKER_RINGS + 1]
+        height = float(near.max())
         if (index != selected or fit is None) and (height > 0 or not log_scale):
             if index == result.primary and index != selected:
-                style = dict(color=colors["primary_marker"], markeredgecolor=colors["ink"],
+                style = dict(color=colors["primary_marker"], markeredgecolor=colors["ink_secondary"],
                              markeredgewidth=PRIMARY_MARKER_EDGE)
             else:
                 style = dict(color=colors["ink_secondary"], markeredgecolor=colors["surface"],
                              markeredgewidth=PEAK_MARKER_EDGE)
-            marker, = ax.plot([peak.frequency * pixels_per_unit],
-                              [height * 1.5 if log_scale else height + 0.04 * top], marker="v",
-                              markersize=PEAK_MARKER_SIZE, linestyle="none", zorder=5, **style)
+            marker, = ax.plot([peak.frequency * pixels_per_unit], [height], marker="v",
+                              linestyle="none", zorder=5, **style)
+            _size_peak_marker(marker, PEAK_MARKER_SIZE)
             ax.nanoperiod_peak_markers.append((index, marker))
 
     if log_frequency:
@@ -821,9 +842,12 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     def place_legend(axes_width, axes_height):
         """(Re)make the legend for a plot of about this size in inches: in
         the corner where it covers the least of the curves, never anywhere
-        else, and with less padding if the plot is small."""
+        else, and with less padding if the plot is small.  The markers of
+        the peaks are smaller in a small plot too."""
         compact = (axes_width < LEGEND_ROOM * LEGEND_SIZE[0]
                    or axes_height < LEGEND_ROOM * LEGEND_SIZE[1])
+        for _, marker in ax.nanoperiod_peak_markers:
+            _size_peak_marker(marker, COMPACT_MARKER_SIZE if compact else PEAK_MARKER_SIZE)
         size = COMPACT_LEGEND_SIZE if compact else LEGEND_SIZE
         across, up = min(size[0] / axes_width, 1.0), min(size[1] / axes_height, 1.0)
         # The curves in fractions of the axes (which needs no renderer).

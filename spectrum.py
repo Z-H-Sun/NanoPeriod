@@ -133,7 +133,7 @@ __all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "Analy
            "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
            "analyze", "write_table", "write_spectrum", "FIT_CURVES", "flat_field",
            "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency",
-           "corrected_region", "resampling_noise", "flat_fielded"]
+           "corrected_region", "resampling_noise", "flat_fielded", "PEAK_NOTES"]
 
 #: Smallest region side (pixels) accepted for analysis.
 MIN_SIDE = 32
@@ -924,12 +924,13 @@ class SpectrumResult(object):
         gives it (of the flat-fielded region), as measured.  :meth:`whole`
         makes the full one, and *view* is a part of that: both less the
         noise floor (*noise_floor*).
-    notes : list of str
-        Remarks on the reliability of the result.
+    notes, plain_notes : list of str
+        Remarks on the reliability of the result, made from the fit and
+        the peaks whenever they are asked for (see :data:`PEAK_NOTES`).
     """
 
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
-                 view, view_step, notes, weighting=0, spectrum=None, problem=None,
+                 view, view_step, weighting=0, spectrum=None, problem=None,
                  noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0,
                  noise_shape=None, measured_floor=None, filter_off=False, selected=None):
         self.weighting = int(weighting)
@@ -952,7 +953,6 @@ class SpectrumResult(object):
         self.fit = fit
         self.view = view
         self.view_step = view_step
-        self.notes = list(notes)
         self.spectrum = spectrum
         # The full spectrum while it is kept (see whole()); shared by the
         # results derived from this one, which have the same spectrum.
@@ -1023,15 +1023,13 @@ class SpectrumResult(object):
         values = self.measured_floor if self.noise_shape is None else \
             self.measured_floor * self.noise_shape
         profile = self.profile - values if on else self.profile + values
-        fit, notes, problem = _fit_with_notes(self.frequency, profile, self.peaks, self.selected,
-                                              self.weighting, self.nm_per_pixel,
-                                              values if on else None, self._fit_lowest(),
-                                              self.primary)
+        fit, problem = _fit_selected(self.frequency, profile, self.peaks, self.selected,
+                                     self.weighting, values if on else None, self._fit_lowest())
         if self.primary is None:
             problem = self.problem
         view = _less_floor(self.view.copy(), self.frequency, values if on else -values,
                            self.ring_step, self.shape)
-        other = self._replace(profile=profile, fit=fit, notes=notes, problem=problem, view=view,
+        other = self._replace(profile=profile, fit=fit, problem=problem, view=view,
                               noise_floor=self.measured_floor if on else None,
                               first_pass=first_pass)
         other._kept = [None]                    # (the full spectrum changes with it)
@@ -1042,7 +1040,7 @@ class SpectrumResult(object):
         of the profile (see :data:`WEIGHTINGS`).
 
         The spectrum, the profile and the choice of the primary peak are
-        reused; only the fit and the notes that depend on it are redone.
+        reused; only the fit is redone.
 
         Returns
         -------
@@ -1054,21 +1052,20 @@ class SpectrumResult(object):
         weighting = _check_weighting(weighting)
         if weighting == self.weighting:
             return self
-        fit, notes, problem = _fit_with_notes(self.frequency, self.profile, self.peaks,
-                                              self.selected, weighting, self.nm_per_pixel,
-                                              self.floor_values, self._fit_lowest(), self.primary)
+        fit, problem = _fit_selected(self.frequency, self.profile, self.peaks, self.selected,
+                                     weighting, self.floor_values, self._fit_lowest())
         if self.primary is None:
             problem = self.problem              # (no peak: the reason stays the same)
         first_pass = self.first_pass.reweighted(weighting) if self.first_pass else None
         return self._derived(SpectrumResult(
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
-            self.primary, fit, self.view, self.view_step, notes, weighting, self.spectrum,
+            self.primary, fit, self.view, self.view_step, weighting, self.spectrum,
             problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks,
             self.noise_shape, self.measured_floor, self.filter_off, self.selected))
 
     def with_peak(self, index):
         """The same analysis with the peak *index* (into :attr:`peaks`)
-        fitted instead of the one fitted now: the fit, its notes and, if
+        fitted instead of the one fitted now: the fit and, if
         its circle would lie outside, a wider :attr:`view` (the color range
         stays that of the primary peak).  ``self`` if that peak is fitted
         already.  If the fit fails, the result has no fit, and
@@ -1077,9 +1074,8 @@ class SpectrumResult(object):
             return self
         if not 0 <= index < len(self.peaks):
             raise ValueError("No peak %r: %d peaks were found." % (index, len(self.peaks)))
-        fit, notes, problem = _fit_with_notes(self.frequency, self.profile, self.peaks, index,
-                                              self.weighting, self.nm_per_pixel,
-                                              self.floor_values, self._fit_lowest(), self.primary)
+        fit, problem = _fit_selected(self.frequency, self.profile, self.peaks, index,
+                                     self.weighting, self.floor_values, self._fit_lowest())
         view = self.view
         if fit is not None and self.spectrum is not None:
             shown = min(view.shape[0] // 2 * self.view_step[0],
@@ -1090,7 +1086,29 @@ class SpectrumResult(object):
                 if self.noise_floor is not None:
                     _less_floor(view, self.frequency, self.floor_values, self.ring_step,
                                 self.shape)
-        return self._replace(fit=fit, notes=notes, problem=problem, view=view, selected=index)
+        return self._replace(fit=fit, problem=problem, view=view, selected=index)
+
+    @property
+    def notes(self):
+        """Remarks on the reliability of the result, for the result window:
+        on the fit and the further peaks, these with the marks that point at
+        them in the profile (see :data:`PEAK_NOTES`); on the peaks found if
+        the fit failed; none without peaks."""
+        return self._notes(True)
+
+    @property
+    def plain_notes(self):
+        """:attr:`notes` without the marks that point at the peaks in the
+        profile, for files and the console."""
+        return self._notes(False)
+
+    def _notes(self, marks):
+        if self.selected is None:
+            return []
+        if self.fit is not None:
+            return _notes(self.frequency, self.fit, self.peaks, self.selected,
+                          self.nm_per_pixel, self.primary, marks)
+        return _unfitted_notes(self.peaks, self.selected, self.nm_per_pixel, self.primary, marks)
 
     @property
     def fitted_peak(self):
@@ -1105,21 +1123,11 @@ class SpectrumResult(object):
 
     def with_pixel_size(self, nm_per_pixel):
         """The same result presented with another pixel size; ``None`` gives
-        all lengths in pixels.  Nothing is recomputed but the notes that
-        mention lengths."""
+        all lengths in pixels.  Nothing is recomputed."""
         if nm_per_pixel == self.nm_per_pixel:
             return self
-        notes = (_notes(self.frequency, self.fit, self.peaks, self.selected, nm_per_pixel,
-                        self.primary)
-                 if self.fit is not None
-                 else _unfitted_notes(self.peaks, self.selected, nm_per_pixel, self.primary))
         first_pass = self.first_pass.with_pixel_size(nm_per_pixel) if self.first_pass else None
-        return self._derived(SpectrumResult(
-            self.shape, nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
-            self.primary, self.fit, self.view, self.view_step, notes, self.weighting,
-            self.spectrum, self.problem, self.noise_floor, self.flat_field, first_pass,
-            self.ignored_peaks, self.noise_shape, self.measured_floor, self.filter_off,
-            self.selected))
+        return self._replace(nm_per_pixel=nm_per_pixel, first_pass=first_pass)
 
     def _fit_lowest(self):
         """Where a fit window must start at the lowest (see :func:`fit_peak`)."""
@@ -1143,16 +1151,16 @@ class SpectrumResult(object):
 
     def corrections(self):
         """What was done to the region and the profile beyond the plain
-        analysis, as two texts in the unit of the result: ``(filter,
+        analysis, as two texts in the unit of the result: ``(background,
         noise)``, the flat field (with the peaks it made ignored and a fit
         window it cut short) and the noise floor."""
         unit, per_pixel = self.length_unit
         if self.filter_off:
-            filtered = u"off"
+            filtered = u"Gaussian high-pass filter off"
         elif self.flat_field is None:
-            filtered = u"none (no peak in a first pass to set the blur)"
+            filtered = u"no filter (no peak in a first pass to set the blur)"
         else:
-            filtered = u"Gaussian high-pass, \u03c3 = %s %s" % (
+            filtered = u"Gaussian high-pass filter, \u03c3 = %s %s" % (
                 units.format_number(self.flat_field * per_pixel, 3), unit)
             if self.ignored_peaks:
                 filtered += u"; %d peak%s below 1/\u03c3 ignored" % (
@@ -1286,9 +1294,10 @@ def _check_weighting(weighting):
     return int(weighting)
 
 
-def _notes(frequency, fit, peaks, selected, nm_per_pixel, primary=None):
+def _notes(frequency, fit, peaks, selected, nm_per_pixel, primary=None, marks=True):
     """Remarks on the reliability of a fit of the peak *selected*; the
-    further peaks they name mark the *primary* one if that is another."""
+    further peaks they name mark the *primary* one if that is another, with
+    the *marks* of the profile or without (see :data:`PEAK_NOTES`)."""
     step = frequency[1] - frequency[0]
     notes = []
     resolution = WINDOW_SIGMA_BINS * step
@@ -1304,23 +1313,49 @@ def _notes(frequency, fit, peaks, selected, nm_per_pixel, primary=None):
                      u"of the peak.")
     notes.extend(_nyquist_notes(fit.center))
     if len(peaks) > 1:
-        notes.append(_further_peaks(peaks, selected, nm_per_pixel, primary))
+        notes.append(_further_peaks(peaks, selected, nm_per_pixel, primary, marks))
     return notes
 
 
-def _further_peaks(peaks, selected, nm_per_pixel, primary=None):
+#: The notes that name peaks, in two sets: with the marks the profile shows
+#: for the peaks that are not fitted (True: for the result window, see
+#: plotting.draw_profile; a light triangle for the primary peak while another
+#: one is fitted, dark ones for the others), and without (False: for files
+#: and the console, which have no profile to point at).
+PEAK_NOTES = {
+    True: dict(
+        further=u"%d further peak%s (\u25bc) at spacing %s %s",
+        primary=u"The primary peak (\u25bd) is at spacing %s %s",
+        single=u"A peak (\u25bc) was found at spacing %s %s, but it could not be fitted.",
+        primary_unfitted=u"The primary peak (\u25bc), at spacing %s %s, could not be fitted; "
+                         u"%d further peak%s (\u25bc) at spacing %s %s.",
+        selected_unfitted=u"The selected peak (\u25bc), at spacing %s %s, could not be fitted."),
+    False: dict(
+        further=u"%d further peak%s at spacing %s %s",
+        primary=u"The primary peak is at spacing %s %s",
+        single=u"A peak was found at spacing %s %s, but it could not be fitted.",
+        primary_unfitted=u"The primary peak, at spacing %s %s, could not be fitted; "
+                         u"%d further peak%s at spacing %s %s.",
+        selected_unfitted=u"The selected peak, at spacing %s %s, could not be fitted."),
+}
+
+
+def _further_peaks(peaks, selected, nm_per_pixel, primary=None, marks=True):
     """The peaks other than *selected*, as spacings, in a note: ``"2 further
-    peaks at spacing 30.12, 15.06 nm."``; if *primary* is another one,
-    ``"The primary peak is at spacing 30.12 nm; 1 further peak at ..."``."""
+    peaks (▼) at spacing 30.12, 15.06 nm."``; if *primary* is another one,
+    ``"The primary peak (▽) is at spacing 30.12 nm; 1 further peak (▼) at
+    ..."`` (with the *marks* of the profile or without, see
+    :data:`PEAK_NOTES`)."""
+    texts = PEAK_NOTES[bool(marks)]
     unit = "nm" if nm_per_pixel else "px"
     spacing = lambda peak: units.format_number(1.0 / peak.frequency * (nm_per_pixel or 1.0), 4)
     others = [spacing(peak) for index, peak in enumerate(peaks)
               if index != selected and index != primary]
-    further = u"%d further peak%s at spacing %s %s" % (
-        len(others), "" if len(others) == 1 else "s", ", ".join(others), unit)
+    further = texts["further"] % (len(others), "" if len(others) == 1 else "s",
+                                  ", ".join(others), unit)
     if primary is None or primary == selected:
         return further + u"."
-    head = u"The primary peak is at spacing %s %s" % (spacing(peaks[primary]), unit)
+    head = texts["primary"] % (spacing(peaks[primary]), unit)
     return head + (u"; " + further + u"." if others else u".")
 
 
@@ -1430,8 +1465,8 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turne
     if floor is not None:
         profile = profile - subtracted
     fit_lowest = passband_frequency(sigma) if sigma else None
-    fit, notes, fit_problem = _fit_with_notes(frequency, profile, peaks, primary, weighting,
-                                              nm_per_pixel, subtracted, fit_lowest)
+    fit, fit_problem = _fit_selected(frequency, profile, peaks, primary, weighting, subtracted,
+                                     fit_lowest)
     if primary is not None:
         problem = fit_problem
     # The extent of the 2-D view is taken from the unweighted fit, so that it
@@ -1456,7 +1491,7 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turne
         _less_floor(view, frequency, subtracted, 1.0 / min(region.shape), region.shape)
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
-                          primary, fit, view, view_step, notes, weighting, power, problem,
+                          primary, fit, view, view_step, weighting, power, problem,
                           floor, sigma, ignored_peaks=ignored, noise_shape=shape,
                           measured_floor=floor)
 
@@ -1507,47 +1542,41 @@ def corrected_region(region, result):
     return corrected.astype(np.float32, copy=False)
 
 
-def _fit_with_notes(frequency, profile, peaks, selected, weighting, nm_per_pixel, floor,
-                    lowest=None, primary=None):
-    """Fit the peak *selected* (the *primary* one if not given otherwise)
-    and remark on the fit: ``(fit, notes, problem)``; without a peak
-    ``(None, [], None)``; if the fit fails ``(None, notes, why)``, the notes
-    naming the peaks found (:func:`_unfitted_notes`).  *profile* is less the
-    noise *floor*, and the window starts at *lowest* at the lowest (see
+def _fit_selected(frequency, profile, peaks, selected, weighting, floor, lowest=None):
+    """Fit the peak *selected*: ``(fit, problem)``; without a peak ``(None,
+    None)``; if the fit fails ``(None, why)``.  *profile* is less the noise
+    *floor*, and the window starts at *lowest* at the lowest (see
     :func:`fit_peak`)."""
     if selected is None:
-        return None, [], None
-    primary = selected if primary is None else primary
+        return None, None
     try:
-        fit = fit_peak(frequency, profile, peaks, selected, weighting, floor, lowest)
+        return fit_peak(frequency, profile, peaks, selected, weighting, floor, lowest), None
     except AnalysisError as error:
-        return None, _unfitted_notes(peaks, selected, nm_per_pixel, primary), u"%s" % error
-    return fit, _notes(frequency, fit, peaks, selected, nm_per_pixel, primary), None
+        return None, u"%s" % error
 
 
-def _unfitted_notes(peaks, selected, nm_per_pixel, primary=None):
+def _unfitted_notes(peaks, selected, nm_per_pixel, primary=None, marks=True):
     """Where the peaks are that were found but not fitted, as spacings
     (like the note on further peaks of :func:`_notes`): the peak *selected*
-    for the fit (the *primary* one if not given otherwise) and the others;
+    for the fit (the *primary* one if not given otherwise) and the others,
+    with the *marks* of the profile or without (see :data:`PEAK_NOTES`);
     none without peaks."""
     if selected is None:
         return []
+    texts = PEAK_NOTES[bool(marks)]
     primary = selected if primary is None else primary
     unit = "nm" if nm_per_pixel else "px"
     spacing = lambda peak: units.format_number(1.0 / peak.frequency * (nm_per_pixel or 1.0), 4)
     nyquist = _nyquist_notes(peaks[selected].frequency)
     if len(peaks) == 1:
-        return [u"A peak was found at spacing %s %s, but it could not be fitted."
-                % (spacing(peaks[selected]), unit)] + nyquist
+        return [texts["single"] % (spacing(peaks[selected]), unit)] + nyquist
     if selected == primary:
         others = [spacing(peak) for index, peak in enumerate(peaks) if index != selected]
-        return [u"The primary peak, at spacing %s %s, could not be fitted; %d further peak%s "
-                u"at spacing %s %s." % (spacing(peaks[selected]), unit, len(others),
-                                        "" if len(others) == 1 else "s", ", ".join(others),
-                                        unit)] + nyquist
-    return [u"The selected peak, at spacing %s %s, could not be fitted."
-            % (spacing(peaks[selected]), unit),
-            _further_peaks(peaks, selected, nm_per_pixel, primary)] + nyquist
+        return [texts["primary_unfitted"] % (spacing(peaks[selected]), unit, len(others),
+                                             "" if len(others) == 1 else "s",
+                                             ", ".join(others), unit)] + nyquist
+    return [texts["selected_unfitted"] % (spacing(peaks[selected]), unit),
+            _further_peaks(peaks, selected, nm_per_pixel, primary, marks)] + nyquist
 
 
 # ---------------------------------------------------------------------------
@@ -1645,7 +1674,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
                     u"fit uncertainty of L0 = %s %s"
                     % (number(result.spacing), unit, number(result.spacing_sd), unit,
                        number(result.spacing_error_px * per_pixel), unit))
-    head.extend(u"Note: %s" % note for note in result.notes)
+    head.extend(u"Note: %s" % note for note in result.plain_notes)
 
     head.append(u"Raw I: the profile as measured, without the flat field and the spectral "
                 u"subtraction")

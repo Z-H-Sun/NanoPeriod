@@ -484,7 +484,17 @@ class _LazyCanvas(qt.FigureCanvas):
             self._settle.stop()
             self._settled(drawing=True)
         self._settle_draw = False
-        result = super(_LazyCanvas, self).draw(*args, **kwargs)
+        # A drawing of the figure can take a few tenths of a second (after a
+        # resize, another option, another peak): a wait cursor meanwhile,
+        # over every window of the program, so that it does not look frozen.
+        # (Matplotlib's own wait cursor shows only over the canvas, and not
+        # again within a second.)
+        QtWidgets.QApplication.setOverrideCursor(
+            QtGui.QCursor(qt.qt_enum("CursorShape", "WaitCursor")))
+        try:
+            result = super(_LazyCanvas, self).draw(*args, **kwargs)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
         self._shown = getattr(self, "renderer", None)
         return result
 
@@ -1935,9 +1945,7 @@ class QtView(View):
         # previous result.
         self._result_toolbar.update()
         self._result_canvas.draw_idle()
-        self._result_window.show()
-        self._result_window.raise_()
-        self._result_icon()
+        self._front_result_window()
         handle = self._result_window.windowHandle()
         if handle is not None and not self._watching_result_screen:
             handle.screenChanged.connect(self._result_icon)
@@ -1948,8 +1956,19 @@ class QtView(View):
             return
         if title is not None:
             self._result_window.setWindowTitle(title)
-        self._result_window.show()
-        self._result_window.raise_()
+        self._front_result_window()
+
+    def _front_result_window(self):
+        """Show the result window in front, with the focus, restored if it
+        was minimized (raising a minimized window only gives it the focus; a
+        maximized one that was minimized comes back maximized)."""
+        window = self._result_window
+        minimized = qt.qt_enum("WindowState", "WindowMinimized")
+        if window.windowState() & minimized:
+            window.setWindowState(window.windowState() & ~minimized)
+        window.show()
+        window.raise_()
+        window.activateWindow()
         self._result_icon()
 
     def set_result_note(self, title, text=None):

@@ -382,9 +382,9 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert u"nm\u207b\u00b9; L\u2080 = 1/k\u2080, SD = \u03c3/k\u2080\u00b2; " in first
     assert u"fit uncertainty \u03b4L\u2080 = \u00b1" in first and "pixel size" not in details
     filtered, noise = result.corrections()
-    assert details.split(u"<br>")[1] == (u"<b>Filter:</b> %s" % filtered + u"&nbsp;" * 4
+    assert details.split(u"<br>")[1] == (u"<b>Background:</b> %s" % filtered + u"&nbsp;" * 4
                                          + u"<b>Noise:</b> %s" % noise)
-    assert filtered == u"off"                                    # (off by default)
+    assert filtered == u"Gaussian high-pass filter off"                   # (off by default)
     assert noise.startswith(u"spectral subtraction, by the median above k = ")
     assert all(line.startswith(u"<b>Note:</b> ") for line in details.split(u"<br>")[2:])
 
@@ -2079,11 +2079,12 @@ def test_processing_menu_switches_the_corrections(loaded):
         u", from the primary peak"
 
 
-def test_analysis_shows_a_pending_note(loaded, monkeypatch):
+def test_analysis_shows_a_pending_note(loaded, monkeypatch, qtbot):
     """While an analysis runs, the result window is shown with an empty
     figure and "Pending analysis..." over it, besides "Analyzing..." in the
-    status line; the note goes with the result."""
-    from gui_controller import PENDING_ANALYSIS_NOTE
+    status line; the note goes with the result.  Analyze on the region of
+    the result shown only brings the window back."""
+    from gui_controller import PENDING_ANALYSIS_NOTE, STALE_NOTE
     import spectrum
     controller, view, panel = loaded
     seen = []
@@ -2100,16 +2101,35 @@ def test_analysis_shows_a_pending_note(loaded, monkeypatch):
     assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
     assert view._result_canvas._note is None
     assert len(view._result_canvas.figure.get_axes()) == 2
-    view._analyze.click()                                       # again: the figure cleared first
+    # The same region again: nothing computed, the window brought back
+    # (restored from the task bar).
+    result, status = controller.result, view._status.text()
+    view._result_window.showMinimized()
+    assert view._result_window.isMinimized()
+    panel.set_roi(panel.roi)
+    view._status.setText(u"")
+    view._analyze.click()
+    assert len(seen) == 1 and controller.result is result and view._status.text() == status
+    assert view._result_window.isVisible() and not view._result_window.isMinimized()
+    from gui_qt import QtWidgets
+    view.window.activateWindow()                                # the focus back in the main window
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.activeWindow() is view.window, timeout=2000)
+    view._analyze.click()
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.activeWindow() is view._result_window,
+                    timeout=2000)
+    # Another region: the figure cleared first.
+    panel.set_roi(RotatedRect.from_bounds(20, 20, 400, 280))
+    view._analyze.click()
     assert seen[-1] == (True, PENDING_ANALYSIS_NOTE, 0, u"Analyzing...")
     assert view._result_canvas._note is None and controller.result.has_fit
     # A failed analysis leaves the result shown as it was, with its note.
     def failing(*arguments, **options):
         raise spectrum.AnalysisError("too small")
     monkeypatch.setattr(spectrum, "analyze", failing)
+    panel.set_roi(RotatedRect.from_bounds(30, 30, 300, 200))
     view._analyze.click()
     assert view._status.text() == u"Analysis failed: too small"
-    assert view._result_canvas._note is None
+    assert view._result_canvas._note == (STALE_NOTE[0] % u"Region", STALE_NOTE[1])
 
 
 def test_result_says_when_it_is_stale(loaded, frame_path, qtbot):
@@ -2498,7 +2518,6 @@ def test_shift_wheel_moves_the_color_range(spectrum):
 
 def test_color_range_stays_for_the_same_spectrum(spectrum, qtbot):
     controller, results, canvas, (on_map, _, _) = spectrum
-    widest = results.color_range
     result_wheel(canvas, *on_map, step=3)
     result_wheel(canvas, *on_map, step=1, shift=True)
     chosen = results.color_range
@@ -2507,8 +2526,12 @@ def test_color_range_stays_for_the_same_spectrum(spectrum, qtbot):
     from spectrum import WEIGHTINGS
     controller.set_weighting(next(w for w in WEIGHTINGS if w != controller.weighting))
     assert results.color_range == pytest.approx(chosen)
+    controller.view._analyze.click()                             # the same region: kept
+    assert results.color_range == pytest.approx(chosen)
+    controller.panel.set_roi(RotatedRect.from_bounds(20, 20, 400, 280))
     controller.view._analyze.click()                             # a new spectrum: its own range
-    assert results.color_range == pytest.approx(widest)
+    assert results.color_range == pytest.approx(results._widest)
+    assert results.color_range != pytest.approx(chosen)
 
 
 def test_qt_wheel_changes_the_color_range(spectrum):
@@ -3414,7 +3437,7 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
                 for index, marker in plotting.peak_markers(results.figure)]
 
     other = (colors["ink_secondary"], colors["surface"])
-    primary = (colors["primary_marker"], colors["ink"])
+    primary = (colors["primary_marker"], colors["ink_secondary"])
 
     def click(index):
         point = [where for number, _, where in markers() if number == index][0]
@@ -3429,8 +3452,15 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     assert view._status.text().startswith(u"Result: " + chosen.summary() +
                                           u", from the selected peak, with ")
     assert u"Gaussian fitted to I(k) at the selected peak: " in view._result_details.text()
-    assert u"The primary peak is at spacing " in view._result_details.text()
+    assert u"The primary peak (\u25bd) is at spacing " in view._result_details.text()
     assert [(index, color) for index, color, _ in markers()] == [(0, primary)]
+    # Larger where the plot has room for the normal legend, smaller where not.
+    marker = plotting.peak_markers(results.figure)[0][1]
+    assert marker.get_markersize() == plotting.PEAK_MARKER_SIZE
+    profile_axes = results.figure.nanoperiod_axes[1]
+    profile_axes.nanoperiod_place_legend(1.0, 1.0)
+    assert marker.get_markersize() == plotting.COMPACT_MARKER_SIZE
+    profile_axes.nanoperiod_place_legend(5.0, 3.5)
     # Both peaks in view; the circle of the peak fitted in the spectrum.
     spectrum_axes, profile_axes = results.figure.nanoperiod_axes
     low, high = profile_axes.get_xlim()
@@ -3472,9 +3502,15 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     canvas.draw()
     click(1)
     assert controller.result.selected == 1
-    # A new analysis: the primary peak.
+    # Analyze on the same region: nothing is computed again, the choice stays.
+    kept = controller.result
     view._analyze.click()
-    assert controller.result.selected == controller.result.primary == 0
+    assert controller.result is kept
+    # A new analysis (of another region): the primary peak.
+    controller.panel.set_roi(RotatedRect.from_bounds(20, 20, 400, 280))
+    view._analyze.click()
+    assert controller.result is not kept
+    assert controller.result.selected == controller.result.primary
 
 
 def test_new_text_below_the_result_is_laid_out_before_drawing(loaded, qtbot):
@@ -3492,3 +3528,36 @@ def test_new_text_below_the_result_is_laid_out_before_drawing(loaded, qtbot):
     assert canvas._picture is None              # drawn at the new size, nothing stretched
     qtbot.wait(50)
     assert canvas._picture is None and not canvas._settle.isActive()
+
+
+def test_redrawing_shows_the_wait_cursor(loaded, qtbot, monkeypatch):
+    """Every drawing of the result figure, and computing a result anew,
+    happen under the wait cursor over all windows: after a resize, another
+    option, another peak."""
+    from gui_qt import QtWidgets
+    from matplotlib.figure import Figure
+    controller, view, panel = loaded
+    canvas = show_result(view, qtbot)
+    seen = []
+    draw = Figure.draw
+
+    def watched(figure, renderer):
+        cursor = QtWidgets.QApplication.overrideCursor()
+        seen.append(cursor.shape() if cursor is not None else None)
+        return draw(figure, renderer)
+
+    monkeypatch.setattr(Figure, "draw", watched)
+    wait = __import__("gui_qt").qt.qt_enum("CursorShape", "WaitCursor")
+    controller.set_full_range(True)
+    canvas.draw()
+    view._result_window.resize(view._result_window.width() + 40, view._result_window.height())
+    qtbot.waitUntil(lambda: canvas._picture is None and not canvas._settle.isActive(),
+                    timeout=5000)
+    canvas.draw()
+    assert seen and all(shape == wait for shape in seen)
+    assert QtWidgets.QApplication.overrideCursor() is None          # restored afterwards
+    # Computing: the view's busy cursor (nesting blocks share it).
+    busy = []
+    monkeypatch.setattr(view, "set_busy", busy.append)
+    controller.set_spectral_subtraction(False)
+    assert busy == [True, False]

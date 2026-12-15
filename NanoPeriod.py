@@ -216,9 +216,9 @@ def run_batch(arguments):
         for title, note in scale.notes:
             print(u"    Note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
         filtered, noise = result.corrections()
-        print(u"    Filter: %s" % filtered)
+        print(u"    Background: %s" % filtered)
         print(u"    Noise: %s" % noise)
-        for note in result.notes:
+        for note in result.plain_notes:
             print(u"    Note: %s" % note)
         if arguments.figure:
             import plotting

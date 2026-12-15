@@ -170,7 +170,7 @@ def test_analysis_flat_fields_with_twice_the_spacing():
     plain = spectrum.analyze(noise)
     assert not plain.has_fit and plain.flat_field is None and plain.first_pass is None
     assert plain.noise_floor == pytest.approx(25.0, rel=0.05)
-    assert plain.corrections()[0] == u"none (no peak in a first pass to set the blur)"
+    assert plain.corrections()[0] == u"no filter (no peak in a first pass to set the blur)"
 
 
 def test_flat_field_ignores_the_hump_it_makes():
@@ -254,8 +254,7 @@ def test_corrected_region_takes_off_the_noise():
     assert abs(ratio) == pytest.approx(np.sqrt(result.ring_gains[ring]), rel=1e-3)
     # Neither correction: the region as it is.
     plain = spectrum.SpectrumResult(noisy.shape, None, result.frequency, result.profile,
-                                    result.counts, [], None, None, result.view, result.view_step,
-                                    [])
+                                    result.counts, [], None, None, result.view, result.view_step)
     assert np.allclose(spectrum.corrected_region(noisy, plain), noisy.astype(np.float32))
     with pytest.raises(ValueError):
         spectrum.corrected_region(noisy[:200], result)
@@ -300,7 +299,7 @@ def test_corrections_can_be_switched():
     both = spectrum.analyze(image)
     plain = spectrum.analyze(image, filtered=False)
     assert plain.filter_off and plain.flat_field is None and plain.first_pass is None
-    assert plain.corrections()[0] == u"off"
+    assert plain.corrections()[0] == u"Gaussian high-pass filter off"
     later = spectrum.flat_fielded(image, plain)
     assert not later.filter_off and later.flat_field == both.flat_field
     assert later.fit.center == both.fit.center and later.first_pass.spacing == plain.spacing
@@ -565,7 +564,7 @@ def test_peak_found_but_not_fitted():
     assert not result.has_fit and result.problem.startswith("Too few points")
     # A note says where the peak is, in the unit of the result.
     spacing = 1.0 / result.peak.frequency
-    assert result.notes[0] == (u"A peak was found at spacing %s nm, but it could not be "
+    assert result.notes[0] == (u"A peak (\u25bc) was found at spacing %s nm, but it could not be "
                                u"fitted." % units.format_number(2.0 * spacing, 4))
     assert result.with_pixel_size(None).notes[0].endswith(
         u"%s px, but it could not be fitted." % units.format_number(spacing, 4))
@@ -579,8 +578,11 @@ def test_peak_found_but_not_fitted():
     # With further peaks, the note names the primary one and the others.
     peaks = [spectrum.Peak(10, 0.1, 1.0, 1.0, 2.0), spectrum.Peak(40, 0.4, 1.0, 1.0, 2.0)]
     notes = spectrum._unfitted_notes(peaks, 1, None)
-    assert notes[0] == (u"The primary peak, at spacing 2.5 px, could not be fitted; 1 further "
-                        u"peak at spacing 10 px.")
+    assert notes[0] == (u"The primary peak (\u25bc), at spacing 2.5 px, could not be fitted; "
+                        u"1 further peak (\u25bc) at spacing 10 px.")
+    assert spectrum._unfitted_notes(peaks, 1, None, marks=False)[0] == (
+        u"The primary peak, at spacing 2.5 px, could not be fitted; 1 further peak at "
+        u"spacing 10 px.")
     assert len(notes) == 2 and "Nyquist" in notes[1]                 # 2.5 px: close to it
     assert spectrum._unfitted_notes(peaks, 0, None)[1:] == []       # 10 px: not
     assert spectrum._unfitted_notes([], None, 2.0) == []
@@ -821,9 +823,9 @@ def test_another_peak_can_be_fitted(tmp_path):
     assert other.fitted_peak is other.peaks[1] and other.peak is result.peak
     assert other.fit.center == pytest.approx(0.13, rel=0.03)
     assert other.profile is result.profile and other.view is result.view    # inside the view
-    assert other.notes[-1] == u"The primary peak is at spacing %s nm." % units.format_number(
+    assert other.notes[-1] == u"The primary peak (\u25bd) is at spacing %s nm." % units.format_number(
         2.0 / result.peak.frequency, 4)
-    assert result.notes[-1].startswith(u"1 further peak at spacing ")
+    assert result.notes[-1].startswith(u"1 further peak (\u25bc) at spacing ")
     # The floor in percent of the peak that is fitted.
     floor = other.corrections()[1]
     assert floor.endswith(u"%s%% of the peak)" % units.format_number(
@@ -848,6 +850,8 @@ def test_another_peak_can_be_fitted(tmp_path):
     path = str(tmp_path / "other.csv")
     spectrum.write_table(other, path)
     head = [line[2:] for line in open(path, encoding="ascii") if line.startswith("# ")]
+    assert "Note: The primary peak is at spacing %s nm.\n" % units.format_number(
+        2.0 / result.peak.frequency, 4) in head                      # (no marks in a file)
     assert any(line.startswith("Peak fitted: a selected one, in place of the primary peak (at k = ")
                for line in head)
     spectrum.write_table(result, path)
@@ -864,8 +868,8 @@ def test_selected_peak_not_fitted_says_so():
     result = spectrum.analyze(two_rings(), 2.0)
     peaks = result.peaks
     notes = spectrum._unfitted_notes(peaks, 1, 2.0, 0)
-    assert notes[0] == u"The selected peak, at spacing %s nm, could not be fitted." % \
+    assert notes[0] == u"The selected peak (\u25bc), at spacing %s nm, could not be fitted." % \
         units.format_number(2.0 / peaks[1].frequency, 4)
-    assert notes[1] == u"The primary peak is at spacing %s nm." % \
+    assert notes[1] == u"The primary peak (\u25bd) is at spacing %s nm." % \
         units.format_number(2.0 / peaks[0].frequency, 4)
-    assert spectrum._unfitted_notes(peaks, 0, 2.0)[0].startswith(u"The primary peak, at spacing ")
+    assert spectrum._unfitted_notes(peaks, 0, 2.0)[0].startswith(u"The primary peak (\u25bc), at spacing ")

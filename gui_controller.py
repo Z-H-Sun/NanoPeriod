@@ -62,6 +62,8 @@ analysis starts with the primary peak again.  Fits take milliseconds, so
 they are simply made again whenever they are needed.
 """
 
+import contextlib
+import functools
 import os
 import threading
 import time
@@ -165,6 +167,15 @@ PEAK_NAMES = (u"primary", u"selected")
 #: The names of the corrections, as the status line names those applied.
 FLAT_FIELD_NAME = u"Gaussian high-pass filter"
 SUBTRACTION_NAME = u"spectral subtraction"
+
+
+def _busily(method):
+    """Run the method under the wait cursor (``Controller._busy``)."""
+    @functools.wraps(method)
+    def busily(self, *args, **kwargs):
+        with self._busy():
+            return method(self, *args, **kwargs)
+    return busily
 
 
 def _peak_name(result):
@@ -295,6 +306,7 @@ class Controller(object):
         # The peak fitted: None for the primary one, else the ring number of
         # the peak chosen (see choose_peak).
         self.peak_choice = None
+        self._busy_depth = 0                # blocks under the wait cursor (_busy)
         self.weighting = 0
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
@@ -718,6 +730,11 @@ class Controller(object):
     def analyze(self):
         """Analyse the selected region and show the result.
 
+        If the result on display is of this region of this image already
+        (see :meth:`_show_stale`), nothing is computed again: the result
+        window is only brought to the front (the options of the Processing
+        and other menus apply to the result as soon as they are chosen).
+
         Returns
         -------
         spectrum.SpectrumResult or None
@@ -729,6 +746,12 @@ class Controller(object):
         """
         if self.gray is None:
             return None
+        if self.result is not None and self._analyzed is not None:
+            self._show_stale()
+            if not self._stale:
+                self.view.show_result_window()
+                self._set_status(self._result_status(self._shown_result()))
+                return self.result
         rect = self.panel.roi
         self._set_status(u"Analyzing...")
         # The result window at once, empty, saying that its result is on the way.
@@ -814,6 +837,7 @@ class Controller(object):
         self.spectral_subtraction = bool(enabled)
         self._switch_result()
 
+    @_busily
     def _switch_result(self):
         """Show the result of the last analysis with the corrections now
         chosen (see :meth:`set_flat_field`)."""
@@ -1102,6 +1126,7 @@ class Controller(object):
         fit = self.result is None or self.result.has_fit
         self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range, fit)
 
+    @_busily
     def _show_result(self):
         """(Re)draw the result on display with the current options, and mark
         the options in the menus.  Without a result only the menus are
@@ -1117,10 +1142,34 @@ class Controller(object):
                                    self.full_range, self.result_scheme)
             self.view.show_result(u"%s - NanoPeriod Results" % name,
                                   *self._result_text(result))
-            summary = result.summary()
-            self._set_status(u"Result: %s, from the %s peak%s" % (
-                summary, _peak_name(result), _applied(result)) if result.has_fit else summary)
+            self._set_status(self._result_status(result))
         self._show_result_options()
+
+    @contextlib.contextmanager
+    def _busy(self):
+        """The wait cursor over all windows (``View.set_busy``) while the
+        block runs: computing a result anew and building its figure can take
+        a few tenths of a second (drawing it is the result canvas's own
+        matter).  Blocks may nest; the cursor goes with the outermost."""
+        self._busy_depth += 1
+        if self._busy_depth == 1:
+            self.view.set_busy(True)
+        try:
+            yield
+        finally:
+            self._busy_depth -= 1
+            if self._busy_depth == 0:
+                self.view.set_busy(False)
+
+    @staticmethod
+    def _result_status(result):
+        """The status line for *result*: ``"Result: "``, the summary, the
+        peak fitted and the corrections applied; without a fit why not."""
+        summary = result.summary()
+        if not result.has_fit:
+            return summary
+        return u"Result: %s, from the %s peak%s" % (summary, _peak_name(result),
+                                                     _applied(result))
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1336,8 +1385,8 @@ class Controller(object):
         *lines* are lists of ``(title, text)`` parts (see
         :meth:`gui_base.View.show_result`): the region that was analyzed
         ("Region:", its size in the unit of the result) and what the fit gave
-        ("Result:"); then the corrections made ("Filter:", the flat field, and
-        "Noise:", the noise floor; ``SpectrumResult.corrections``); then one
+        ("Result:"); then the corrections made ("Background:", the flat field,
+        and "Noise:", the noise floor; ``SpectrumResult.corrections``); then one
         line per note ("Note:").
 
         Symbols: ``k₀`` and ``σ`` are position and standard deviation of the
@@ -1362,7 +1411,7 @@ class Controller(object):
             region += u" (full image)"
         headline = result.summary()
         filtered, noise = result.corrections()
-        corrections = [(u"Filter:", filtered), (u"Noise:", noise)]
+        corrections = [(u"Background:", filtered), (u"Noise:", noise)]
         if not result.has_fit:
             headline = u"No result"                 # (why: in the line below)
             lines = [[(u"Region:", region),
