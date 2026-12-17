@@ -201,6 +201,14 @@ def _corrections(result):
     return result.flat_field is not None, result.noise_floor is not None
 
 
+def _region_picture(pixels, result):
+    """The analyzed region (*pixels*) as the analysis of *result* corrected
+    it, in 8 bits, and its auto-contrast limits (see
+    ``Controller._show_region_image``)."""
+    picture = display.to_uint8(spectrum.corrected_region(pixels, result))
+    return picture, display.auto_contrast_limits(picture)
+
+
 class Controller(object):
     """Application logic.
 
@@ -281,6 +289,12 @@ class Controller(object):
         # Of the result: file name, width and height of the region (px), whole micrograph?
         self._result_context = None
         self._analyzed = None               # (image, region in micrograph coordinates) of the result
+        # The region of the result as cut out for the analysis, if it is
+        # freely turned: resampling it again takes as long as the analysis,
+        # whereas an upright (or quarter-turned) one is a mere view of the
+        # micrograph.  Kept until the image changes (another image, crop or
+        # pixel size: _show_stale) or the next analysis.
+        self._turned_pixels = None
         self._detected = None               # the layout as detected, for the calibration dialog
         self._dialog_state = None           # what the dialog was left with for this image
         #: What the calibration dialog was left with last (see
@@ -292,13 +306,16 @@ class Controller(object):
         # The analyzed region as the analysis corrected it, in 8 bits, shown
         # over the image while the result belongs to the region (see
         # _show_region_image): the corrections made (_corrections) ->
-        # (picture, its auto-contrast limits).  Each one is kept once made,
-        # until the next analysis.
+        # (picture, its auto-contrast limits).  Each one is made when it is
+        # first to be shown (none without a correction) and kept until the
+        # next analysis.
         self._region_images = {}
         # The corrections of the analysis ("Processing" menu): the Gaussian
-        # (high-pass) filter, off by default, and the spectral subtraction, on.
+        # (high-pass) filter, off by default, and the spectral subtraction, on;
+        # and whether the region as corrected is shown ("Show processed").
         self.flat_field = False
         self.spectral_subtraction = True
+        self.show_processed = True
         # The analyses of the last region, with the filter (True) and without
         # (False), as far as made: switching the filter shows the other one,
         # made the first time it is needed (see _switch_result).
@@ -778,8 +795,9 @@ class Controller(object):
             turned = absolute.angle if absolute.normalized().quarter_turns is None else None
             result = spectrum.analyze(pixels, self.calibration.nm_per_pixel, self.weighting,
                                       turned, self.flat_field, self.spectral_subtraction)
-            picture = display.to_uint8(spectrum.corrected_region(pixels, result))
-            del pixels
+            images = {}
+            if self._shows_processed(result):   # (from the pixels at hand)
+                images[_corrections(result)] = _region_picture(pixels, result)
         except (spectrum.AnalysisError, ValueError) as error:
             self._set_status(u"Analysis failed: %s" % error)
             if self._analyzed is None:
@@ -792,7 +810,9 @@ class Controller(object):
             self.panel.restore_cursor()
         self.result = result
         self.peak_choice = None
-        self._region_images = {_corrections(result): (picture, display.auto_contrast_limits(picture))}
+        self._region_images = images
+        self._turned_pixels = pixels if turned is not None else None
+        del pixels
         self._results = {self.flat_field: result}
         if self.flat_field:                     # (the analysis without the filter, at hand)
             self._results[False] = (result.first_pass or result)._replace(filter_off=True)
@@ -841,6 +861,24 @@ class Controller(object):
         floor measured by the analysis is taken off or added back."""
         self.spectral_subtraction = bool(enabled)
         self._switch_result()
+
+    @_busily
+    def set_show_processed(self, enabled):
+        """Show the analyzed region as the analysis corrected it over the
+        image, or not (see :meth:`_show_region_image`); its picture is made
+        the first time it is to be shown."""
+        self.show_processed = bool(enabled)
+        if self.result is not None:
+            self._make_region_image(self.result)
+        self._show_region_image()
+        self.view.set_processing_options(self.flat_field, self.spectral_subtraction,
+                                         self.show_processed)
+
+    def _shows_processed(self, result):
+        """Whether the region as the analysis of *result* corrected it is to
+        be shown: with "Show processed", if something was corrected (else it
+        is the region as it is)."""
+        return self.show_processed and any(_corrections(result))
 
     @_busily
     def _switch_result(self):
@@ -894,22 +932,25 @@ class Controller(object):
         return result if index is None else result.with_peak(index)
 
     def _analyzed_pixels(self):
-        """The region of the result as it was analyzed, cut out again; None
-        if the image (or its crop) has changed since."""
+        """The region of the result as it was analyzed: kept if freely
+        turned, else cut out again (a view); None if the image (or its crop)
+        has changed since."""
         if self._analyzed is None or self._analyzed[0] is not self.image:
             return None
+        if self._turned_pixels is not None:
+            return self._turned_pixels
         return roi.extract(self.micrograph, self._analyzed[1])
 
     def _make_region_image(self, result):
-        """Make the picture of the corrected region for *result* if there is
-        none for its corrections yet (see :meth:`_show_region_image`)."""
+        """Make the picture of the corrected region for *result* if it is to
+        be shown and there is none for its corrections yet (see
+        :meth:`_show_region_image`)."""
         key = _corrections(result)
-        if key in self._region_images:
+        if key in self._region_images or not self._shows_processed(result):
             return
         pixels = self._analyzed_pixels()
         if pixels is not None:
-            picture = display.to_uint8(spectrum.corrected_region(pixels, result))
-            self._region_images[key] = (picture, display.auto_contrast_limits(picture))
+            self._region_images[key] = _region_picture(pixels, result)
 
     def set_profile_scale(self, scale):
         """Choose the axis scales of the profile: ``"log-log"``,
@@ -1121,7 +1162,8 @@ class Controller(object):
         return True
 
     def _show_result_options(self):
-        self.view.set_processing_options(self.flat_field, self.spectral_subtraction)
+        self.view.set_processing_options(self.flat_field, self.spectral_subtraction,
+                                         self.show_processed)
         calibrated = self.result is None or self.result.is_calibrated
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
                                      self.result_physical_unit and calibrated, calibrated,
@@ -1257,6 +1299,7 @@ class Controller(object):
         image, region = self._analyzed
         if self.image is not image:
             stale = u"Image"
+            self._turned_pixels = None          # (no longer of use: see _analyzed_pixels)
         else:
             rect = rect if rect is not None else self.panel.roi
             stale = None
@@ -1279,17 +1322,20 @@ class Controller(object):
         selected region (*rect*, by default the panel's), as long as the
         result belongs to it: like the note of :meth:`_show_stale`, it goes
         when the region or the image changes, and comes back with the
-        analyzed region.  Its contrast follows Auto contrast: its own
-        automatic limits, or all of its 256 levels."""
-        entry = self._region_images.get(_corrections(self.result)) if self.result else None
-        if entry is None or self._stale or self.gray is None:
+        analyzed region.  Not without "Show processed", nor if nothing was
+        corrected.  Its contrast follows Auto contrast: its own automatic
+        limits, or all of its 256 levels.  The region's frame is marked as
+        the analyzed one at the same times, with or without the picture."""
+        rect = rect if rect is not None else self.panel.roi
+        analyzed = self.result is not None and not self._stale and self.gray is not None \
+            and rect is not None
+        self.panel.mark_region(analyzed)
+        entry = self._region_images.get(_corrections(self.result)) \
+            if analyzed and self._shows_processed(self.result) else None
+        if entry is None:
             self.panel.hide_region_image()
             return
         picture, automatic = entry
-        rect = rect if rect is not None else self.panel.roi
-        if rect is None:
-            self.panel.hide_region_image()
-            return
         self.panel.show_region_image(picture, rect, automatic if self.auto_contrast
                                      else display.native_limits(255))
 

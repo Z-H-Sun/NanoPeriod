@@ -139,6 +139,10 @@ def build_parser():
     parser.add_argument("--no-subtraction", action="store_true",
                         help="do not subtract the noise floor from the spectrum (switches off "
                              "Spectral subtraction in the menu Processing)")
+    parser.add_argument("--no-processed", action="store_true",
+                        help="do not show the processed image within the analyzed region in "
+                             "the main window (switches off Show processed in the menu "
+                             "Processing; no effect with --no-gui)")
     parser.add_argument("--logscale", choices=sorted(LOGSCALES), default="y",
                         help="logarithmic axes of the profile: xy (frequency and power), "
                              "y (power only, the default) or none (menu Scale)")
@@ -254,6 +258,7 @@ def run_gui(arguments):
     # The choices of the menus of the result window, to begin with.
     controller.set_flat_field(arguments.filter)
     controller.set_spectral_subtraction(not arguments.no_subtraction)
+    controller.set_show_processed(not arguments.no_processed)
     controller.set_weighting(arguments.integration)
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
     if arguments.plot_mode:                 # else as the system is set up

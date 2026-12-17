@@ -895,6 +895,11 @@ class SpectrumResult(object):
         With a flat field, the analysis of the region as it was (the first
         pass, which set the blur), complete with its own spectrum, noise
         floor and fit, in the same weighting and pixel size; None without.
+    flat_region : ndarray of float32 or None
+        With a flat field, the region as flat-fielded for the analysis
+        (:func:`flat_field`), for :func:`corrected_region`, so that it is
+        not flat-fielded a second time; shared by the results derived from
+        this one.  None without a flat field.
     ignored_peaks : int
         With a flat field, how many peaks below ``1 / sigma`` (half the
         frequency of the first pass's peak) were ignored.
@@ -941,6 +946,7 @@ class SpectrumResult(object):
         self.noise_shape = noise_shape
         self.flat_field = flat_field
         self.first_pass = first_pass
+        self.flat_region = None
         self.ignored_peaks = int(ignored_peaks)
         self.problem = problem
         self.shape = (int(shape[0]), int(shape[1]))
@@ -993,6 +999,7 @@ class SpectrumResult(object):
 
     def _derived(self, other):
         other._kept = self._kept
+        other.flat_region = self.flat_region
         return other
 
     # -- weighting ---------------------------------------------------------
@@ -1431,9 +1438,10 @@ def flat_fielded(region, plain):
     if plain.primary is None:
         return plain
     sigma = FLAT_FIELD_PERIODS / plain.peak.frequency
-    result = _analyze_once(flat_field(region, sigma), plain.nm_per_pixel, plain.weighting,
-                           sigma, plain.noise_shape)
+    flat = flat_field(region, sigma)
+    result = _analyze_once(flat, plain.nm_per_pixel, plain.weighting, sigma, plain.noise_shape)
     result.first_pass = plain
+    result.flat_region = flat
     return result
 
 
@@ -1502,7 +1510,8 @@ def corrected_region(region, result):
     (if one was subtracted): its Fourier amplitudes multiplied, ring by ring,
     by ``sqrt(g)``, so that the power of every ring is the profile less the
     floor (see the module's step 2).  Without the Hann window of the
-    analysis, which would darken the borders.
+    analysis, which would darken the borders.  The flat field is the one
+    of the analysis (:attr:`SpectrumResult.flat_region`), not made again.
 
     Parameters
     ----------
@@ -1526,13 +1535,15 @@ def corrected_region(region, result):
     if region.shape != result.shape:
         raise ValueError("The region (%d x %d px) is not the one analyzed (%d x %d px)."
                          % (region.shape[1], region.shape[0], result.shape[1], result.shape[0]))
-    if result.flat_field is not None:
-        data = flat_field(region, result.flat_field)
+    if result.flat_field is None:
+        data = region.astype(np.float32)        # (a copy)
+    elif result.flat_region is not None:
+        data = result.flat_region
     else:
-        data = region.astype(np.float32)        # (a copy, as with the flat field)
+        data = flat_field(region, result.flat_field)
     gains = result.ring_gains
     if gains is None:
-        return data
+        return data.copy() if data is result.flat_region else data
     height, width = data.shape
     transform = rfft2(data)
     del data

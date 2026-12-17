@@ -254,6 +254,20 @@ def test_corrected_region_takes_off_the_noise():
     ring = int(round(column / 420.0 / result.ring_step))
     ratio = rfft2(corrected)[0, column] / rfft2(flat)[0, column]
     assert abs(ratio) == pytest.approx(np.sqrt(result.ring_gains[ring]), rel=1e-3)
+    # The flat field is the analysis's, kept by the result and the results
+    # made from it, not made again; and it is not changed.
+    assert np.array_equal(result.flat_region, flat) and result.first_pass.flat_region is None
+    original = spectrum.flat_field
+    spectrum.flat_field = None
+    try:
+        for derived in (result.reweighted(2), result.with_subtraction(False),
+                        result.with_pixel_size(2.0)):
+            assert derived.flat_region is result.flat_region
+        assert np.array_equal(spectrum.corrected_region(noisy, result), corrected)
+        unsubtracted = spectrum.corrected_region(noisy, result.with_subtraction(False))
+    finally:
+        spectrum.flat_field = original
+    assert np.array_equal(unsubtracted, flat) and unsubtracted is not result.flat_region
     # Neither correction: the region as it is.
     plain = spectrum.SpectrumResult(noisy.shape, None, result.frequency, result.profile,
                                     result.counts, [], None, None, result.view, result.view_step)

@@ -167,12 +167,15 @@ def test_command_line_errors():
 
 
 def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
-    """The program can be started, snapshotted and stopped unattended."""
+    """The program can be started, snapshotted and stopped unattended (here
+    with an option of the Processing menu off before the result window
+    exists)."""
     import subprocess
     target = str(tmp_path / "shot.png")
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
-                           "--analyze", "--snapshot", target, "--quit-after", "30"],
+                           "--analyze", "--snapshot", target, "--quit-after", "30",
+                           "--no-processed"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                           env=environment)
     assert done.returncode == 0, done.stderr.decode(errors="replace")

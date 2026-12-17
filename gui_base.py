@@ -56,6 +56,7 @@ LABELS = {
     "menu_processing": u"&Processing",
     "high_pass_filter": u"&High-pass filter",
     "spectral_subtraction": u"&Spectral subtraction",
+    "show_processed": u"Show &processed",
     "menu_integration": u"&Integration",
     "menu_scale": u"&Scale",
     "menu_theme": u"&Theme",
@@ -118,6 +119,8 @@ MENU_HINTS = {
                         u"brightness with a Gaussian high-pass filter",
     "spectral_subtraction": u"Suppress high-frequency noise by subtracting the noise floor "
                             u"from the spectrum",
+    "show_processed": u"Show the processed image within the analyzed region in the main "
+                      u"window",
     "physical": u"Display lengths in physical units (e.g., nanometers) instead of pixels",
     "other_colormap": u"Choose any other colormap for the spectrum",
     "fit_color": u"Choose the color of the fitted lines",
@@ -254,9 +257,11 @@ class View(object):
                                 ``choose_colormap()``
                                 for "Other..."; ``choose_fit_color()`` for
                                 "Fitted line..."
-    result menu "Processing"    the options "High-pass filter" and "Spectral
-                                subtraction": ``set_flat_field(bool)``,
-                                ``set_spectral_subtraction(bool)``
+    result menu "Processing"    the options "High-pass filter", "Spectral
+                                subtraction" and "Show processed":
+                                ``set_flat_field(bool)``,
+                                ``set_spectral_subtraction(bool)``,
+                                ``set_show_processed(bool)``
     result menu "Graph"         the options "Show grid", "Show legend" and
                                 "Full range": ``set_show_grid(bool)``,
                                 ``set_show_legend(bool)``,
@@ -559,11 +564,13 @@ class View(object):
         happens."""
         raise NotImplementedError
 
-    def set_processing_options(self, filtered, subtracted):
-        """Check or uncheck the options "High-pass filter" and "Spectral
-        subtraction" of the "Processing" menu of the result window (without
-        notifying the controller).  May be called before the result window
-        exists, in which case nothing happens."""
+    def set_processing_options(self, filtered, subtracted, processed_shown=True):
+        """Check or uncheck the options "High-pass filter", "Spectral
+        subtraction" and "Show processed" of the "Processing" menu of the
+        result window (without notifying the controller).  "Show processed"
+        is disabled while neither correction is on (nothing is processed);
+        it keeps its mark.  May be called before the result window exists,
+        in which case nothing happens."""
         raise NotImplementedError
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):

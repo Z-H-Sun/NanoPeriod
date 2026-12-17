@@ -1931,11 +1931,16 @@ class QtView(View):
         # entry to mark (set_result_options).
         controller = self.controller
         bar = self._result_window.menuBar()
-        # Processing: the two corrections of the analysis, each an option.
+        # Processing: the two corrections of the analysis, each an option,
+        # and below a separator whether the processed region is shown over
+        # the image in the main window.
         processing_menu = bar.addMenu(LABELS["menu_processing"])
         self._processing_actions = {}
         for name, callback in (("high_pass_filter", controller.set_flat_field),
-                               ("spectral_subtraction", controller.set_spectral_subtraction)):
+                               ("spectral_subtraction", controller.set_spectral_subtraction),
+                               ("show_processed", controller.set_show_processed)):
+            if name == "show_processed":
+                processing_menu.addSeparator()
             action = processing_menu.addAction(LABELS[name])
             action.setCheckable(True)
             action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
@@ -2014,11 +2019,13 @@ class QtView(View):
             if menu is not None:
                 menu.aboutToHide.connect(lambda: toolbar.show_menu_hint(None))
 
-    def set_processing_options(self, filtered, subtracted):
+    def set_processing_options(self, filtered, subtracted, processed_shown=True):
         if self._result_window is None:
             return
         self._processing_actions["high_pass_filter"].setChecked(bool(filtered))
         self._processing_actions["spectral_subtraction"].setChecked(bool(subtracted))
+        self._processing_actions["show_processed"].setChecked(bool(processed_shown))
+        self._processing_actions["show_processed"].setEnabled(bool(filtered or subtracted))
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):
         if self._result_window is None:

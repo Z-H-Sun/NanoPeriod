@@ -898,9 +898,11 @@ def test_result_menus(loaded):
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
     assert titles == ["Processing", "Integration", "Scale", "Theme", "Graph"]
     processing = window.menuBar().actions()[0].menu().actions()
-    assert [a.text() for a in processing] == [u"&High-pass filter", u"&Spectral subtraction"]
+    assert [a.text() for a in processing] == [u"&High-pass filter", u"&Spectral subtraction",
+                                              u"", u"Show &processed"]
+    del processing[2]                                               # (the separator)
     assert all(a.isCheckable() for a in processing)
-    assert [a.isChecked() for a in processing] == [False, True]   # the defaults
+    assert [a.isChecked() for a in processing] == [False, True, True]   # the defaults
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
         == ([u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"] if sys.platform == "darwin"
             else [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"])
@@ -1248,7 +1250,7 @@ def test_menu_entries_tell_what_they_do_in_the_toolbar(loaded, qtbot):
             seen.append(label.text())
         menu.aboutToHide.emit()
         assert label.text() == u"plot hint"
-    assert len(seen) == len(set(seen)) == 24      # one hint each, all different
+    assert len(seen) == len(set(seen)) == 25      # one hint each, all different
     toolbar.show_hint(None)
     assert label.text() == toolbar._coordinates
 
@@ -2156,12 +2158,12 @@ def test_corrected_region_is_shown_over_the_analyzed_region(loaded, frame_path):
     picture = panel._region_data
     assert panel.region_image_shown and picture.shape == controller.gray.shape
     drag(panel, (60, 50), (300, 200))
-    assert not panel.region_image_shown
+    assert not panel.region_image_shown and not panel.region_marked
     panel._hot_roi = False                                  # at rest: the usual dashes again
     panel._place_overlay()
     assert panel._roi_outline.get_linestyle() not in ("-", "solid")
     controller.reset_roi()
-    assert panel.region_image_shown and panel._region_data is picture
+    assert panel.region_image_shown and panel._region_data is picture and panel.region_marked
     controller.zoom(RotatedRect.from_bounds(100, 80, 300, 220))
     assert not panel.region_image_shown                     # (the region is a part of it)
     controller.zoom(None)                                   # the whole again: the analyzed region?
@@ -2220,6 +2222,108 @@ def test_processing_menu_switches_the_corrections(loaded):
     subtracted.trigger()                                        # neither: nothing named
     assert view._status.text() == u"Result: " + controller.result.summary() + \
         u", from the primary peak"
+
+
+def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
+    """"Show processed" (below a separator in the "Processing" menu, on by
+    default) shows the corrected region over the image or takes it away.
+    Its picture is made only when it is to be shown: not while the option
+    is off, and never without a correction (it would be the region as it
+    is), while which the entry is disabled."""
+    import spectrum
+    controller, view, panel = loaded
+    made = []
+    original = spectrum.corrected_region
+    monkeypatch.setattr(spectrum, "corrected_region",
+                        lambda *arguments: made.append(1) or original(*arguments))
+    view._analyze.click()
+    shown, subtracted, filtered = (view._processing_actions[name] for name in
+                                   ("show_processed", "spectral_subtraction", "high_pass_filter"))
+    actions = view._result_window.menuBar().actions()[0].menu().actions()
+    assert actions[2].isSeparator() and actions[3] is shown
+    assert controller.show_processed and shown.isChecked()
+    assert panel.region_image_shown and made == [1]
+    shown.trigger()                                             # off: taken away
+    assert not controller.show_processed and not shown.isChecked()
+    assert not panel.region_image_shown
+    # The frame still marks the analyzed region: bold and blue at rest.
+    from matplotlib.colors import to_hex
+    import gui_image_panel
+    panel._hot_roi = False
+    panel._place_overlay()
+    assert panel.region_marked
+    assert to_hex(panel._roi_outline.get_edgecolor()) == gui_image_panel.REGION_IMAGE_COLOR
+    filtered.trigger()                                          # (not made while off)
+    assert made == [1] and not panel.region_image_shown
+    shown.trigger()                                             # on: made now, then kept
+    assert panel.region_image_shown and made == [1, 1]
+    filtered.trigger()
+    assert panel.region_image_shown and made == [1, 1]
+    assert shown.isEnabled()
+    subtracted.trigger()                                        # no correction: nothing to show
+    assert not panel.region_image_shown and made == [1, 1]
+    assert not shown.isEnabled() and shown.isChecked()          # (disabled, with its mark)
+    assert panel.region_marked
+    controller.set_show_processed(False)
+    controller.set_show_processed(True)
+    assert not panel.region_image_shown and made == [1, 1]
+    # A new analysis without a correction, or with the option off, makes none.
+    panel.set_roi(RotatedRect(210, 150, 240, 180, 0.0))
+    controller.analyze()
+    assert not panel.region_image_shown and made == [1, 1]
+    controller.set_show_processed(False)                        # (the entry is disabled)
+    subtracted.trigger()
+    assert shown.isEnabled() and not shown.isChecked()          # (enabled again)
+    panel.set_roi(RotatedRect(200, 150, 240, 180, 0.0))
+    controller.analyze()
+    assert not panel.region_image_shown and made == [1, 1]
+    shown.trigger()
+    assert panel.region_image_shown and made == [1, 1, 1]
+
+
+def test_turned_region_kept_until_the_image_changes(loaded, frame_path, monkeypatch):
+    """A freely turned region is kept as cut out for the analysis, so that
+    switching the corrections does not resample it again; an upright or
+    quarter-turned one is cut out again (a mere view).  The kept region goes
+    once the image changes: Crop switched in the calibration dialog, or
+    another image."""
+    import gui_controller
+    controller, view, panel = loaded
+    cut = []
+    original = gui_controller.roi.extract
+    monkeypatch.setattr(gui_controller.roi, "extract",
+                        lambda *arguments, **options: cut.append(1) or original(*arguments,
+                                                                                **options))
+    for angle, kept in ((30.0, True), (90.0, False), (0.0, False)):
+        panel.set_roi(RotatedRect(210, 150, 200, 150, angle))
+        controller.analyze()
+        assert cut == [1] and (controller._turned_pixels is not None) == kept, angle
+        controller.set_flat_field(True)                     # (needs the region again)
+        controller.set_spectral_subtraction(False)
+        controller.set_spectral_subtraction(True)
+        # (Else cut out again for the filter's pass and its picture, and for
+        # the picture without subtraction.)
+        assert len(cut) == (1 if kept else 4), angle
+        controller.set_flat_field(False)
+        del cut[:]
+    panel.set_roi(RotatedRect(210, 150, 200, 150, 30.0))
+    controller.analyze()
+    pixels = controller._turned_pixels
+    assert pixels is not None and controller._analyzed_pixels() is pixels
+    # Crop off in the calibration dialog (what it hands over): the whole frame.
+    import databar
+    from geometry import Rect
+    height, width = controller.layout.shape
+    assert controller.layout.content != Rect(0, 0, width, height)    # (a panel was cut off)
+    controller._apply_calibration(
+        databar.Layout(controller.layout.shape, controller.layout.panels,
+                       Rect(0, 0, width, height)), controller.calibration)
+    assert controller._turned_pixels is None and controller._analyzed_pixels() is None
+    panel.set_roi(RotatedRect(210, 150, 200, 150, 30.0))
+    controller.analyze()
+    assert controller._turned_pixels is not None
+    assert controller.open_image(frame_path)                # another image
+    assert controller._turned_pixels is None
 
 
 def test_analysis_shows_a_pending_note(loaded, monkeypatch, qtbot):

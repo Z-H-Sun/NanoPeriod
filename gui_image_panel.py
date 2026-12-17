@@ -132,9 +132,9 @@ OUTLINE_MARGIN_POINTS = 0.5 * (HANDLE_SIZE + HANDLE_EDGE) + OUTLINE_SPARE_POINTS
 BACKGROUND = "#2e2e2e"
 HOT_COLOR = "#ffb000"               # under the pointer or being dragged
 HOT_BORDER = "#101010"
-#: A region's frame at rest while the corrected region is shown on it
-#: (ImagePanel.show_region_image): bold in this blue, without handles, like
-#: the scalebar's box in the calibration dialog; hot, it is as always.
+#: A region's frame at rest while it is marked as the analyzed region
+#: (ImagePanel.mark_region): bold in this blue, without handles, like the
+#: scalebar's box in the calibration dialog; hot, it is as always.
 REGION_IMAGE_COLOR = "#2f80ff"
 QUIET_COLOR = "#000000"             # otherwise: black dashes ...
 QUIET_BORDER = "#ffffff"            # ... on a white line
@@ -331,6 +331,7 @@ class ImagePanel(object):
         self._image = None
         # The picture over a region (show_region_image), what it shows and where.
         self._region_image = self._region_data = self._region_rect = None
+        self._region_marked = False         # the frame as the analyzed region's (mark_region)
         self._overlay = []
         self._background = None
         self._overlay_box = None            # where the outlines were last drawn (display)
@@ -395,6 +396,7 @@ class ImagePanel(object):
         height, width = gray.shape[:2]
         self.ax.clear()
         self._region_image = self._region_data = self._region_rect = None
+        self._region_marked = False
         self.ax.set_axis_off()
         self._image = self.ax.imshow(gray, cmap="gray", vmin=limits[0], vmax=limits[1],
                                      extent=(0, width, height, 0), zorder=0)
@@ -452,8 +454,7 @@ class ImagePanel(object):
         """Show *data*, an upright picture of a region as :func:`roi.extract`
         cuts it out (row 0 along the region's top side), over the image on the
         region *rect* (in the coordinates of the image shown, turned with it),
-        in gray between the levels *limits*.  While it is shown, the region's
-        frame at rest is :data:`REGION_IMAGE_COLOR`.  The same picture on
+        in gray between the levels *limits*.  The same picture on
         the same region again only takes the new *limits*.  It goes with
         :meth:`hide_region_image` or another image (:meth:`show_image`)."""
         if self._image is None:
@@ -498,6 +499,19 @@ class ImagePanel(object):
         if redraw:
             self._background = None
             self.canvas.draw_idle()
+
+    def mark_region(self, marked):
+        """Draw the region's frame at rest as the analyzed region's (bold, in
+        :data:`REGION_IMAGE_COLOR`, without handles) or as usual."""
+        marked = bool(marked)
+        if marked != self._region_marked:
+            self._region_marked = marked
+            self._refresh()
+
+    @property
+    def region_marked(self):
+        """Whether the region's frame is marked (:meth:`mark_region`)."""
+        return self._region_marked
 
     @property
     def region_image_shown(self):
@@ -583,6 +597,7 @@ class ImagePanel(object):
         self.ruler = None
         self._image = None
         self._region_image = self._region_data = self._region_rect = None
+        self._region_marked = False
         self._overlay = []
         self._background = None
         self._overlay_box = None
@@ -829,9 +844,9 @@ class ImagePanel(object):
         """Put the outline artists where the region and the line are, in the
         style that fits their state."""
         style = self._style_outline
-        # Over the corrected region the frame at rest is bold and blue, as if
-        # hot but without the handles and the mark.
-        marked = self._region_image is not None and not self._hot_roi
+        # The analyzed region's frame at rest is bold and blue, as if hot
+        # but without the handles and the mark.
+        marked = self._region_marked and not self._hot_roi
         bold = self._hot_roi or marked
         border, color = style(self._roi_border, self._roi_outline, self._roi_handles,
                               self._roi_mark, bold)

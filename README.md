@@ -56,7 +56,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only); on by default |
 | **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region is shown as the analysis corrected it (flat field, spectral subtraction), in gray over the image, with a blue frame without handles, until the region or the image changes; the status line names the corrections applied. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region gets a blue frame without handles until the region or the image changes, with the region as the analysis corrected it (flat field, spectral subtraction) in gray over the image inside it (Show processed in the Processing menu; not if neither correction is on); the status line names the corrections applied. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -151,6 +151,7 @@ menus have no such letters.)
 |---|---|---|
 | **Processing** | High-pass filter (an option, off by default) | flat-field the region before the FFT: subtract a Gaussian blur of twice the spacing that a first pass found, which removes the rise towards zero frequency; peaks below half the first pass's frequency, which the filter makes of that rise, are ignored, and the fit starts at a quarter of it at the lowest. It also removes real slow variations (film thickness, domain density) |
 | | **Spectral subtraction** (an option, on by default) | subtract the noise floor (white detector noise, measured above 0.4 cycles/px) from the profile and the 2D spectrum |
+| | **Show processed** (an option, on by default, below a separator) | show the processed image within the analyzed region in the main window; disabled while neither correction above is on |
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
@@ -270,6 +271,7 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 | Option | Menu | Meaning |
 |---|---|---|
 | `--filter`, `--no-subtraction` | Processing | switch the high-pass filter on; switch the spectral subtraction off |
+| `--no-processed` | Processing | do not show the processed image within the analyzed region in the main window ("Show processed" off; no effect with `--no-gui`) |
 | `--integration N` | Integration | fit the Gaussian to k^N I(k), N = 0 (default) to 3 |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
 | `--pixel` | Scale | results in pixels ("Physical unit" off) |
