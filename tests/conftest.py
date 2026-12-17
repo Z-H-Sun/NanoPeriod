@@ -5,12 +5,14 @@
   put on the import path.
 * Qt is told to render off-screen unless the caller chose a platform, so the
   suite runs on machines without a display and never pops up windows.
-* ``samples`` gives access to the real micrographs in ``artifacts/`` when they
-  are present; tests that need them are skipped otherwise, because that
-  folder is deliberately not part of the repository.
+* ``sample`` and ``lossy_sample`` give access to the real micrographs in
+  ``artifacts/`` when they are present, with what is known about them
+  (``artifacts/samples.json``); tests that need them are skipped otherwise,
+  because that folder is deliberately not part of the repository.
 """
 
-import glob
+import io
+import json
 import os
 import sys
 
@@ -42,57 +44,67 @@ if "PYTEST_QT_API" not in os.environ:
 
 SAMPLE_DIR = os.path.join(ROOT, "artifacts")
 
+#: The real micrographs in ``artifacts/`` and what is known about them, read
+#: from ``artifacts/samples.json``, which is not part of the repository either
+#: (empty without it: the tests that need them are skipped).  It holds
+#: ``{"known": {file name: entry}, "lossy": {file name: entry}}``, each entry
+#: with the scale-bar label (``"label"``), the bar length in px
+#: (``"bar_pixels"``) and the first row of the annotation panel
+#: (``"panel_row"``); a known sample also has the pixel size in nm/px from its
+#: metadata (``"nm_per_pixel"``) and may have its reference spacing and SD in
+#: nm (``"spacing"``, ``"spacing_sd"``).  ``"note"`` says what makes a sample
+#: special.
+SAMPLE_LIST = os.path.join(SAMPLE_DIR, "samples.json")
+
+
+def _load_samples():
+    try:
+        with io.open(SAMPLE_LIST, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError):
+        return {}, {}
+    return data.get("known", {}), data.get("lossy", {})
+
+
+_KNOWN, _LOSSY = _load_samples()
+
 #: file name -> (pixel size in nm/px from the metadata, scale-bar label,
 #: bar length in px, first row of the annotation panel)
-KNOWN_SAMPLES = {
-    "IrPS-40-1001.tif": (1.860833, "100 nm", 54.0, 702),
-    "Pt100PS25-1-75-c40o30-2.tif": (4.164574, "200 nm", 48.0, 698),
-    "Pt100PS25-1-75-c40o30-1.tif": (11.53677, u"1 µm", 87.0, 698),
-    "69oldthin-5.tif": (0.8175283, "300 nm", 368.0, 2762),
-    # A cross-section with a measurement label drawn onto the micrograph,
-    # which must not be mistaken for an annotation panel.
-    "R140-3-60-xs-c8o32-0.tif": (2.314497, "100 nm", 43.0, 691),
-}
+KNOWN_SAMPLES = dict((name, (entry["nm_per_pixel"], entry["label"], entry["bar_pixels"],
+                             entry["panel_row"])) for name, entry in _KNOWN.items())
 
-
-def sample_paths():
-    return sorted(path for path in glob.glob(os.path.join(SAMPLE_DIR, "*.tif"))
-                  if os.path.basename(path) in KNOWN_SAMPLES)
-
-
-@pytest.fixture(params=sorted(KNOWN_SAMPLES))
-def sample(request):
-    """Path and known facts of one real sample image (skipped if absent)."""
-    path = os.path.join(SAMPLE_DIR, request.param)
-    if not os.path.exists(path):
-        pytest.skip("sample image %s is not available" % request.param)
-    return (path,) + KNOWN_SAMPLES[request.param]
-
+#: file name -> (spacing, its SD) in nm, the reference values of the analysis
+#: of the whole micrograph, for the known samples that have them.
+SAMPLE_SPACINGS = dict((name, (entry["spacing"], entry["spacing_sd"]))
+                       for name, entry in _KNOWN.items() if "spacing" in entry)
 
 #: Samples that went through JPEG on the way (8 x 8 block artefacts, panel
-#: background 250..255 instead of 255); all but the last have no metadata.
+#: background 250..255 instead of 255), mostly without metadata.
 #: file name -> (scale-bar label, bar length in px, first row of the panel)
-LOSSY_SAMPLES = {
-    "Au100PS15-DCM1.tif": ("100 nm", 45.0, 702),
-    "Au50PS8-DCM1.tif": ("100 nm", 90.0, 702),
-    "Picture1.tif": ("100 nm", 90.0, 702),
-    "Pt100PS25-CF1-2.tif": ("100 nm", 54.0, 702),
-    "Pt100PS25-CF1-3.tif": ("100 nm", 90.0, 702),
-    "Pt40PS10-CF1.tif": ("100 nm", 45.0, 702),
-    "Pt40PS10-CF1-xs.tif": ("100 nm", 90.0, 702),
-    # A cross-section whose smooth, bright top must not pass as a panel.
-    "Pt40PS10-DCM1-xs.tif": ("50 nm", 67.0, 702),
-    "Pt40PS10-DCM5.tif": ("100 nm", 45.0, 702),
-}
+LOSSY_SAMPLES = dict((name, (entry["label"], entry["bar_pixels"], entry["panel_row"]))
+                     for name, entry in _LOSSY.items())
 
 
-@pytest.fixture(params=sorted(LOSSY_SAMPLES))
+def _sample_path(name):
+    """The path of the sample image *name*, or a skip if there is none."""
+    if name is None:
+        pytest.skip("no list of sample images (artifacts/samples.json)")
+    path = os.path.join(SAMPLE_DIR, name)
+    if not os.path.exists(path):
+        pytest.skip("sample image %s is not available" % name)
+    return path
+
+
+@pytest.fixture(params=sorted(KNOWN_SAMPLES) or [None])
+def sample(request):
+    """Path and known facts of one real sample image (skipped if absent)."""
+    return (_sample_path(request.param),) + KNOWN_SAMPLES[request.param]
+
+
+@pytest.fixture(params=sorted(LOSSY_SAMPLES) or [None])
 def lossy_sample(request):
     """Path and known facts of one lossily compressed sample (skipped if absent)."""
-    path = os.path.join(SAMPLE_DIR, request.param)
-    if not os.path.exists(path):
-        pytest.skip("sample image %s is not available" % request.param)
-    return (path,) + LOSSY_SAMPLES[request.param]
+    return (_sample_path(request.param),) + LOSSY_SAMPLES[request.param]
 
 
 @pytest.fixture(autouse=True)

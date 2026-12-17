@@ -48,9 +48,10 @@ import numpy as np
 from matplotlib import font_manager, patheffects
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
+from matplotlib.text import Annotation
 from matplotlib.textpath import TextToPath
 from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocator
-from matplotlib.transforms import Bbox, ScaledTranslation
+from matplotlib.transforms import Bbox, IdentityTransform, ScaledTranslation
 
 import units
 from compat import (constrained_figure, font_key, get_colormap, keep_drawn_layout,
@@ -231,6 +232,9 @@ LEGEND_LINE = 15.0
 #: gap between the two, in points.
 TITLE_AND_LEGEND_INCHES = 2.75
 TITLE_LEGEND_GAP = 6.0
+#: The heading above the plots keeps at least this distance (points) from the
+#: title of the profile on its line; its file name is shortened for that.
+HEADING_GAP = 12.0
 #: The legend of the profile: its rough size in inches (width, height) and its
 #: spacing, normally and in a plot too small for that (less than LEGEND_ROOM
 #: times the legend in either direction).
@@ -934,6 +938,89 @@ def heading(result, name=None):
     return u"%s: %s" % (name, text) if name else text
 
 
+def _middle_cut(name, kept):
+    """*name* with only *kept* of its characters, an ellipsis in their place
+    in the middle (one character more before it than after it for an odd
+    number): file names often differ only towards their end."""
+    if kept >= len(name):
+        return name
+    start = (kept + 1) // 2
+    return name[:start] + u"\u2026" + name[len(name) - (kept - start):]
+
+
+class _Heading(Annotation):
+    """The heading above the plots (see :func:`draw_result`), ``"name:
+    result"`` as :func:`heading` writes it, with the name shortened in the
+    middle (``"sample-B\u2026-01.tif"``, see :func:`_middle_cut`) where the
+    whole heading would come closer than :data:`HEADING_GAP` to the title of
+    the profile, further right on its line.  The result itself is never
+    shortened.
+
+    It is fitted whenever it is drawn, with the renderer of that drawing:
+    at any size of the figure and in any font, without a second drawing (the
+    heading takes no part in the layout, so its text changes nothing else).
+    """
+
+    #: Fits remembered at most (one for each room, font and resolution); with
+    #: one more, the oldest goes.
+    FITS = 64
+
+    def __init__(self, name, result_text, title, *args, **kwargs):
+        self._name = name or u""
+        self._result_text = result_text
+        self._title = title                     # the title of the profile (Text)
+        self._fits = {}                         # (room, font, dpi) -> text
+        super(_Heading, self).__init__(self._with_name(len(self._name)), *args, **kwargs)
+
+    def _with_name(self, kept):
+        """The heading with *kept* characters of the name."""
+        if not self._name:
+            return self._result_text
+        return u"%s: %s" % (_middle_cut(self._name, kept), self._result_text)
+
+    def draw(self, renderer):
+        if self.get_visible() and self._name:
+            self.set_text(self._fitted(renderer))
+        super(_Heading, self).draw(renderer)
+
+    def _fitted(self, renderer):
+        """The heading with as much of the name as fits."""
+        whole = self._with_name(len(self._name))
+        self.set_text(whole)
+        left = self.get_window_extent(renderer).x0      # (aligned left: any text)
+        room = (self._title.get_window_extent(renderer).x0 - left
+                - renderer.points_to_pixels(HEADING_GAP))
+        key = (room, font_key(self.get_fontproperties()), renderer.points_to_pixels(72.0))
+        if key in self._fits:
+            return self._fits[key]
+
+        def fits(kept):
+            self.set_text(self._with_name(kept))
+            return self.get_window_extent(renderer).width <= room
+
+        if fits(len(self._name)):
+            text = whole
+        else:
+            # The most characters that fit (none if not even the ellipsis
+            # does), by bisection: some log2(length) measurements, a few
+            # milliseconds even for a very long name, and only for a room
+            # not met before.
+            low, high = 0, len(self._name) - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if fits(middle):
+                    low = middle
+                else:
+                    high = middle - 1
+            text = self._with_name(low)
+        if len(self._fits) >= self.FITS:
+            # The oldest goes: dicts keep the order of insertion (a rule
+            # since Python 3.7, and so in CPython 3.6 already).
+            del self._fits[next(iter(self._fits))]
+        self._fits[key] = text
+        return text
+
+
 def adapt_layout(figure, settle=True):
     """Adapt a result figure to its size.  Call this again whenever the
     figure has changed its size.
@@ -1256,7 +1343,6 @@ def note_picture(title, text=None, dpi=100.0, scheme=None):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.patches import FancyBboxPatch
-    from matplotlib.transforms import IdentityTransform
 
     figure = Figure(dpi=dpi)
     FigureCanvasAgg(figure)
@@ -1460,10 +1546,14 @@ def draw_result(figure, result, title=None, scale=DEFAULT_SCALE, colormap=DEFAUL
             line.get_text(), line.get_fontproperties(), False)[2]
         return Bbox.from_bounds(box.x0, box.y0 + descent, box.width, 1.0)
 
-    text = profile_axes.annotate(heading(result, title), xy=(LAYOUT_PADS["w_pad"], 0.0),
-                                 xycoords=(figure.dpi_scale_trans, baseline),
-                                 ha="left", va="baseline", color=colors["ink"], fontsize=TITLE_SIZE,
-                                 annotation_clip=False)
+    # (What Axes.annotate does, with a heading that fits itself to its line.)
+    text = _Heading(title, heading(result), line, xy=(LAYOUT_PADS["w_pad"], 0.0),
+                    xycoords=(figure.dpi_scale_trans, baseline),
+                    ha="left", va="baseline", color=colors["ink"], fontsize=TITLE_SIZE,
+                    annotation_clip=False)
+    text.set_transform(IdentityTransform())
+    profile_axes.add_artist(text)
+    text.set_clip_on(False)                     # (add_artist clips to the plot)
     text.set_in_layout(False)
     figure.nanoperiod_heading = text
     adapt_layout(figure)

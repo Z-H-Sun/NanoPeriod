@@ -452,6 +452,15 @@ class _LazyCanvas(qt.FigureCanvas):
             return None
 
     def resizeEvent(self, event):
+        if self._picture is None and event.size() == event.oldSize():
+            # Not a new size of the window but Matplotlib's own resize to the
+            # same size, for a new pixel ratio (another screen; with
+            # Matplotlib before 3.5 also at the first painting, until which
+            # it ignores resizes): no dragging to wait for, so at once,
+            # rather than with "Pending redraw..." over the note of the
+            # analysis in a result window just shown.
+            super(_LazyCanvas, self).resizeEvent(event)
+            return
         if self._picture is None:
             self._picture = self._last_picture()
         if self._picture is None:

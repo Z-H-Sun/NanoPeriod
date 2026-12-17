@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Fourier analysis on textures whose spectrum is known by construction."""
 
+import os
+
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -456,10 +458,9 @@ def test_real_sample_spacing(sample):
     """Regression values for the sample micrographs (whole micrograph)."""
     import databar
     from sem_image import SEMImage
+    from conftest import SAMPLE_SPACINGS
     path, nm_per_pixel = sample[0], sample[1]
-    expected = {"IrPS-40-1001.tif": (30.03, 6.08), "Pt100PS25-1-75-c40o30-2.tif": (55.73, 11.06),
-                "Pt100PS25-1-75-c40o30-1.tif": (59.17, 14.93),
-                "69oldthin-5.tif": (17.53, 0.16)}.get(path.replace("\\", "/").split("/")[-1])
+    expected = SAMPLE_SPACINGS.get(os.path.basename(path))
     if expected is None:
         pytest.skip("no reference spacing for this sample (not a periodic pattern)")
     image = SEMImage.load(path)
@@ -502,6 +503,46 @@ def test_weighting_refits_the_same_peak():
             spectrum.analyze(image, 2.0, weighting=bad)
         with pytest.raises(ValueError):
             plain.reweighted(bad)
+
+
+def test_long_file_name_shortened_in_the_middle():
+    """A heading that would run into the title of the profile keeps the
+    result whole and shortens the file name in the middle, keeping its start
+    and its end; at a larger width it is whole again.  The fit follows every
+    drawing (any width)."""
+    image = synthetic.ring_texture((200, 200), 0.08, 0.008, seed=10)
+    result = spectrum.analyze(image, 2.5)
+    name = u"sample-B-overview-0042-region-north-" + u"x" * 40 + u"-site-1.tif"
+    figure = plotting.result_figure(result, title=name)
+    FigureCanvasAgg(figure)
+    title = figure.nanoperiod_axes[1].nanoperiod_title
+    heading = figure.nanoperiod_heading
+    whole = u"%s: %s" % (name, plotting.heading(result))
+
+    def check(width):
+        figure.set_size_inches(width, 4.9)
+        plotting.adapt_layout(figure)
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        gap = renderer.points_to_pixels(plotting.HEADING_GAP)
+        assert heading.get_window_extent(renderer).x1 + gap <= title.get_window_extent(renderer).x0
+        return heading.get_text()
+
+    text = check(8.0)
+    shown, rest = text.split(u": ", 1)
+    assert rest == plotting.heading(result)
+    start, end = shown.split(u"\u2026")
+    assert name.startswith(start) and name.endswith(end) and end.endswith(u"-1.tif")
+    assert len(start) - len(end) in (0, 1)
+    assert check(40.0) == whole
+    assert check(8.0) == text                   # the same again at the same width
+    narrower = check(6.5)
+    assert len(narrower) < len(text)
+    # (Pieces of a name: the ellipsis takes the place of what is cut out.)
+    assert plotting._middle_cut(u"abcdefg", 4) == u"ab\u2026fg"
+    assert plotting._middle_cut(u"abcdefg", 3) == u"ab\u2026g"
+    assert plotting._middle_cut(u"abcdefg", 0) == u"\u2026"
+    assert plotting._middle_cut(u"abc", 3) == u"abc"
 
 
 def test_profile_readout_at_zero_frequency():

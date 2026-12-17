@@ -2015,6 +2015,23 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
     assert figure.get_axes()[1].get_xscale() == "log"
 
 
+def test_matplotlibs_own_resize_is_not_delayed(loaded, qtbot):
+    """A resize to the same size (Matplotlib's own, for a new pixel ratio, and
+    with Matplotlib before 3.5 at the first painting) resizes the figure at
+    once: no stretched picture with "Pending redraw...", as for a window
+    being resized."""
+    from gui_qt import QtGui
+    from compat import pixel_ratio
+    controller, view, panel = loaded
+    canvas = show_result(view, qtbot)
+    canvas.figure.dpi = 1.25 * canvas.figure.dpi     # as Matplotlib does for a new pixel ratio
+    canvas.resizeEvent(QtGui.QResizeEvent(canvas.size(), canvas.size()))
+    assert canvas._picture is None
+    expected = (canvas.width() * pixel_ratio(canvas) / canvas.figure.dpi,
+                canvas.height() * pixel_ratio(canvas) / canvas.figure.dpi)
+    assert tuple(canvas.figure.get_size_inches()) == pytest.approx(expected)
+
+
 def test_resizing_on_after_the_size_settled(loaded, qtbot):
     """The size settles while the window is still being resized (the button
     held at the smallest size, say), and the resize goes on before the
