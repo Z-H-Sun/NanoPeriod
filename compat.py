@@ -15,7 +15,8 @@ from PIL import Image
 __all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
            "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
            "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
-           "set_canvas_cursor", "drop_pending_draw", "font_key", "picture_size"]
+           "set_canvas_cursor", "drop_pending_draw", "font_key", "picture_size",
+           "toolbar_label", "set_toolbar_label"]
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +226,21 @@ def drop_pending_draw(canvas):
     for a canvas or a Matplotlib release without it.)"""
     if hasattr(canvas, "_draw_pending"):
         canvas._draw_pending = False
+
+
+def toolbar_label(toolbar):
+    """The label in which Matplotlib's Qt toolbar writes its messages (the
+    coordinates of the pointer), or ``None``: a toolbar made without
+    coordinates, or a Matplotlib release that keeps it elsewhere.
+    (``locLabel`` is not documented, but the same from Matplotlib 2 on.)"""
+    return getattr(toolbar, "locLabel", None)
+
+
+def set_toolbar_label(toolbar, label):
+    """Have Matplotlib's Qt toolbar write its messages into *label* from now
+    on, in place of the label of :func:`toolbar_label` (its ``set_message``
+    writes into ``locLabel``)."""
+    toolbar.locLabel = label
 
 
 def font_key(font):

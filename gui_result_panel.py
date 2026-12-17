@@ -22,6 +22,14 @@ Shift+wheel there, or a         move the color range up (away from the user)
 sideways scroll                 or down by :data:`RANGE_SHIFT` of its width
 ==============================  =============================================
 
+What a click or the wheel would do is also written in the line of the
+toolbar that otherwise shows the coordinates of the pointer
+(:meth:`gui_base.View.set_result_hint`): over a part or a legend entry
+:data:`HIDE_HINTS` or :data:`SHOW_HINTS`, over the marker of a peak
+:data:`PEAK_HINT`, over the color bar :data:`COLOR_BAR_HINT`.  Over the
+spectrum itself the coordinates stay, and the second line, which tells the
+value under the pointer, ends with a hint at the wheel (:data:`SPECTRUM_VALUE`).
+
 The dotted line at the peak position and the shaded band of one standard
 deviation around it are one part: they disappear and return together.  The
 legends stay complete, so that the entry of a hidden part stays where it can
@@ -76,7 +84,9 @@ import plotting
 from compat import legend_handles, pixel_ratio, set_canvas_cursor
 from gui_base import shift_from_event
 
-__all__ = ["ResultPanel", "PICK_PIXELS", "CLICK_PIXELS", "RANGE_ZOOM", "RANGE_NARROWEST", "RANGE_SHIFT"]
+__all__ = ["ResultPanel", "PICK_PIXELS", "CLICK_PIXELS", "RANGE_ZOOM", "RANGE_NARROWEST",
+           "RANGE_SHIFT", "HIDE_HINTS", "SHOW_HINTS", "PEAK_HINT", "COLOR_BAR_HINT",
+           "SPECTRUM_VALUE"]
 
 #: How close (in screen pixels) the pointer must be to a line to grab it.
 PICK_PIXELS = 6
@@ -95,6 +105,31 @@ RANGE_NARROWEST = 0.25
 
 #: One notch of Shift+wheel moves the color range by this fraction of its width.
 RANGE_SHIFT = 0.1
+
+#: What a click does, shown instead of the coordinates while the pointer is
+#: over a part of the fit (:data:`plotting.FIT_PARTS`) or its legend entry.
+HIDE_HINTS = {
+    "circle": u"Click to hide the peak position",
+    "fit": u"Click to hide the Gaussian fit",
+    "center": u"Click to hide the peak position and SD band",
+    "baseline": u"Click to hide the fit baseline",
+}
+#: The same for the legend entry of a part that is hidden.
+SHOW_HINTS = {
+    "circle": u"Click to show the peak position",
+    "fit": u"Click to show the Gaussian fit",
+    "center": u"Click to show the peak position and SD band",
+    "baseline": u"Click to show the fit baseline",
+}
+#: Shown over the marker of a peak that is not fitted.
+PEAK_HINT = u"Click to fit this peak instead"
+#: Shown over the color bar of the spectrum.
+COLOR_BAR_HINT = u"Scroll to narrow or widen the color range, Shift+scroll to move the range"
+#: The second line of the coordinates over the spectrum: the value under the
+#: pointer (log10 power, as on the color bar; signed, with three significant
+#: digits as the coordinates, see :func:`plotting.draw_spectrum`) and what the
+#: wheel does there.
+SPECTRUM_VALUE = u"log₁₀ power = %+#.3g   Scroll to change the color range"
 
 
 def _segments(line):
@@ -122,6 +157,12 @@ def _distance_to(segments, x, y):
     # Position of the nearest point on each segment, as a fraction of it.
     along = np.clip((dx * step[:, 0] + dy * step[:, 1]) / length2, 0.0, 1.0)
     return float(np.hypot(dx - along * step[:, 0], dy - along * step[:, 1]).min())
+
+
+def _spectrum_value(value):
+    """The second line of the coordinates over the spectrum, for the
+    *value* (log10 power) under the pointer: see :data:`SPECTRUM_VALUE`."""
+    return SPECTRUM_VALUE % value
 
 
 def _distance(line, x, y):
@@ -168,6 +209,7 @@ class ResultPanel(object):
         self._wheel_move = False            # whether that fraction moves the range
         self._widest = None                 # the color range first drawn: (low, high)
         self._spectrum = None               # the spectrum (array) it belongs to
+        self._hint = None                   # what set_result_hint was last told
 
     def attach(self, canvas):
         """Listen to the mouse on *canvas*, which shows the figure."""
@@ -291,6 +333,9 @@ class ResultPanel(object):
         image = self._image()
         self._widest = tuple(float(value) for value in image.get_clim()) \
             if image is not None else None
+        if image is not None:
+            # (Matplotlib's toolbar writes this below the coordinates.)
+            image.format_cursor_data = _spectrum_value
         if self._widest is not None:
             low, high = self._widest
             plotting.steady_colorbar_ticks(self.figure.nanoperiod_spectrum[1],
@@ -312,6 +357,7 @@ class ResultPanel(object):
             delattr(self.figure, key)
         self._targets = self._background = self._bar_box = None
         self._spectrum = self._widest = None
+        self._show_hint(None)               # nothing to click any more
         if self.canvas is not None:
             self.canvas.draw()
 
@@ -524,20 +570,51 @@ class ResultPanel(object):
         self._hand = hand
         set_canvas_cursor(self.canvas, cursors.HAND if hand else otherwise)
 
+    def hint_at(self, x, y, target=None):
+        """What the line of the toolbar should say instead of the coordinates
+        with the pointer at the display position ``(x, y)``, or ``None`` for
+        the coordinates (see the module docstring).  *target* is
+        :meth:`target_at` there, if already known."""
+        if target is None:
+            target = self.target_at(x, y)
+        if target is None:
+            image, bar = getattr(self.figure, "nanoperiod_spectrum", (None, None))
+            if bar is not None and bar.ax.bbox.contains(x, y):
+                return COLOR_BAR_HINT
+            return None
+        if isinstance(target, str):
+            return SHOW_HINTS[target] if target in self.hidden else HIDE_HINTS[target]
+        return PEAK_HINT
+
+    def _show_hint(self, text):
+        """Hand *text* (``None``: the coordinates again) to the view, if it
+        is new."""
+        if text == self._hint:
+            return
+        self._hint = text
+        show = getattr(self.view, "set_result_hint", None)
+        if show is not None:
+            show(text)
+
     def _on_motion(self, event):
         if self.canvas is None:
             return
         if self._busy():
             if self._click is not None or getattr(event, "button", None) is not None:
-                return                          # the tool is dragging: its cursor
+                self._show_hint(None)           # the tool is dragging: its cursor
+                return
             # The toolbar only sets its cursor when it thinks it has changed,
             # so after the hand it has to be put back here.
-            hand = self.target_at(event.x, event.y) is not None
+            target = self.target_at(event.x, event.y)
+            hand = target is not None
             self._set_hand(hand, force=hand, otherwise=self._tool_cursor(event))
+            self._show_hint(self.hint_at(event.x, event.y, target))
             return
-        hand = self.target_at(event.x, event.y) is not None
+        target = self.target_at(event.x, event.y)
+        hand = target is not None
         # Re-assert the hand on every move: a redraw may have taken it away.
         self._set_hand(hand, force=hand)
+        self._show_hint(self.hint_at(event.x, event.y, target))
 
     def _on_press(self, event):
         if self.canvas is None or event.button not in (1, 3):
@@ -577,8 +654,9 @@ class ResultPanel(object):
         # A line that has just been hidden can no longer be clicked here; a
         # legend entry still can.
         otherwise = self._tool_cursor(event) if self._busy() else cursors.POINTER
-        self._set_hand(self.target_at(event.x, event.y) is not None, force=True,
-                       otherwise=otherwise)
+        target = self.target_at(event.x, event.y)
+        self._set_hand(target is not None, force=True, otherwise=otherwise)
+        self._show_hint(self.hint_at(event.x, event.y, target))
 
     def _on_scroll(self, event):
         """The mouse wheel: change the color range by whole notches (see the
@@ -603,5 +681,6 @@ class ResultPanel(object):
 
     def _on_leave(self, event):
         self._wheel = 0.0
+        self._show_hint(None)
         if self.canvas is not None and not self._busy():
             self._set_hand(False)

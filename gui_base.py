@@ -33,7 +33,8 @@ from importlib import import_module
 from compat import pixel_ratio
 
 __all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
-           "LABELS", "View",
+           "LABELS", "MENU_HINTS", "WEIGHTING_HINTS", "SCALE_HINTS", "SCHEME_HINTS",
+           "COLORMAP_HINTS", "COLORMAP_HINT_NOTE", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
 
 #: Cursor shapes a view must be able to show (see :meth:`View.set_cursor`).
@@ -106,6 +107,56 @@ SCHEME_CHOICES = (("light", u"&Light"), ("dark", u"D&ark"))
 #: follow the scheme of the figure.
 COLORMAP_CHOICES = (("Default", u"&Default"), ("Grayscale", u"&Grayscale"),
                     ("Viridis", u"&Viridis"), ("Inferno", u"&Inferno"))
+
+#: What the entries of the result window's menus do, shown in the line of its
+#: toolbar that otherwise shows the coordinates of the pointer, while the
+#: pointer is on an entry (as the hints over the plots, see
+#: ``gui_result_panel``): by name in :data:`LABELS`.  An option that can be
+#: switched on and off says what it does when it is on.
+MENU_HINTS = {
+    "high_pass_filter": u"Flat-field the image by removing slow variations of the background "
+                        u"brightness with a Gaussian high-pass filter",
+    "spectral_subtraction": u"Suppress high-frequency noise by subtracting the noise floor "
+                            u"from the spectrum",
+    "physical": u"Display lengths in physical units (e.g., nanometers) instead of pixels",
+    "other_colormap": u"Choose any other colormap for the spectrum",
+    "fit_color": u"Choose the color of the fitted lines",
+    "show_grid": u"Show grid lines in the profile",
+    "show_legend": u"Show the legends in the plots",
+    "full_range": u"Show all frequencies up to the Nyquist limit instead of the "
+                  u"neighborhood of the peak",
+    "font": u"Choose the font of the plots",
+    "save_spectrum": u"Save the power spectrum as binary data (NPZ) or a picture (PNG or SVG)",
+    "save_profile": u"Save the azimuthal profile as a table (CSV or TSV) or a picture (PNG or SVG)",
+}
+#: The same for the single-choice menus, by value (as in the choices above).
+WEIGHTING_HINTS = {
+    0: u"Fit the Gaussian to I(k) and plot the I(k) profile vs k",
+    1: u"Fit the Gaussian to kI(k) and plot the kI(k) profile vs k",
+    2: u"Fit the Gaussian to k\u00b2I(k) and plot the k\u00b2I(k) profile vs k",
+    3: u"Fit the Gaussian to k\u00b3I(k) and plot the k\u00b3I(k) profile vs k",
+}
+SCALE_HINTS = {
+    "log-log": u"Plot the profile in logarithmic power and frequency scales",
+    "log-linear": u"Plot the profile in a logarithmic power scale and a linear frequency scale",
+    "linear-linear": u"Plot the profile in linear power and frequency scales",
+}
+SCHEME_HINTS = {
+    "light": u"Use a light theme for the plots",
+    "dark": u"Use a dark theme for the plots\nThis may not be a good option for saving a "
+            u"publication-style figure on a white background",
+}
+#: The colors of the light theme, from weak power to strong (see
+#: ``plotting.PRESET_COLORMAPS``); each is followed by :data:`COLORMAP_HINT_NOTE`.
+COLORMAP_HINTS = {
+    "Default": u"Color the spectrum in shades of blue",
+    "Grayscale": u"Color the spectrum in shades of gray",
+    "Viridis": u"Color the spectrum from yellow through teal to dark purple",
+    "Inferno": u"Color the spectrum from yellow through red to black",
+}
+#: The second line of each hint of :data:`COLORMAP_HINTS`: the dark theme
+#: reverses the colors (weak power dark, like its background).
+COLORMAP_HINT_NOTE = u"\nIn the dark theme the colors run the other way"
 
 
 class BackendUnavailable(RuntimeError):
@@ -489,6 +540,12 @@ class View(object):
         "Pending redraw..." instead, by itself.)  May be called before the
         result window exists, in which case nothing happens."""
         raise NotImplementedError
+
+    def set_result_hint(self, text):
+        """Show *text* (what a click or the wheel would do where the pointer
+        is) instead of the coordinates of the pointer in the toolbar of the
+        result window, until it is replaced; ``None`` brings the coordinates
+        back.  A toolkit without such a line may leave this out."""
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
                            physical_available=True, scheme=None):

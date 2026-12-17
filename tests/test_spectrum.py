@@ -445,8 +445,11 @@ def test_result_figure(tmp_path):
         assert box.y0 > above.y1                                 # clear of "Power spectrum"
         # Hovering reports frequency and spacing in physical units.
         text = axes[1].format_coord(result.fit.center / result.length_unit[1], 1.0)
-        assert "1/k = %s" % ("%.4g" % result.spacing)[:4] in text and unit in text
-        assert axes[0].format_coord(0.0, 0.0).startswith("k = (0, 0) %s" % unit)
+        assert "1/k = %s" % ("%#.3g" % result.spacing)[:3] in text and unit in text
+        # Fixed widths: three significant digits, signed where negative values
+        # occur; "NaN" for the spacing at k = 0.
+        assert axes[0].format_coord(0.0, 0.0) == u"k = (+0.00, +0.00) %s⁻¹   |k| = 0.00   " \
+            u"1/k = NaN %s" % (unit, unit)
 
 
 def test_real_sample_spacing(sample):
@@ -499,6 +502,19 @@ def test_weighting_refits_the_same_peak():
             spectrum.analyze(image, 2.0, weighting=bad)
         with pytest.raises(ValueError):
             plain.reweighted(bad)
+
+
+def test_profile_readout_at_zero_frequency():
+    """The profile's readout keeps its parts in place: "NaN" for the spacing
+    at k <= 0, three significant digits otherwise."""
+    from matplotlib.figure import Figure
+    result = spectrum.analyze(synthetic.ring_texture((200, 200), 0.08, 0.008, seed=10))
+    figure = Figure()
+    FigureCanvasAgg(figure)
+    ax = figure.add_subplot(111)
+    plotting.draw_profile(ax, result, "linear-linear")
+    assert ax.format_coord(0.0, 1.0).startswith(u"k = 0.00 px⁻¹   1/k = NaN px   ")
+    assert ax.format_coord(0.1, 1.0).startswith(u"k = 0.100 px⁻¹   1/k = 10.0 px   ")
 
 
 def test_profile_scales_and_labels():

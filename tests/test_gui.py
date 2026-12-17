@@ -1169,6 +1169,113 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
         == [labels[0], labels[1], labels[3], labels[2]]
 
 
+def test_hints_replace_the_coordinates(loaded, qtbot):
+    """Over something to click, the line of the toolbar says what a click
+    does instead of the coordinates, whichever of the two writes last on a
+    move; over the color bar it says what the wheel does; over the spectrum
+    the coordinates stay, with the value and the wheel in the second line.
+    Leaving the figure brings the coordinates back."""
+    import plotting
+    from gui_result_panel import COLOR_BAR_HINT, HIDE_HINTS, SHOW_HINTS, SPECTRUM_VALUE
+    from matplotlib.backend_bases import LocationEvent
+    controller, view, panel = loaded
+    canvas = show_result(view, qtbot)
+    results = controller.result_panel
+    toolbar = view._result_toolbar
+    label = toolbar.locLabel
+
+    def middle(box):
+        return 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
+
+    def on_legend(name):
+        ax, artists = [(ax, artists) for part, ax, artists in plotting.fit_artists(results.figure)
+                       if part == name][0]
+        text = [t for t in ax.get_legend().get_texts() if t.get_text() == artists[0].get_label()]
+        return middle(text[0].get_window_extent())
+
+    result_mouse(canvas, "motion_notify_event", *on_legend("fit"))
+    assert label.text() == HIDE_HINTS["fit"]
+    toolbar.set_message(u"x=1 y=2")             # Matplotlib after the panel: the hint stays
+    assert label.text() == HIDE_HINTS["fit"]
+    results.set_visible("fit", False)
+    canvas.draw()
+    result_mouse(canvas, "motion_notify_event", *on_legend("fit"))
+    assert label.text() == SHOW_HINTS["fit"]
+    results.set_visible("fit", True)
+    canvas.draw()
+
+    image, bar = results.figure.nanoperiod_spectrum
+    result_mouse(canvas, "motion_notify_event", *middle(bar.ax.bbox))
+    assert label.text() == COLOR_BAR_HINT
+    x, y = image.axes.transData.transform((0.0, 0.0))
+    event = MouseEvent("motion_notify_event", canvas, x + 7, y + 5)
+    canvas.callbacks.process("motion_notify_event", event)
+    lines = label.text().split(u"\n")
+    assert len(lines) == 2 and lines[0].startswith(u"k = (")
+    assert lines[1] == SPECTRUM_VALUE % image.get_cursor_data(event)
+    assert lines[1].startswith(u"log₁₀ power = +") or lines[1].startswith(u"log₁₀ power = -")
+
+    # (The legend of the profile lies on the profile: Matplotlib has written
+    # its coordinates there, under the hint.)
+    point = on_legend("baseline")
+    result_mouse(canvas, "motion_notify_event", *point)
+    assert label.text() == HIDE_HINTS["baseline"]
+    profile = results.figure.nanoperiod_axes[1]
+    coordinates = profile.format_coord(*profile.transData.inverted().transform(point))
+    canvas.callbacks.process("figure_leave_event",
+                             LocationEvent("figure_leave_event", canvas, 3, 3))
+    assert label.text() == coordinates.rstrip()
+
+
+def test_menu_entries_tell_what_they_do_in_the_toolbar(loaded, qtbot):
+    """Every entry of the result window's menus has a hint, shown in the line
+    of the toolbar while it is highlighted, over the coordinates and over a
+    hint of the plots; leaving the menu brings back what was there."""
+    controller, view, panel = loaded
+    show_result(view, qtbot)
+    toolbar = view._result_toolbar
+    label = toolbar.locLabel
+    toolbar.show_hint(u"plot hint")
+    menus = [action.menu() for action in view._result_window.menuBar().actions()
+             if action.menu() is not None]
+    seen = []
+    for menu in menus:
+        for action in menu.actions():
+            if action.isSeparator():
+                continue
+            action.hover()
+            assert label.text() not in (u"plot hint", u""), action.text()
+            seen.append(label.text())
+        menu.aboutToHide.emit()
+        assert label.text() == u"plot hint"
+    assert len(seen) == len(set(seen)) == 24      # one hint each, all different
+    toolbar.show_hint(None)
+    assert label.text() == toolbar._coordinates
+
+
+def test_toolbar_line_cut_short_rather_than_hidden(loaded, qtbot):
+    """A text too long for the toolbar's line is cut short at the end of each
+    line; the line never goes into the toolbar's overflow menu, and a short
+    text after it shows whole at once."""
+    controller, view, panel = loaded
+    show_result(view, qtbot)
+    window, toolbar = view._result_window, view._result_toolbar
+    window.resize(window.minimumWidth(), window.height())
+    qtbot.waitUntil(lambda: window.width() == window.minimumWidth())
+    label = toolbar.locLabel
+    long_text = u"k = 0.00123 " + u"x" * 300 + u"\nsecond " + u"y" * 300
+    toolbar.set_message(long_text)
+    qtbot.wait(50)
+    assert label.isVisible() and label.text() == long_text
+    shown = label.shown_text().split(u"\n")
+    # (Qt writes the ellipsis as three full stops in a font without it.)
+    assert len(shown) == 2 and all(line.endswith((u"\u2026", u"...")) for line in shown)
+    assert shown[0].startswith(u"k = 0.00123 x") and shown[1].startswith(u"second y")
+    toolbar.set_message(u"short")
+    qtbot.wait(50)
+    assert label.isVisible() and label.shown_text() == u"short"
+
+
 def test_data_legend_entry_is_not_a_switch(loaded):
     controller, view, panel = loaded
     view._analyze.click()

@@ -677,9 +677,12 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
 
     def read_out(x, y):
         q = math.hypot(x, y)
-        spacing = (u"1/k = %s %s" % (units.format_number(1.0 / q, 4), length)) if q > 0 else u""
-        return u"k = (%.4g, %.4g) %s⁻¹   |k| = %.4g   %s" % (
-            x, y, length, q, spacing)
+        # Three significant digits with trailing zeros, signed where values
+        # may be negative: the text keeps its length while the pointer moves.
+        # (No spacing at k = 0: "NaN" keeps the parts of the text in place.)
+        spacing = u"%#.3g" % (1.0 / q) if q > 0 else u"NaN"
+        return u"k = (%+#.3g, %+#.3g) %s⁻¹   |k| = %#.3g   1/k = %s %s" % (
+            x, y, length, q, spacing, length)
 
     ax.format_coord = read_out
     return image
@@ -902,10 +905,10 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     upper.spines["top"].set_linewidth(AXIS_WIDTH)
 
     def read_out(x, y):
-        spacing = (u"1/k = %s %s" % (units.format_number(1.0 / x, 4), length)) if x > 0 else u""
-        return u"k = %.4g %s⁻¹   %s   %s = %.4g" % (
-            x, length, spacing,
-            weighting_label(result.weighting, mathtext=False), y)
+        # (As for the spectrum, see draw_spectrum; no spacing at k <= 0.)
+        spacing = u"%#.3g" % (1.0 / x) if x > 0 else u"NaN"
+        return u"k = %#.3g %s⁻¹   1/k = %s %s   %s = %#.3g" % (
+            x, length, spacing, length, weighting_label(result.weighting, mathtext=False), y)
 
     ax.format_coord = read_out
 

@@ -41,9 +41,10 @@ from matplotlib.colors import to_hex
 import gui_image_panel
 import gui_qt_compat
 import plotting
-from compat import drop_pending_draw
-from gui_base import (COLORMAP_CHOICES, LABELS, SCALE_CHOICES, SCHEME_CHOICES, WEIGHTING_CHOICES,
-                      Backend,
+from compat import drop_pending_draw, set_toolbar_label, toolbar_label
+from gui_base import (COLORMAP_CHOICES, COLORMAP_HINT_NOTE, COLORMAP_HINTS, LABELS, MENU_HINTS,
+                      SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, WEIGHTING_CHOICES,
+                      WEIGHTING_HINTS, Backend,
                       View)
 
 __all__ = ["QtBackend", "QtView"]
@@ -276,7 +277,8 @@ class _MainWindow(QtWidgets.QMainWindow):
 
 
 class _ResultToolbar(qt.NavigationToolbar):
-    """Matplotlib's toolbar without "Configure subplots".
+    """Matplotlib's toolbar without "Configure subplots", and with hints in
+    place of the coordinates (:meth:`show_hint`, :meth:`show_menu_hint`).
 
     That dialog adjusts margins by hand or with ``tight_layout``, both of
     which clash with the constrained layout of the result figure (its
@@ -284,6 +286,55 @@ class _ResultToolbar(qt.NavigationToolbar):
     """
 
     toolitems = [item for item in qt.NavigationToolbar.toolitems if item[0] != "Subplots"]
+
+    def __init__(self, canvas, parent=None):
+        super(_ResultToolbar, self).__init__(canvas, parent)
+        # Matplotlib's label for the coordinates goes out of the toolbar
+        # altogether when its text is too long; one that cuts the text short
+        # takes its place (see _ToolbarLabel).
+        old = toolbar_label(self)
+        if old is None:
+            return
+        label = _ToolbarLabel(self)
+        label.setAlignment(old.alignment())
+        label.setSizePolicy(old.sizePolicy())
+        for action in self.actions():
+            if self.widgetForAction(action) is old:
+                self.insertWidget(action, label)
+                self.removeAction(action)
+                break
+        old.deleteLater()
+        set_toolbar_label(self, label)
+
+    _hint = None                                # over the plots: shown instead of the coordinates
+    _menu_hint = None                           # on a menu entry: shown instead of both
+    _coordinates = u""                          # the last message of Matplotlib
+
+    def _show(self):
+        text = self._menu_hint if self._menu_hint is not None else self._hint
+        super(_ResultToolbar, self).set_message(self._coordinates if text is None else text)
+
+    def set_message(self, s):
+        # Matplotlib writes the coordinates of the pointer here on every move
+        # of the mouse, before or after the result panel has set the hint
+        # (both listen to the same event): the hint has to win either way.
+        self._coordinates = s
+        self._show()
+
+    def show_hint(self, text):
+        """Show *text* (what a click on the plots would do) where the
+        coordinates are, until it is replaced; ``None`` brings the
+        coordinates back."""
+        self._hint = text
+        self._show()
+
+    def show_menu_hint(self, text):
+        """Show *text* (what a menu entry does) in place of the coordinates
+        or the hint of :meth:`show_hint`; ``None`` brings back whichever of
+        them is due.  (A menu can be opened with the keyboard while the
+        pointer rests on the plots, where the hint then still holds.)"""
+        self._menu_hint = text
+        self._show()
 
     def changeEvent(self, event):
         # Matplotlib colors the icons for the palette once, when the toolbar
@@ -1001,6 +1052,55 @@ class _WrappedLabel(QtWidgets.QLabel):
         self.setFixedHeight(max(0, self.heightForWidth(self._width)))
 
 
+def _elided(label, text, room):
+    """*text* as *label* can show it in *room* logical pixels: every line
+    that is too long cut short at its end with an ellipsis (no wrapping)."""
+    metrics = label.fontMetrics()
+    elide = qt.qt_enum("TextElideMode", "ElideRight")
+    return u"\n".join(metrics.elidedText(line, elide, room) for line in text.split(u"\n"))
+
+
+class _ToolbarLabel(QtWidgets.QLabel):
+    """The line at the right of Matplotlib's toolbar (coordinates, hints),
+    cut short at the end of each line where the toolbar is too narrow.
+
+    Matplotlib's own label is a plain QLabel, whose minimum width is that of
+    its text: a text too long for the room left makes the toolbar move the
+    whole label into its overflow menu, and only a new size of the toolbar
+    brings it back, even after a short text.  This one never asks for more
+    width than it gets.  :meth:`setText` (what Matplotlib calls) and
+    :meth:`text` deal in the whole text; :meth:`shown_text` is what fits.
+    """
+
+    def __init__(self, parent=None):
+        super(_ToolbarLabel, self).__init__(u"", parent)
+        self._full = u""
+
+    def setText(self, text):
+        self._full = text
+        self._fit()
+
+    def text(self):
+        return self._full
+
+    def shown_text(self):
+        return super(_ToolbarLabel, self).text()
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(0, super(_ToolbarLabel, self).minimumSizeHint().height())
+
+    def sizeHint(self):
+        return QtCore.QSize(0, super(_ToolbarLabel, self).sizeHint().height())
+
+    def resizeEvent(self, event):
+        super(_ToolbarLabel, self).resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        super(_ToolbarLabel, self).setText(
+            _elided(self, self._full, max(0, self.contentsRect().width())))
+
+
 class _Tip(QtWidgets.QLabel):
     """A line or two of help under a picture, in its colors (bright on its
     dark background), always exactly *lines* lines high: it never wraps.
@@ -1047,11 +1147,7 @@ class _Tip(QtWidgets.QLabel):
             self.setText(self._full)
             return
         left, top, right, bottom = self.PADDING
-        room = max(0, self.width() - left - right)
-        metrics = self.fontMetrics()
-        elide = qt.qt_enum("TextElideMode", "ElideRight")
-        self.setText(u"\n".join(metrics.elidedText(line, elide, room)
-                                 for line in self._full.split(u"\n")))
+        self.setText(_elided(self, self._full, max(0, self.width() - left - right)))
 
 
 def _picture_group(tip):
@@ -1881,7 +1977,33 @@ class QtView(View):
             action = graph_menu.addAction(LABELS[name])
             action.triggered.connect(lambda checked=False, callback=callback: callback())
             self._graph_actions[name] = action
+        self._add_menu_hints(bar)
         return canvas
+
+    def _add_menu_hints(self, bar):
+        """Have the entries of the result window's menus tell what they do in
+        the line of the toolbar while they are highlighted (by the pointer
+        or the keyboard), rather than in tooltips: the same place as the
+        hints over the plots.  Leaving a menu brings back what was there."""
+        toolbar = self._result_toolbar
+        hints = [(self._processing_actions[name], MENU_HINTS[name])
+                 for name in self._processing_actions]
+        hints += [(action, WEIGHTING_HINTS[value])
+                  for value, action in self._weighting_actions.items()]
+        hints += [(action, SCALE_HINTS[value]) for value, action in self._scale_actions.items()]
+        hints += [(action, SCHEME_HINTS[value]) for value, action in self._scheme_actions.items()]
+        hints += [(action, COLORMAP_HINTS[value] + COLORMAP_HINT_NOTE if value is not None
+                   else MENU_HINTS["other_colormap"])
+                  for value, action in self._colormap_actions.items()]
+        hints += [(self._result_physical, MENU_HINTS["physical"]),
+                  (self._fit_color_action, MENU_HINTS["fit_color"])]
+        hints += [(action, MENU_HINTS[name]) for name, action in self._graph_actions.items()]
+        for action, text in hints:
+            action.hovered.connect(lambda text=text: toolbar.show_menu_hint(text))
+        for action in bar.actions():
+            menu = action.menu()
+            if menu is not None:
+                menu.aboutToHide.connect(lambda: toolbar.show_menu_hint(None))
 
     def set_processing_options(self, filtered, subtracted):
         if self._result_window is None:
@@ -2010,6 +2132,10 @@ class QtView(View):
     def set_result_note(self, title, text=None):
         if self._result_canvas is not None:
             self._result_canvas.set_note(title, text)
+
+    def set_result_hint(self, text):
+        if self._result_toolbar is not None:
+            self._result_toolbar.show_hint(text)
 
     def _result_icon(self, screen=None):
         """(Re)install the icon of the result window for the monitor it is on."""
