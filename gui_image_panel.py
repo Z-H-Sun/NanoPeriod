@@ -251,7 +251,8 @@ class ImagePanel(object):
         :class:`ruler.Ruler` or ``None`` when there is no line.
     on_context_changed : callable, optional
         ``on_context_changed(context)`` is called when the pointer moves onto
-        something else.  *context* is ``"side"`` or ``"corner"`` (a handle
+        something else (and ``on_pointer_moved()``, if given, whenever it
+        moves over the image, also while dragging).  *context* is ``"side"`` or ``"corner"`` (a handle
         of the region), ``"edge"`` (its outline elsewhere), ``"line_end"``,
         ``"line"``, ``"image"`` (anywhere else over the canvas) or ``None``
         (pointer outside, or no image).
@@ -307,7 +308,7 @@ class ImagePanel(object):
     def __init__(self, view, on_roi_changed=None, on_line_changed=None,
                  on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None,
                  regions=True, lines=True, line_buttons=(3,), margin=0.0, interpolation=None,
-                 roi_options=None, ruler_options=None):
+                 roi_options=None, ruler_options=None, on_pointer_moved=None):
         self.view = view
         self.regions, self.lines = bool(regions), bool(lines)
         self.line_buttons = tuple(line_buttons)
@@ -321,6 +322,7 @@ class ImagePanel(object):
         self.on_zoom = on_zoom
         self.on_wheel = on_wheel
         self.on_middle_click = on_middle_click
+        self.on_pointer_moved = on_pointer_moved
         self._wheel = 0.0                   # fraction of a wheel notch not yet reported
         self._context = None
         self.figure = Figure(facecolor=BACKGROUND)
@@ -1261,6 +1263,8 @@ class ImagePanel(object):
     def _on_motion(self, event):
         if self.interaction is None:
             return
+        if self.on_pointer_moved is not None:
+            self.on_pointer_moved()
         self._pointer = (event.x, event.y)
         self._shift = self.view.shift_pressed(event)
         if self._gesture is None:

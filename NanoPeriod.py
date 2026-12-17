@@ -162,8 +162,10 @@ def build_parser():
                              "inferno_r, ...); an unknown name falls back to Default "
                              "(menu Theme)")
     parser.add_argument("--pixel", action="store_true",
-                        help="give the result in pixels even if the pixel size is known "
-                             "(switches off Physical unit in the menu Scale)")
+                        help="give the result and the sizes in the main window in pixels "
+                             "even if the pixel size is known (switches off Physical unit in "
+                             "the menu Scale and in the main window); an image then never "
+                             "opens the calibration dialog by itself")
     parser.add_argument("--no-grid", action="store_true",
                         help="no grid lines in the profile (switches off Show grid in the "
                              "menu Graph)")
@@ -265,6 +267,7 @@ def run_gui(arguments):
         controller.set_result_scheme(arguments.plot_mode)
     controller.set_colormap(_colormap(arguments.colormap))
     controller.set_result_physical_unit(not arguments.pixel)
+    controller.set_physical_unit(not arguments.pixel)
     controller.set_show_grid(not arguments.no_grid)
     # (Set directly: switching the legends off by the menu comes with a
     # warning, which has no place at the start of the program.)

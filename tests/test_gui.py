@@ -794,6 +794,35 @@ def test_physical_units_adapt(loaded):
     assert u" \u00b5m | " in view._line.text() and view._line.text().startswith(u"<b>Line</b>&nbsp; 2.0")
 
 
+def test_physical_unit_choice_is_kept(loaded, frame_path, tmp_path):
+    """The checkbox "Physical unit" of the main window keeps its choice
+    through images without a pixel size (unchecked and disabled meanwhile)
+    and through another pixel size or crop."""
+    import calibration
+    controller, view, panel = loaded
+    bare = str(tmp_path / "noise.tif")
+    synthetic.save_tiff(bare, synthetic.noise((200, 260), seed=32))
+    box = view._physical
+    assert controller.physical_unit_choice and box.isChecked() and box.isEnabled()
+    for choice in (False, True):
+        box.setChecked(choice)                              # (as a click does)
+        assert controller.physical_unit_choice == choice
+        assert (u" px " not in view._roi.text()) == choice
+        assert controller.open_image(bare)                  # no pixel size
+        assert not box.isChecked() and not box.isEnabled() and u" px " in view._roi.text()
+        assert controller.physical_unit_choice == choice
+        assert controller.open_image(frame_path)
+        assert box.isChecked() == choice and box.isEnabled()
+        controller._apply_calibration(controller.layout,
+                                      calibration.Calibration(4.0, "user", u"4 nm/px"))
+        assert box.isChecked() == choice and controller.physical_unit == choice
+        controller._apply_calibration(controller.layout, calibration.Calibration(None, "none", u""))
+        assert not box.isChecked() and not box.isEnabled() and not controller.physical_unit
+        controller._apply_calibration(controller.layout,
+                                      calibration.Calibration(4.0, "user", u"4 nm/px"))
+        assert box.isChecked() == choice
+
+
 def test_double_right_click_zooms_too(loaded):
     controller, view, panel = loaded
     drag(panel, (100, 80), (300, 200))
@@ -2229,7 +2258,8 @@ def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
     default) shows the corrected region over the image or takes it away.
     Its picture is made only when it is to be shown: not while the option
     is off, and never without a correction (it would be the region as it
-    is), while which the entry is disabled."""
+    is), while which the entry is disabled and unchecked; enabled again, it
+    is checked as the option was set."""
     import spectrum
     controller, view, panel = loaded
     made = []
@@ -2262,8 +2292,8 @@ def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
     assert shown.isEnabled()
     subtracted.trigger()                                        # no correction: nothing to show
     assert not panel.region_image_shown and made == [1, 1]
-    assert not shown.isEnabled() and shown.isChecked()          # (disabled, with its mark)
-    assert panel.region_marked
+    assert not shown.isEnabled() and not shown.isChecked()      # (disabled, unchecked)
+    assert controller.show_processed and panel.region_marked    # (the setting stays)
     controller.set_show_processed(False)
     controller.set_show_processed(True)
     assert not panel.region_image_shown and made == [1, 1]
@@ -2279,14 +2309,81 @@ def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
     assert not panel.region_image_shown and made == [1, 1]
     shown.trigger()
     assert panel.region_image_shown and made == [1, 1, 1]
+    # Disabled and enabled again, checked as the setting says.
+    subtracted.trigger()
+    assert not shown.isEnabled() and not shown.isChecked()
+    subtracted.trigger()
+    assert shown.isEnabled() and shown.isChecked() and panel.region_image_shown
+
+
+def test_status_line_says_when_the_result_is_stale(loaded, frame_path):
+    """While the result no longer belongs to the region selected (or the
+    image), the status line says so in place of the result's line, which
+    comes back with the analyzed region.  A correction switched meanwhile
+    asks to analyze again to reapply the processing, with "Show processed"
+    only; the result window switches all the same.  A failure stays."""
+    controller, view, panel = loaded
+    status = view._status
+    view._analyze.click()
+    line = status.text()
+    assert line.startswith(u"Result: ")
+    drag(panel, (60, 50), (300, 200))                           # another region
+    controller._context_changed(None)                           # (the pointer off its edge)
+    assert status.text() == u"Region changed: Analyze again to show updated results"
+    controller.zoom(RotatedRect.from_bounds(20, 20, 380, 280))  # (the view changes: still)
+    assert status.text() == u"Region changed: Analyze again to show updated results"
+    controller.zoom(None)
+    filtered = view._processing_actions["high_pass_filter"]
+    filtered.trigger()
+    assert controller.result.flat_field is not None             # (switched all the same)
+    assert status.text() == u"Region changed: Analyze again to reapply the processing"
+    filtered.trigger()
+    controller.set_show_processed(False)
+    filtered.trigger()
+    assert status.text() == u"Region changed: Analyze again to show updated results"
+    filtered.trigger()
+    controller.set_show_processed(True)
+    controller.reset_roi()                                      # the analyzed region again
+    assert status.text() == line
+    # A failed analysis says so, whatever the state of the result.
+    panel.set_roi(RotatedRect(100, 100, 4, 4, 0.0))
+    assert controller.analyze() is None
+    assert status.text().startswith(u"Analysis failed: ")
+    # Another image: the image changed.
+    assert controller.open_image(frame_path)
+    assert status.text() == u"Image changed: Analyze again to show updated results"
+
+
+def test_status_message_gives_way_to_the_hint(loaded):
+    """A message of the status line stays MESSAGE_HOLD seconds whatever the
+    pointer does, and after that as long as the pointer does not move over
+    the image; then the hint for what is under the pointer comes back."""
+    from gui_controller import HINTS, MESSAGE_HOLD
+    controller, view, panel = loaded
+    status = view._status
+    view._analyze.click()
+    line = status.text()
+    assert line.startswith(u"Result: ")
+    mouse(panel, "motion_notify_event", 150, 120)               # held
+    assert status.text() == line
+    controller._message_time -= MESSAGE_HOLD                    # (as if that long ago)
+    assert status.text() == line                                # (nothing moved yet)
+    mouse(panel, "motion_notify_event", 160, 120)
+    assert status.text() == HINTS["image"] and controller._message == u""
+    # A new message is held again.
+    drag(panel, (60, 50), (300, 200))
+    controller._context_changed(None)                           # (the pointer off its edge)
+    stale = u"Region changed: Analyze again to show updated results"
+    assert status.text() == stale
+    mouse(panel, "motion_notify_event", 150, 120)
+    assert controller._message == stale
 
 
 def test_turned_region_kept_until_the_image_changes(loaded, frame_path, monkeypatch):
     """A freely turned region is kept as cut out for the analysis, so that
     switching the corrections does not resample it again; an upright or
-    quarter-turned one is cut out again (a mere view).  The kept region goes
-    once the image changes: Crop switched in the calibration dialog, or
-    another image."""
+    quarter-turned one is cut out again (a mere view).  The kept region
+    stays with another crop and goes with another image."""
     import gui_controller
     controller, view, panel = loaded
     cut = []
@@ -2310,20 +2407,147 @@ def test_turned_region_kept_until_the_image_changes(loaded, frame_path, monkeypa
     controller.analyze()
     pixels = controller._turned_pixels
     assert pixels is not None and controller._analyzed_pixels() is pixels
-    # Crop off in the calibration dialog (what it hands over): the whole frame.
+    # Another crop changes no pixel of it: kept, and still the one used.
+    controller._apply_calibration(cropped(controller, 10, 20), controller.calibration)
+    assert controller._turned_pixels is pixels and controller._analyzed_pixels() is pixels
+    assert controller.open_image(frame_path)                # another image
+    assert controller._turned_pixels is None
+
+
+def cropped(controller, left=0, top=0, bottom=None):
+    """The layout of the image on display with the micrograph from *left*
+    and *top* to the right edge and *bottom* (by default the bottom edge,
+    the panel included: what Crop off hands over), as the calibration
+    dialog hands it over."""
     import databar
     from geometry import Rect
     height, width = controller.layout.shape
-    assert controller.layout.content != Rect(0, 0, width, height)    # (a panel was cut off)
-    controller._apply_calibration(
-        databar.Layout(controller.layout.shape, controller.layout.panels,
-                       Rect(0, 0, width, height)), controller.calibration)
-    assert controller._turned_pixels is None and controller._analyzed_pixels() is None
-    panel.set_roi(RotatedRect(210, 150, 200, 150, 30.0))
+    return databar.Layout(controller.layout.shape, controller.layout.panels,
+                          Rect(left, top, width, height if bottom is None else bottom))
+
+
+def absolute(controller, rect):
+    """A region of the current view in frame coordinates."""
+    content = controller.layout.content
+    region = controller._absolute_raw(rect)
+    return RotatedRect(region.cx + content.x0, region.cy + content.y0, region.width,
+                       region.height, region.angle)
+
+
+def test_another_crop_keeps_the_region_and_the_result(loaded, monkeypatch):
+    """Another crop changes no pixel: the view, the region and the line stay
+    where they are on the frame, and so does the result of the region,
+    without "Image changed" and without a new analysis; "(full image)" is
+    what the analyzed region now is."""
+    import spectrum
+    controller, view, panel = loaded
+    original = controller.layout
+    assert original.content.y1 < original.shape[0]          # (a panel was cut off)
+    panel.set_roi(RotatedRect(210, 170, 160, 120, 30.0))    # (inside every crop below)
+    import ruler
+    panel.set_line(ruler.Ruler(100, 100, 300, 200))
+    result = controller.analyze()
+    region, line = absolute(controller, panel.roi), panel.line
+    ends = [absolute(controller, RotatedRect(x, y, 0, 0)) for x, y in
+            (line.point(end) for end in ruler.ENDS)]
+    analyses = []
+    monkeypatch.setattr(spectrum, "analyze", lambda *a, **k: analyses.append(1))
+    for layout in (cropped(controller), cropped(controller, 10, 20), original):
+        controller._apply_calibration(layout, controller.calibration)
+        assert absolute(controller, panel.roi) == region
+        assert [absolute(controller, RotatedRect(x, y, 0, 0)) for x, y in
+                (panel.line.point(end) for end in ruler.ENDS)] == ends
+        assert controller.result is result and controller._stale is None
+        assert panel.region_marked and panel.region_image_shown
+        assert controller.analyze() is result and analyses == []
+        assert view._result_canvas._note is None
+    monkeypatch.undo()
+    # The whole micrograph analyzed: "(full image)" while it is the whole.
+    controller.reset_roi()
     controller.analyze()
-    assert controller._turned_pixels is not None
-    assert controller.open_image(frame_path)                # another image
-    assert controller._turned_pixels is None
+    assert controller._result_context[3]
+    controller._apply_calibration(cropped(controller), controller.calibration)
+    assert not controller._result_context[3] and controller._stale is None
+    assert u"(full image)" not in view._result_details.text()
+    controller._apply_calibration(original, controller.calibration)
+    assert controller._result_context[3] and controller._stale is None
+    assert u"(full image)" in view._result_details.text()
+    # A zoomed view stays where it is on the frame if it is in the new
+    # micrograph, else all of it is shown.
+    controller.zoom(RotatedRect.from_bounds(50, 40, 250, 200))
+    shown = absolute(controller, RotatedRect.full(controller.gray.shape))
+    controller._apply_calibration(cropped(controller, 10, 20), controller.calibration)
+    assert absolute(controller, RotatedRect.full(controller.gray.shape)) == shown
+    controller._apply_calibration(cropped(controller, 60, 0, original.content.y1),
+                                  controller.calibration)
+    assert controller.viewport is None
+
+
+def test_another_crop_cuts_the_region_down(loaded):
+    """A region that reaches beyond the new crop is cut down to the part
+    inside it (a turned one is replaced by the whole view), and the result
+    window says "Region changed"; the result can then take another
+    correction only if its region was kept (a turned one)."""
+    from gui_controller import STALE_NOTE
+    controller, view, panel = loaded
+    original = controller.layout
+    bottom = original.content.y1
+    controller._apply_calibration(cropped(controller), controller.calibration)
+    # Upright, across the border of the panel: cut down to the micrograph.
+    panel.set_roi(RotatedRect.from_bounds(100, bottom - 100, 300, bottom + 40))
+    controller.analyze()
+    controller._apply_calibration(original, controller.calibration)
+    assert panel.roi == RotatedRect.from_bounds(100, bottom - 100, 300, bottom)
+    assert controller._stale == u"Region" and not panel.region_marked
+    assert view._result_canvas._note == (STALE_NOTE[0] % u"Region", STALE_NOTE[1])
+    controller.set_flat_field(True)
+    assert view._status.text() == u"Region changed: Analyze again to reapply the processing; " \
+        u"the analyzed region is no longer inside the cropped image"
+    # (The option goes back to what the result shows.)
+    assert controller.result.flat_field is None and not controller.flat_field
+    assert not view._processing_actions["high_pass_filter"].isChecked()
+    # Turned, across the border: the whole view; its region was kept.
+    controller._apply_calibration(cropped(controller), controller.calibration)
+    panel.set_roi(RotatedRect(200, bottom - 30, 160, 120, 30.0))
+    controller.analyze()
+    controller._apply_calibration(original, controller.calibration)
+    assert panel.roi == RotatedRect.full(controller.gray.shape)
+    assert controller._stale == u"Region"
+    controller.set_flat_field(True)
+    assert controller.result.flat_field is not None
+
+
+def test_another_pixel_size_relabels_the_result(loaded, monkeypatch):
+    """Another pixel size only scales the lengths: the result stays, in the
+    new size (also the analysis with the other filter setting), without a
+    note and without a new analysis; without a size it is in pixels.  The
+    result window is redrawn where it is, not brought to the front (nor by
+    another crop)."""
+    import calibration
+    import spectrum
+    controller, view, panel = loaded
+    original = controller.layout
+    controller.set_flat_field(True)
+    result = controller.analyze()
+    assert result.nm_per_pixel == pytest.approx(NM_PER_PIXEL)
+    monkeypatch.setattr(spectrum, "analyze", lambda *a, **k: pytest.fail("analyzed again"))
+    fronted = []                                # (the main window stays in front)
+    monkeypatch.setattr(view, "_front_result_window", lambda: fronted.append(1))
+    controller._apply_calibration(controller.layout,
+                                  calibration.Calibration(4.0, "user", u"4 nm/px"))
+    controller._apply_calibration(cropped(controller), controller.calibration)
+    controller._apply_calibration(original, controller.calibration)
+    assert fronted == []
+    assert controller.result.nm_per_pixel == 4.0 and controller._stale is None
+    assert controller.result.spacing_px == result.spacing_px
+    assert controller.result.first_pass.nm_per_pixel == 4.0
+    assert all(other.nm_per_pixel == 4.0 for other in controller._results.values())
+    assert controller.analyze() is controller.result
+    controller.set_flat_field(False)
+    assert controller.result.nm_per_pixel == 4.0
+    controller._apply_calibration(controller.layout, calibration.Calibration(None, "none", u""))
+    assert not controller.result.is_calibrated and controller._stale is None
+    assert not view._result_physical.isEnabled()
 
 
 def test_analysis_shows_a_pending_note(loaded, monkeypatch, qtbot):

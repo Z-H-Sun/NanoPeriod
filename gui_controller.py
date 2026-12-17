@@ -131,6 +131,20 @@ LEGEND_OFF_WARNING = (u"The legend entries are also the switches for the fitted 
 #: another image ("Image") or another region ("Region") than the analyzed
 #: one: the title, and the text below it.
 STALE_NOTE = (u"%s changed", u"Analyze again to show updated results")
+#: Seconds a message of the status line (a result, what changed, a failure)
+#: stays whatever the pointer does; after that, the pointer moving over the
+#: image takes it away, and the hint for what is under it comes back.
+MESSAGE_HOLD = 10.0
+#: The status line after a correction of the Processing menu was switched for
+#: a result whose region is no longer the one selected (with "Show
+#: processed", which then shows nothing until the next analysis): what
+#: changed (as STALE_NOTE), then this.
+REAPPLY_NOTE = u"Analyze again to reapply the processing"
+#: The same when a correction cannot be switched at all: the region of the
+#: result no longer lies inside the micrograph (another crop), so the region
+#: as analyzed is not at hand for the high-pass filter.
+CANNOT_REAPPLY_NOTE = u"Analyze again to reapply the processing; the analyzed region is " \
+    u"no longer inside the cropped image"
 #: Over the result window while an analysis runs (as :data:`STALE_NOTE`).
 PENDING_ANALYSIS_NOTE = (u"Pending analysis...", None)
 #: Pixels (and degrees) by which a region may differ from the analyzed one
@@ -262,13 +276,22 @@ class Controller(object):
     result_physical_unit : bool
         Present results in physical units (True, the default) or in pixels.
         ``result`` itself always carries the pixel size of the image.
+    physical_unit_choice : bool
+        Show the sizes around the image in physical units (True, the
+        default) or in pixels: the checkbox "Physical unit" of the main
+        window, kept through images without a pixel size, while which it
+        is unchecked.  Off, no image opens the calibration dialog by itself
+        (see :attr:`ask_when_undetected`).
     calibration_memory : dict or None
         What the calibration dialog was left with last (see
         ``CalibrationEditor.memory``).
     ask_when_undetected : bool
-        Whether an image that cannot be cropped (no panel found) or
-        calibrated by itself opens the calibration dialog at once, beginning
-        with :attr:`calibration_memory` for what is missing.
+        Whether an image without a pixel size (no metadata, no scale bar
+        found) opens the calibration dialog at once, beginning with
+        :attr:`calibration_memory` for what is missing (the crop too, if no
+        panel was found); not while :attr:`physical_unit_choice` is off.
+        An image with a pixel size does not, panel or not: the crop only
+        serves to find the pixel size.
     """
 
     ask_when_undetected = True
@@ -292,8 +315,11 @@ class Controller(object):
         # The region of the result as cut out for the analysis, if it is
         # freely turned: resampling it again takes as long as the analysis,
         # whereas an upright (or quarter-turned) one is a mere view of the
-        # micrograph.  Kept until the image changes (another image, crop or
-        # pixel size: _show_stale) or the next analysis.
+        # micrograph.  Kept until another image is opened (_show_stale) or
+        # the next analysis; another crop or pixel size changes no pixel of
+        # it (see _apply_calibration), and cut out again near the edge of a
+        # larger micrograph it would differ a little (the margin of the
+        # spline is no longer cut off by the old edge).
         self._turned_pixels = None
         self._detected = None               # the layout as detected, for the calibration dialog
         self._dialog_state = None           # what the dialog was left with for this image
@@ -337,12 +363,14 @@ class Controller(object):
         self.full_range = False             # the whole spectrum and profile, not the peak's neighborhood
         self.font = None                    # font family of the result figure (None: default)
         self.result_physical_unit = True    # present results in nm (if calibrated) or in pixels
-        self.physical_unit = False          # show sizes in nm (True) or in pixels
+        self.physical_unit_choice = True    # show sizes in nm (if calibrated) or in pixels
         self._message = u""                 # latest result or failure, for the status line
+        self._message_time = 0.0            # when it was set (time.monotonic, see MESSAGE_HOLD)
         self._context = None                # what is under the pointer
         self.view = backend.create_view(self)
         self.panel = ImagePanel(self.view, self._roi_changed, self._line_changed,
-                                self._context_changed, self.zoom, self.wheel, self.reset_roi)
+                                self._context_changed, self.zoom, self.wheel, self.reset_roi,
+                                on_pointer_moved=self._pointer_moved)
         self.view.set_title(u"NanoPeriod")
         self.view.set_path(u"")
         self.view.set_image_loaded(False)
@@ -382,19 +410,19 @@ class Controller(object):
         self.micrograph = image.gray[layout.content.slices]
         self.viewport = None
         self.result = None
-        # Physical units by default whenever the image is calibrated.
-        self.physical_unit = scale.is_calibrated
         self.view.set_title(u"%s - NanoPeriod" % image.name)
         self.view.set_path(os.path.abspath(image.path or path))
         self.view.set_image_loaded(True)
         self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
         self._show_viewport()
-        # What could not be detected is asked for at once, beginning with
-        # what the dialog was left with for an earlier image.
-        missing = [part for part, failed in (("crop", not layout.has_panel),
-                                             ("scale", not scale.is_calibrated)) if failed]
-        if missing and self.ask_when_undetected:
-            self.calibrate_dialog(remembered=missing)
+        # Without a pixel size, what could not be detected is asked for at
+        # once, beginning with what the dialog was left with for an earlier
+        # image; not while sizes are wanted in pixels anyway.  (With a pixel
+        # size, from the metadata, there is nothing to ask: the crop only
+        # serves to find it.)
+        if not scale.is_calibrated and self.ask_when_undetected and self.physical_unit_choice:
+            self.calibrate_dialog(remembered=("scale",) if layout.has_panel
+                                  else ("crop", "scale"))
         return True
 
     def _load(self, path):
@@ -464,7 +492,6 @@ class Controller(object):
         self._dialog_state = None
         self.micrograph = self.gray = self.viewport = None
         self._wheel_aspect = None
-        self.physical_unit = False
         self.panel.clear(text)                          # (first: the read-outs ask it)
         self.view.set_title(u"NanoPeriod")
         self.view.set_path(u"")
@@ -473,11 +500,19 @@ class Controller(object):
         self._show_readout()
         self._set_status(u"")
 
+    @property
+    def physical_unit(self):
+        """Whether the sizes around the image are in physical units: as
+        chosen (:attr:`physical_unit_choice`), if the image is calibrated."""
+        return self.physical_unit_choice and self.calibration is not None and \
+            self.calibration.is_calibrated
+
     def set_physical_unit(self, enabled):
         """Show sizes around the image in physical units (if the image is
-        calibrated) or in pixels."""
+        calibrated) or in pixels: the checkbox "Physical unit", or --pixel.
+        The choice is kept for the images to come."""
+        self.physical_unit_choice = bool(enabled)
         calibrated = self.calibration is not None and self.calibration.is_calibrated
-        self.physical_unit = bool(enabled) and calibrated
         self.view.set_physical_unit(self.physical_unit, calibrated)
         self._show_readout()
 
@@ -717,25 +752,65 @@ class Controller(object):
         return True
 
     def _apply_calibration(self, layout, scale):
-        """Use another crop and pixel size for the image on display.  A new
-        crop shows the whole new micrograph, selected; with the same crop
-        the view and the selection stay."""
+        """Use another crop and pixel size for the image on display.
+
+        Neither changes a pixel: a new crop only moves the origin of the
+        micrograph's coordinates by whole pixels, and the pixel size only
+        scales the lengths.  So the view, the selected region and the
+        measuring line stay where they are on the frame, as far as they lie
+        in the new micrograph (the view else becomes all of it; the region
+        and the line are cut down as by the wheel, see
+        :meth:`_restore_selection`), and a result of this image stays: its
+        region moves with the crop, and its lengths take the new pixel
+        size.  The result window then says "Region changed" only if the
+        region selected is no longer the analyzed one.
+        """
         old_content = self.layout.content
         old_scale = self.calibration.nm_per_pixel
+        moved = layout.content != old_content
+        rescaled = scale.nm_per_pixel != old_scale
+        ours = self._analyzed is not None and self._analyzed[0] is self.image
+        if moved:
+            # Micrograph coordinates of the new crop = those of the old one + offset.
+            dx, dy = old_content.x0 - layout.content.x0, old_content.y0 - layout.content.y0
+            shift = lambda rect: roi.RotatedRect(rect.cx + dx, rect.cy + dy, rect.width,
+                                                 rect.height, rect.angle)
+            region = self.panel.roi
+            region = shift(self._absolute_raw(region)) if region is not None else None
+            line = self.panel.line
+            ends = None if line is None else [
+                (x + dx, y + dy) for x, y in (self._absolute_point(*line.point(end))
+                                              for end in ruler.ENDS)]
+            viewport = shift(self.viewport) if self.viewport is not None else None
+            if ours:
+                self._analyzed = (self.image, shift(self._analyzed[1]))
         self.layout, self.calibration = layout, scale
-        changed = layout.content != old_content or scale.nm_per_pixel != old_scale
-        if changed and self._analyzed is not None:
-            self._analyzed = (None, self._analyzed[1])  # the result is of another image now
-        calibrated = scale.is_calibrated
-        self.physical_unit = calibrated if changed else (self.physical_unit and calibrated)
-        self.view.set_physical_unit(self.physical_unit, calibrated)
-        if layout.content != old_content:
+        if ours and rescaled:
+            self.result = self.result.with_pixel_size(scale.nm_per_pixel)
+            self._results = {key: result.with_pixel_size(scale.nm_per_pixel)
+                             for key, result in self._results.items()}
+        changed = moved or rescaled
+        self.view.set_physical_unit(self.physical_unit, scale.is_calibrated)
+        if moved:
             self.micrograph = self.image.gray[layout.content.slices]
-            self.viewport = None
+            if ours:                            # (is it all of the micrograph now?)
+                analyzed = self._analyzed[1].normalized() == \
+                    roi.RotatedRect.full(self.micrograph.shape)
+                self._result_context = self._result_context[:3] + (analyzed,) + \
+                    self._result_context[4:]
             self._wheel_aspect = None
-            self._show_viewport()
-        else:
-            self._show_readout()
+            self.viewport = viewport
+            try:
+                self._show_viewport()
+            except ValueError:                  # (it reaches outside the new micrograph)
+                self.viewport = None
+                self._show_viewport()
+            if region is not None:
+                self._restore_selection(region, ends)
+        self._show_readout()
+        if ours and changed:
+            # (The lengths, "(full image)"; the main window stays in front.)
+            self._show_result(front=False)
         self._show_stale()
 
     def reset_roi(self):
@@ -799,12 +874,12 @@ class Controller(object):
             if self._shows_processed(result):   # (from the pixels at hand)
                 images[_corrections(result)] = _region_picture(pixels, result)
         except (spectrum.AnalysisError, ValueError) as error:
-            self._set_status(u"Analysis failed: %s" % error)
             if self._analyzed is None:
                 self._stale = None
                 self.view.set_result_note(None)
             else:
                 self._show_stale()              # the result shown, as it was
+            self._set_status(u"Analysis failed: %s" % error)
             return None
         finally:
             self.panel.restore_cursor()
@@ -889,9 +964,11 @@ class Controller(object):
             if base is None:
                 pixels = self._analyzed_pixels()
                 if pixels is None:
-                    self._set_status(u"Analyze again to apply the filter: the image has "
-                                     u"changed.")
+                    # (Only the filter's second pass needs the region; the
+                    # option goes back to what the result shows.)
+                    self.flat_field = False
                     self._show_result_options()
+                    self._set_status(self._stale_line(CANNOT_REAPPLY_NOTE))
                     return
                 base = self._results[True] = spectrum.flat_fielded(pixels, self._results[False])
             self.result = self._with_choice(base.reweighted(self.weighting).with_subtraction(
@@ -899,6 +976,9 @@ class Controller(object):
             self._make_region_image(self.result)
             self._show_result()
             self._show_region_image()
+            if self._stale and self.show_processed and \
+                    (self.flat_field or self.spectral_subtraction):
+                self._set_status(self._stale_line(REAPPLY_NOTE))
         else:
             self._show_result_options()
 
@@ -933,13 +1013,17 @@ class Controller(object):
 
     def _analyzed_pixels(self):
         """The region of the result as it was analyzed: kept if freely
-        turned, else cut out again (a view); None if the image (or its crop)
-        has changed since."""
+        turned, else cut out again (a view); None if another image was
+        opened since, or if the region no longer lies inside the micrograph
+        (another crop, see :meth:`_apply_calibration`)."""
         if self._analyzed is None or self._analyzed[0] is not self.image:
             return None
         if self._turned_pixels is not None:
             return self._turned_pixels
-        return roi.extract(self.micrograph, self._analyzed[1])
+        try:
+            return roi.extract(self.micrograph, self._analyzed[1])
+        except ValueError:                      # (it reaches outside the micrograph)
+            return None
 
     def _make_region_image(self, result):
         """Make the picture of the corrected region for *result* if it is to
@@ -1174,10 +1258,11 @@ class Controller(object):
         self.view.set_graph_options(self.show_grid, self.show_legend, self.full_range, fit)
 
     @_busily
-    def _show_result(self):
+    def _show_result(self, front=True):
         """(Re)draw the result on display with the current options, and mark
         the options in the menus.  Without a result only the menus are
-        updated."""
+        updated.  Not *front*: the result window stays where it is (a change
+        made in the main window), else it comes to the front."""
         result = self.result
         if result is not None:
             if not self.result_physical_unit:
@@ -1188,8 +1273,8 @@ class Controller(object):
                                    self.fit_color, self.show_grid, self.show_legend,
                                    self.full_range, self.result_scheme)
             self.view.show_result(u"%s - NanoPeriod Results" % name,
-                                  *self._result_text(result))
-            self._set_status(self._result_status(result))
+                                  *self._result_text(result), front=front)
+            self._set_status(self._result_line())
         self._show_result_options()
 
     @contextlib.contextmanager
@@ -1257,7 +1342,7 @@ class Controller(object):
         self.gray = gray
         self.panel.show_image(gray, self._display_limits(), quick)
         self._show_readout()
-        self._set_status(u"")
+        self._set_status(self._result_line())
 
     def _set_status(self, message):
         """Set the message of the status line: a result or a failure, or
@@ -1265,8 +1350,13 @@ class Controller(object):
 
         The status line shows, in this order of preference: the hint for what
         is under the pointer if that is something special (an edge, a corner,
-        the measuring line); else the message; else the general hint.
+        the measuring line); else the message; else the general hint.  A
+        message gives way to the hint once it is :data:`MESSAGE_HOLD`
+        seconds old and the pointer moves over the image
+        (:meth:`_pointer_moved`).
         """
+        if message != self._message:
+            self._message_time = time.monotonic()
         self._message = message
         if self.gray is None:
             text = message or NO_IMAGE_HINT
@@ -1275,6 +1365,12 @@ class Controller(object):
         else:
             text = HINTS[self._context]
         self.view.set_status(text)
+
+    def _pointer_moved(self):
+        """Called by the image panel whenever the pointer moves over the
+        image: a message held long enough goes (see :meth:`_set_status`)."""
+        if self._message and time.monotonic() - self._message_time >= MESSAGE_HOLD:
+            self._set_status(u"")
 
     def _context_changed(self, context):
         """Called by the image panel when the pointer moves onto something else."""
@@ -1285,8 +1381,8 @@ class Controller(object):
         """Called by the image panel while and after the region is edited."""
         self.view.set_roi_text(self._region_readout(rect))
         self._show_stale(rect)
-        if final and self._message:
-            self._set_status(u"")           # the result shown belongs to another region
+        if final:                           # (a message of before goes)
+            self._set_status(self._result_line())
 
     def _show_stale(self, rect=None):
         """Mark the result window if its result no longer belongs to what
@@ -1314,7 +1410,26 @@ class Controller(object):
                 self.view.set_result_note(STALE_NOTE[0] % stale, STALE_NOTE[1])
             else:
                 self.view.set_result_note(None)
+            self._set_status(self._result_line())
         self._show_region_image(rect)
+
+    def _stale_line(self, then):
+        """``"<What> changed: <then>"`` while the result is stale (see
+        :meth:`_show_stale`), else *then* alone."""
+        if self._stale in (u"Image", u"Region"):
+            return u"%s: %s" % (STALE_NOTE[0] % self._stale, then)
+        return then
+
+    def _result_line(self):
+        """What the status line says of the result: its line (see
+        :meth:`_result_status`); while it no longer belongs to the image
+        or the region selected, what changed, as the note over the result
+        window says; nothing without a result."""
+        if self._stale in (u"Image", u"Region"):
+            return self._stale_line(STALE_NOTE[1])
+        if self.result is None or self._stale:
+            return u""
+        return self._result_status(self._shown_result())
 
     def _show_region_image(self, rect=None):
         """Show the analyzed region as the analysis corrected it (flat field,

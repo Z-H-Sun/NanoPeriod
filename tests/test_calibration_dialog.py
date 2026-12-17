@@ -491,6 +491,36 @@ def test_undetected_image_opens_the_dialog_with_what_was_left(program, bare_path
     assert not controller.calibration.is_calibrated
 
 
+def test_no_dialog_for_the_pixel_size_with_physical_unit_off(program, bare_path):
+    """With "Physical unit" of the main window off (by a click, or --pixel),
+    no image opens the dialog by itself: the crop only serves to find the
+    pixel size."""
+    controller, view = program
+    controller.ask_when_undetected = True
+    asked = []
+    controller.calibrate_dialog = lambda remembered=(): asked.append(list(remembered))
+    assert controller.open_image(bare_path)                 # neither panel nor pixel size
+    controller.set_physical_unit(False)
+    assert controller.open_image(bare_path)
+    assert asked == [["crop", "scale"]]
+
+
+def test_no_dialog_when_the_metadata_gives_the_pixel_size(program, tmp_path):
+    """An image without a panel whose metadata gives the pixel size does
+    not open the dialog by itself: the crop would only serve to find it."""
+    controller, view = program
+    controller.ask_when_undetected = True
+    asked = []
+    controller.calibrate_dialog = lambda remembered=(): asked.append(list(remembered))
+    path = str(tmp_path / "tagged.tif")
+    image = synthetic.to_uint8(synthetic.noise((300, 400), seed=5))
+    synthetic.save_tiff(path, image, synthetic.zeiss_tag(2e-9 * 400 / 1024.0, "2.000 nm",
+                                                          store=(400, 300)))
+    assert controller.open_image(path)
+    assert controller.calibration.is_calibrated and not controller.layout.has_panel
+    assert asked == []
+
+
 def test_leaving_a_dialog_opened_by_itself_asks_first(program, bare_path):
     """Cancel (Esc, the window's close button) of a dialog the program
     opened by itself asks first: a warning when it began with what was left

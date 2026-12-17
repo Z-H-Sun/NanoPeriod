@@ -2024,8 +2024,9 @@ class QtView(View):
             return
         self._processing_actions["high_pass_filter"].setChecked(bool(filtered))
         self._processing_actions["spectral_subtraction"].setChecked(bool(subtracted))
-        self._processing_actions["show_processed"].setChecked(bool(processed_shown))
-        self._processing_actions["show_processed"].setEnabled(bool(filtered or subtracted))
+        processed = bool(filtered or subtracted)
+        self._processing_actions["show_processed"].setChecked(bool(processed_shown) and processed)
+        self._processing_actions["show_processed"].setEnabled(processed)
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):
         if self._result_window is None:
@@ -2082,7 +2083,7 @@ class QtView(View):
             if action is not None:
                 action.setChecked(True)
 
-    def show_result(self, title, headline, lines):
+    def show_result(self, title, headline, lines, front=True):
         self._result_headline.setText(headline)
         # Rich text: the titles in bold, a wide gap between the parts of a
         # line.  (The texts never contain "<", ">" or "&".)
@@ -2101,7 +2102,8 @@ class QtView(View):
         # previous result.
         self._result_toolbar.update()
         self._result_canvas.draw_idle()
-        self._front_result_window()
+        if front:
+            self._front_result_window()
         handle = self._result_window.windowHandle()
         if handle is not None and not self._watching_result_screen:
             handle.screenChanged.connect(self._result_icon)

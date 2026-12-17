@@ -55,8 +55,8 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Full viewport**, or a middle click on the image | select everything that is displayed again |
 | **Calibrate...** | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** | automatic brightness/contrast (display only); on by default |
-| **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region gets a blue frame without handles until the region or the image changes, with the region as the analysis corrected it (flat field, spectral subtraction) in gray over the image inside it (Show processed in the Processing menu; not if neither correction is on); the status line names the corrections applied. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
+| **Physical unit** | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels; on at first, kept for the next images, and unchecked (disabled) while the image has no pixel size. Off, no image opens the calibration dialog by itself |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region gets a blue frame without handles until the region or the image changes, with the region as the analysis corrected it (flat field, spectral subtraction) in gray over the image inside it (Show processed in the Processing menu; not if neither correction is on); the status line names the corrections applied. While the result no longer belongs to the selected region or the image, the status line says what changed instead, as the note over the result window does (and, when a correction is switched meanwhile with Show processed on, to analyze again to reapply the processing). A message of the status line stays 10 seconds whatever the pointer does; after that, moving the pointer over the image brings back the hint for what is under it. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -104,7 +104,7 @@ there is no region at first, and nothing is cut off.
 | **Use pixel size from** | choose | which pixel size OK uses: the metadata's at full precision (Zeiss: the tag preamble), as printed in it ("Image Pixel Size"), or the pixel size box (the scale bar's, or "Entered" for a typed value); each with its difference from the preferred one, the first in the list. Only what the image offers is listed; with nothing listed the image stays uncalibrated. The list starts at the source in use. Typing a pixel size chooses it; marking the bar only updates its entry, for comparing before choosing it. |
 | **Crop** | tick or untick | whether OK crops the image in the main window at the border line (ticked at first). Unticked, the whole frame is used, the red marks of what is cut off disappear, and the border line only tells on which side the scale bar region is: for a scale bar drawn over the micrograph itself, as in figures of publications, put the border line beyond the bar (on the side of the bar and its label), untick Crop, select **the scale bar only** and click **Auto**. |
 | **Auto** | | show both pictures whole again, put the border line where it was detected (if a panel was detected; else it stays where it is) and look for the scale bar inside the region; its label may be anywhere on the side that is cut off, also a part of a longer line of text ("4.2 mm" in "WD = 4.2 mm"), and the region becomes the box around the bar and its label. In a region the user selected, a bar drawn over the micrograph is found too, of any color, light or dark, with or without end ticks (see [How it works](#how-it-works)). **For a bar drawn over the micrograph, select the scale bar only, not its label:** the whole bar, end ticks included, with little around it. The label is found by itself near the bar on the side that is cut off; a region that also holds the label (and the micrograph between) gives the search more to go wrong on and is less accurate. In the enlarged region, Auto outlines what it read: the label in a red box, the bar in a blue one (each with a dark edge, a pixel outside what it encloses), until the mouse moves over it again. What Auto found, or not, shows in place of the tip under the enlarged region until the mouse moves over it again (also turned or mirrored, see [How it works](#how-it-works)) |
-| **OK** (Enter), **Cancel** (Esc) | | use the crop and the pixel size, or leave everything as it was |
+| **OK** (Enter), **Cancel** (Esc) | | use the crop and the pixel size, or leave everything as it was. Neither changes a pixel: the view, the selected region and the measuring line stay where they are on the frame (cut down to a new crop if they reach beyond it; a view that does not fit shows the whole micrograph), and the result of this image stays, in the new pixel size, without a new analysis; the result window says "Region changed" only if the selected region was cut down |
 
 Below the boxes, **Metadata** shows the pixel size the file states (read-only),
 and below the list the dialog says what the crop and the pixel size will be,
@@ -117,13 +117,16 @@ one that follows from the marked bar (its label over the line's length, also
 while the bar is being marked) as from the scale bar, again as soon as the
 bar is marked anew or a label length typed with the line in place. One that
 follows from a length typed into the pixel box (which removes the line), or
-that is left after the line was removed, counts as the user's. A new crop shows the whole new
-micrograph, selected.
+that is left after the line was removed, counts as the user's. A new crop keeps the view, the selected region and the
+line where they are on the frame, as far as they lie in the new micrograph (see
+**OK** above).
 
 What OK left is remembered. **Calibrate...** opens the dialog again as it
 was left for this image (border line, Crop, region and bar). When a later
-image has no panel that can be found, or no pixel size, the dialog opens by
-itself as the image is loaded, beginning with the remembered border line and
+image has no pixel size (no metadata, and no panel or no scale bar that can be
+found), the dialog opens by itself as the image is loaded (not while **Physical
+unit** of the main window is off; an image whose metadata gives the pixel size
+does not need it, panel or not), beginning with the remembered border line and
 Crop or the remembered scale bar and pixel size for what is missing. Cancel keeps what was detected; in a dialog
 that opened by itself it asks first: with a warning when it began with what
 was remembered (**Calibrate...** begins with what is in use, so that would be
@@ -151,7 +154,7 @@ menus have no such letters.)
 |---|---|---|
 | **Processing** | High-pass filter (an option, off by default) | flat-field the region before the FFT: subtract a Gaussian blur of twice the spacing that a first pass found, which removes the rise towards zero frequency; peaks below half the first pass's frequency, which the filter makes of that rise, are ignored, and the fit starts at a quarter of it at the lowest. It also removes real slow variations (film thickness, domain density) |
 | | **Spectral subtraction** (an option, on by default) | subtract the noise floor (white detector noise, measured above 0.4 cycles/px) from the profile and the 2D spectrum |
-| | **Show processed** (an option, on by default, below a separator) | show the processed image within the analyzed region in the main window; disabled while neither correction above is on |
+| | **Show processed** (an option, on by default, below a separator) | show the processed image within the analyzed region in the main window; disabled and unchecked while neither correction above is on, checked again as it was set when one is |
 | **Integration** | **I(k)**, kI(k), k²I(k), k³I(k) | the curve that is plotted on the right and fitted with the Gaussian; the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only |
 | | **Physical unit** (an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
@@ -274,7 +277,7 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 | `--no-processed` | Processing | do not show the processed image within the analyzed region in the main window ("Show processed" off; no effect with `--no-gui`) |
 | `--integration N` | Integration | fit the Gaussian to k^N I(k), N = 0 (default) to 3 |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
-| `--pixel` | Scale | results in pixels ("Physical unit" off) |
+| `--pixel` | Scale | results and the sizes in the main window in pixels ("Physical unit" off in both); an image then never opens the calibration dialog by itself |
 | `--ui-mode light\|dark` | N/A | light or dark windows, with the Qt 5 or Qt 6 interface only; by default as the system is set up, with Qt 6 also following a change while the program runs (see below) |
 | `--plot-mode light\|dark` | Theme | color scheme of the plots; by default as the windows are drawn, following a change of their mode (light with `--no-gui`) |
 | `--colormap NAME` | Theme | colors of the spectrum, case-sensitive (see below); default `Default` |

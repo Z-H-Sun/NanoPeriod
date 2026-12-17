@@ -519,13 +519,14 @@ class View(object):
         """
         raise NotImplementedError
 
-    def show_result(self, title, headline, lines):
+    def show_result(self, title, headline, lines, front=True):
         """Show (or bring to the front) the result window after its figure
         has been redrawn: *title* is the window's, *headline* a line of its
         own, and *lines* the lines below it, each a list of ``(title, text)``
         parts ("Region:", "Result:", "Note:"), shown with a wide gap between
         them and their titles in bold.  The window has a minimum size, below
-        which the plots could not be read."""
+        which the plots could not be read.  Not *front*: the window is
+        updated where it is (a change made in the main window)."""
         raise NotImplementedError
 
     def show_result_window(self, title=None):
@@ -568,9 +569,10 @@ class View(object):
         """Check or uncheck the options "High-pass filter", "Spectral
         subtraction" and "Show processed" of the "Processing" menu of the
         result window (without notifying the controller).  "Show processed"
-        is disabled while neither correction is on (nothing is processed);
-        it keeps its mark.  May be called before the result window exists,
-        in which case nothing happens."""
+        is disabled and unchecked while neither correction is on (nothing
+        is processed), like "Show legend" without a fit; enabled again, it
+        is checked as *processed_shown* says.  May be called before the
+        result window exists, in which case nothing happens."""
         raise NotImplementedError
 
     def set_graph_options(self, grid, legend, full_range=False, fit=True):

@@ -175,7 +175,7 @@ def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
                            "--analyze", "--snapshot", target, "--quit-after", "30",
-                           "--no-processed"],
+                           "--no-processed", "--pixel"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                           env=environment)
     assert done.returncode == 0, done.stderr.decode(errors="replace")
