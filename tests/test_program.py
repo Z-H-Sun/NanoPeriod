@@ -73,13 +73,14 @@ def frame(tmp_path):
 def test_batch_mode(frame, tmp_path, capsys):
     import NanoPeriod
     figure = str(tmp_path / "result.png")
-    assert NanoPeriod.main(["--no-gui", frame, "--figure", figure]) == 0
+    assert NanoPeriod.build_parser().parse_args([]).weighting == 1     # kI(k) by default
+    assert NanoPeriod.main(["--no-gui", frame, "--weighting", "0", "--figure", figure]) == 0
     out = capsys.readouterr().out
     assert "frame.tif: Spacing 25." in out and " nm" in out        # 100 nm / 50 px / 0.08
     assert "scalebar, 100 nm over 50 px" in out and "removed bottom panel" in out
     assert os.path.getsize(figure) > 10000
 
-    assert NanoPeriod.main(["--no-gui", frame, "--pixel-size", "4 nm"]) == 0
+    assert NanoPeriod.main(["--no-gui", frame, "--weighting", "0", "--pixel-size", "4 nm"]) == 0
     assert "Spacing 50." in capsys.readouterr().out                 # the user's value wins
 
     # The choices of the result window's menus, from the command line.
@@ -89,7 +90,7 @@ def test_batch_mode(frame, tmp_path, capsys):
                                 filtered=False)          # (the default of the command line)
     for logscale, colormap in (("xy", "grayscale"), ("none", "plasma"), ("y", "default"),
                                ("y", "Viridis")):
-        assert NanoPeriod.main(["--no-gui", frame, "--integration", "2", "--logscale", logscale,
+        assert NanoPeriod.main(["--no-gui", frame, "--weighting", "2", "--logscale", logscale,
                                 "--colormap", colormap, "--figure", figure]) == 0
         captured = capsys.readouterr()
         assert "frame.tif: %s" % weighted.summary() in captured.out and not captured.err
@@ -130,7 +131,7 @@ def test_batch_mode(frame, tmp_path, capsys):
     assert NanoPeriod.main(["--no-gui", frame, "--plot-mode", "dark", "--figure", figure]) == 0
     assert not capsys.readouterr().err and os.path.getsize(figure) > 10000
     assert NanoPeriod.LOGSCALES == {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
-    for bad in (["--integration", "4"], ["--logscale", "x"], ["--plot-mode", "Dark"],
+    for bad in (["--weighting", "4"], ["--logscale", "x"], ["--plot-mode", "Dark"],
                 ["--ui-mode", "auto"]):
         with pytest.raises(SystemExit):
             NanoPeriod.main(["--no-gui", frame] + bad)

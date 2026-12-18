@@ -41,7 +41,7 @@ Options of the result
 ---------------------
 Three choices are made in the menus of the result window and kept for the
 session: the *weighting* ``n`` of the curve ``k**n I(k)`` the Gaussian is
-fitted to (menu "Integration"), the axis *scales* of the profile, and the
+fitted to (menu "Fitting"), the axis *scales* of the profile, and the
 *colour map* of the spectrum.  Changing the weighting redoes the fit of the
 result on display (``SpectrumResult.reweighted``; the Fourier transform is
 not repeated) and therefore changes the numbers; the other two only redraw
@@ -257,7 +257,8 @@ class Controller(object):
     result : spectrum.SpectrumResult or None
         Result of the latest successful analysis of the current image.
     weighting : int
-        The Gaussian is fitted to ``k**weighting * I(k)`` (0 by default).
+        The Gaussian is fitted to ``k**weighting * I(k)`` (1 by default, the
+        power per unit of k).
     profile_scale : str
         Axis scales of the profile, a key of ``plotting.SCALES``.
     colormap : str
@@ -350,7 +351,7 @@ class Controller(object):
         # the peak chosen (see choose_peak).
         self.peak_choice = None
         self._busy_depth = 0                # blocks under the wait cursor (_busy)
-        self.weighting = 0
+        self.weighting = 1
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"

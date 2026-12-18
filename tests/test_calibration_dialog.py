@@ -1034,6 +1034,10 @@ def test_metadata_box_list_of_pixel_sizes_and_info(program):
     def look(dialog):
         assert dialog.ok.isDefault() and not dialog.cancel.autoDefault()
         assert not dialog.auto.autoDefault()
+        # F5 clicks Auto, Ctrl+X toggles Crop: shortcuts of the dialog.
+        from gui_qt import qt
+        assert sorted(key.key().toString() for key in dialog.findChildren(qt.QShortcut)) \
+            == ["Ctrl+X", "F5"]
         assert dialog.fields["metadata"].isReadOnly()
         combo = dialog.sources
         entries = [str(combo.itemText(i)) for i in range(combo.count())]

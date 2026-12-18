@@ -10,7 +10,7 @@ Usage::
 ``--ui-mode light|dark`` fixes the mode of the windows (by default they
 follow the system).
 
-``--integration N``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
+``--weighting N``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
 ``--colormap NAME``, ``--pixel``, ``--no-grid``, ``--no-legend`` and
 ``--font NAME`` make the choices of the menus of the result window; they apply
 to ``--no-gui`` (and its ``--figure``) as well.
@@ -130,9 +130,9 @@ def build_parser():
                         help="analyze the whole micrograph of each image and print the result")
     parser.add_argument("--figure", metavar="FILE",
                         help="with --no-gui and one image: save the result figure")
-    parser.add_argument("--integration", type=int, choices=(0, 1, 2, 3), default=0, metavar="N",
-                        help="fit the Gaussian to k^N I(k), N = 0 (default), 1, 2 or 3 "
-                             "(menu Integration of the result window)")
+    parser.add_argument("--weighting", type=int, choices=(0, 1, 2, 3), default=1, metavar="N",
+                        help="fit the Gaussian to k^N I(k), N = 0, 1 (default), 2 or 3 "
+                             "(menu Fitting of the result window)")
     parser.add_argument("--filter", action="store_true",
                         help="flat-field the region with a Gaussian high-pass filter before "
                              "the FFT (switches on High-pass filter in the menu Processing)")
@@ -201,7 +201,7 @@ def run_batch(arguments):
             kept = layout.content
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
             result = spectrum.analyze(image.gray[kept.slices], scale.nm_per_pixel,
-                                      arguments.integration, filtered=arguments.filter,
+                                      arguments.weighting, filtered=arguments.filter,
                                       subtracted=not arguments.no_subtraction)
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
             print(u"%s: FAILED: %s" % (os.path.basename(path), error))
@@ -261,7 +261,7 @@ def run_gui(arguments):
     controller.set_flat_field(arguments.filter)
     controller.set_spectral_subtraction(not arguments.no_subtraction)
     controller.set_show_processed(not arguments.no_processed)
-    controller.set_weighting(arguments.integration)
+    controller.set_weighting(arguments.weighting)
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
     if arguments.plot_mode:                 # else as the system is set up
         controller.set_result_scheme(arguments.plot_mode)

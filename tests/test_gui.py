@@ -375,7 +375,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     # corrections made; notes follow.
     details = view._result_details.text()
     assert details.startswith(u"<b>Region:</b> (840, 600) nm (full image)" + u"&nbsp;" * 4
-                              + u"<b>Result:</b> Gaussian fitted to I(k) at the primary peak: "
+                              + u"<b>Result:</b> Gaussian fitted to kI(k) at the primary peak: "
                               + u"k\u2080 (\u00b1\u03c3) = (")
     first = details.split(u"<br>")[0]
     # The formulas, not the numbers: those are in the headline right above.
@@ -420,7 +420,7 @@ def test_region_without_a_peak_is_shown_without_a_fit(program, tmp_path):
     assert view._result_window is not None and view._result_window.isVisible()
     assert view._status.text() == u"No result: " + result.problem
     assert view._result_headline.text() == u"No result"
-    assert u"No Gaussian fitted to I(k): " + result.problem in view._result_details.text()
+    assert u"No Gaussian fitted to kI(k): " + result.problem in view._result_details.text()
     figure = view._result_canvas.figure
     assert plotting.fit_artists(figure) == []
     assert figure.nanoperiod_heading.get_text() == u"noise.tif: no peak found"
@@ -914,18 +914,19 @@ def test_small_image_is_not_simplified(loaded, qtbot):
 
 
 # -- menus of the result window -------------------------------------------------
-def test_result_menus(loaded):
+def test_result_menus(loaded, qtbot):
     import plotting
+    from gui_qt import qt
     controller, view, panel = loaded
     assert (controller.weighting, controller.profile_scale, controller.colormap) \
-        == (0, "log-linear", "Default")
+        == (1, "log-linear", "Default")
     assert controller.result_scheme == "light"                # (off-screen: no dark mode)
     controller.set_colormap("Viridis")                        # before any result: remembered
     view._analyze.click()
     window, figure = view._result_window, view._result_canvas.figure
     # (Axes of the figure: spectrum, profile, colour bar.)
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
-    assert titles == ["Processing", "Integration", "Scale", "Theme", "Graph"]
+    assert titles == ["Processing", "Fitting", "Scale", "Theme", "Graph"]
     processing = window.menuBar().actions()[0].menu().actions()
     assert [a.text() for a in processing] == [u"&High-pass filter", u"&Spectral subtraction",
                                               u"", u"Show &processed"]
@@ -933,10 +934,12 @@ def test_result_menus(loaded):
     assert all(a.isCheckable() for a in processing)
     assert [a.isChecked() for a in processing] == [False, True, True]   # the defaults
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
-        == ([u"I(k)", u"kI(k)", u"k\u00b2I(k)", u"k\u00b3I(k)"] if sys.platform == "darwin"
-            else [u"I(k)\t[&0]", u"kI(k)\t[&1]", u"k\u00b2I(k)\t[&2]", u"k\u00b3I(k)\t[&3]"])
+        == [u"&Averaged", u"2D &Lorentz", u"&Kratky", u"2D &Porod"]
+    assert [a.shortcut().toString() for a in window.menuBar().actions()[1].menu().actions()] \
+        == ["Ctrl+0", "Ctrl+1", "Ctrl+2", "Ctrl+3"]
     assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
+    assert view._result_physical.shortcut().toString() == "Ctrl+U"
     # No line before "Other...", one after it; three full stops, not an ellipsis.
     assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
         == ["&Light", "D&ark", "", "&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...",
@@ -944,26 +947,60 @@ def test_result_menus(loaded):
     assert [a.text() for a in window.menuBar().actions()[4].menu().actions()] \
         == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
             "Save &2D...", "Save &1D..."]
+    assert [a.shortcut().toString() for a in window.menuBar().actions()[4].menu().actions()] \
+        == ["F3", "F4", "Ctrl+A", "", "Ctrl+F", "", "Ctrl+D", "Ctrl+S"]
+    assert [a.shortcut().toString() for a in window.menuBar().actions()[0].menu().actions()] \
+        == ["Ctrl+B", "Ctrl+R", "", "F2"]
+    assert view._fit_color_action.shortcut().toString() == "Ctrl+I"
     # Every menu has its own letter for Alt, and so has every entry within a menu.
     for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
         texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
-        if sys.platform == "darwin" and texts[0] == u"I(k)":
-            continue                                # no access keys there on macOS
         letters = [t[t.index("&") + 1].lower() for t in texts if t]
         assert len(letters) == len(set(letters)) == len([t for t in texts if t])
 
     def checked(actions):
         return [key for key, action in actions.items() if action.isChecked()]
 
-    assert checked(view._weighting_actions) == [0]
+    assert checked(view._weighting_actions) == [1]
     assert checked(view._scale_actions) == ["log-linear"]
     assert checked(view._colormap_actions) == ["Viridis"]
+
+    # Ctrl+L, Ctrl+T, Ctrl+M sit on the entry after the checked one, and move on.
+    def keyed(actions):
+        return [(key, action.shortcut().toString()) for key, action in actions.items()
+                if not action.shortcut().isEmpty()]
+
+    assert keyed(view._scale_actions) == [("linear-linear", "Ctrl+L")]
+    assert keyed(view._scheme_actions) == [("dark", "Ctrl+T")]
+    assert keyed(view._colormap_actions) == [("Inferno", "Ctrl+M")]
+    window.activateWindow()
+    control = qt.qt_enum("KeyboardModifier", "ControlModifier")
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_L"), control)
+    assert controller.profile_scale == "linear-linear"
+    assert keyed(view._scale_actions) == [("log-log", "Ctrl+L")]
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_L"), control)
+    assert controller.profile_scale == "log-log" and keyed(view._scale_actions) == [
+        ("log-linear", "Ctrl+L")]
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_M"), control)
+    assert controller.colormap == "Inferno" and keyed(view._colormap_actions) == [(None, "Ctrl+M")]
+    asked = []
+    view.ask_colormap = lambda names, current, colors: asked.append(current)      # cancelled
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_M"), control)
+    assert asked == ["Inferno"] and controller.colormap == "Inferno"
+    assert checked(view._colormap_actions) == ["Inferno"]
+    controller.set_colormap("magma")                          # another: Default comes next
+    assert keyed(view._colormap_actions) == [("Default", "Ctrl+M")]
+    controller.set_colormap("Viridis")
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_T"), control)
+    assert controller.result_scheme == "dark" and keyed(view._scheme_actions) == [("light", "Ctrl+T")]
+    controller.set_result_scheme("light")
+    controller.set_profile_scale("log-linear")
     spectrum_axes, profile_axes = figure.get_axes()[0], figure.get_axes()[1]
     # A preset on a light figure: much power is dark.
     assert spectrum_axes.images[0].get_cmap().name == "viridis_r"
     assert (profile_axes.get_yscale(), profile_axes.get_xscale()) == ("log", "linear")
 
-    # Integration: the fit is redone for the weighted curve; everything follows.
+    # Fitting: the fit is redone for the weighted curve; everything follows.
     plain = controller.result
     view._weighting_actions[2].trigger()
     weighted = controller.result
@@ -1193,7 +1230,7 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
     figure.canvas.draw()                                      # the stroke can be rendered
     labels = [line.get_label() for line in figure.get_axes()[1].get_lines()
               if not line.get_label().startswith("_")]
-    assert labels == [u"$I(k)$ profile", u"Gaussian fit", u"Peak $k_0$ ($\\pm\\sigma$)",
+    assert labels == [u"$k\\,I(k)$ profile", u"Gaussian fit", u"Peak $k_0$ ($\\pm\\sigma$)",
                       u"Baseline"]
     # The legend lists them with the baseline before the peak position.
     assert [t.get_text() for t in figure.get_axes()[1].get_legend().get_texts()] \
@@ -1973,7 +2010,7 @@ def test_dark_mode_arguments(monkeypatch):
 
 
 def test_underlined_letters_and_shortcuts(loaded, qtbot):
-    """Alt+letter for every button and option; Ctrl+O / Ctrl+Enter still work."""
+    """Alt+letter for every button and option; Ctrl+... still work."""
     from gui_qt import qt
     controller, view, panel = loaded
     texts = [view._open.text(), view._full.text(), view._calibrate.text(), view._contrast.text(),
@@ -1989,6 +2026,27 @@ def test_underlined_letters_and_shortcuts(loaded, qtbot):
     controller.open_dialog = lambda: opened.append(True)
     view.window.activateWindow()
     control = qt.qt_enum("KeyboardModifier", "ControlModifier")
+
+    def press(letter):
+        qtbot.keyClick(view.window, qt.qt_enum("Key", "Key_" + letter), control)
+
+    # Ctrl+B and Ctrl+U toggle the two options.
+    contrast, physical = controller.auto_contrast, controller.physical_unit_choice
+    press("B")
+    qtbot.waitUntil(lambda: controller.auto_contrast != contrast, timeout=2000)
+    press("U")
+    qtbot.waitUntil(lambda: controller.physical_unit_choice != physical, timeout=2000)
+    assert view._contrast.isChecked() != contrast and view._physical.isChecked() != physical
+    # Ctrl+A selects the whole viewport again.
+    panel.set_roi(RotatedRect.from_bounds(40, 30, 200, 150))
+    press("A")
+    qtbot.waitUntil(lambda: panel.roi == RotatedRect.full(MICRO_SHAPE), timeout=2000)
+    # Ctrl+L opens the calibration dialog.
+    shown = []
+    view._exec_dialog = lambda dialog: shown.append(dialog) and False
+    press("L")
+    qtbot.waitUntil(lambda: bool(shown), timeout=2000)
+    # (Last: the result window, which then opens, has keys of its own.)
     qtbot.keyClick(view.window, qt.qt_enum("Key", "Key_Return"), control)
     qtbot.waitUntil(lambda: controller.result is not None, timeout=5000)
 
@@ -3228,7 +3286,10 @@ def test_main_window_layout(program, frame_path, qtbot):
     assert view._analyze.width() == gui_qt.qt.text_width(
         metrics, view._analyze.text().replace("&", "")) + gui_qt.ANALYZE_PADDING
     controller.calibrate_dialog()                             # does nothing, and does not fail
-    assert "(middle click on the image)" in view._full.toolTip()
+    assert view._full.toolTip().startswith("Ctrl+A\nSelect everything")
+    assert view._full.toolTip().endswith("\nA click with the middle mouse button on the image "
+                                         "does the same")
+    assert view._analyze.toolTip() == "Ctrl+Return\nFourier-analyze the selected region"
     view.window.resize(1000, 800)
     qtbot.wait(30)
 
@@ -3455,6 +3516,7 @@ def test_save_plots(loaded, tmp_path):
 def test_save_data(loaded, tmp_path):
     controller, view, panel = loaded
     controller.set_flat_field(True)               # (both corrections in the files)
+    controller.set_weighting(0)                   # (unweighted: no column for the curve)
     view._analyze.click()
     result = controller.result
     target = str(tmp_path / "numbers.csv")
@@ -3561,6 +3623,7 @@ def test_save_data(loaded, tmp_path):
 def test_full_range(loaded):
     import plotting
     controller, view, panel = loaded
+    controller.set_weighting(0)                   # (the profile itself is plotted)
     view._analyze.click()
     figure, canvas = view._result_canvas.figure, view._result_canvas
     option = view._graph_actions["full_range"]
@@ -3939,7 +4002,7 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     assert chosen.selected == 1 and chosen.fit.center == pytest.approx(0.13, rel=0.04)
     assert view._status.text().startswith(u"Result: " + chosen.summary() +
                                           u", from the selected peak, with ")
-    assert u"Gaussian fitted to I(k) at the selected peak: " in view._result_details.text()
+    assert u"Gaussian fitted to kI(k) at the selected peak: " in view._result_details.text()
     assert u"The primary peak (\u25bd) is at spacing " in view._result_details.text()
     assert [(index, color) for index, color, _ in markers()] == [(0, primary)]
     # Larger where the plot has room for the normal legend, smaller where not.
@@ -3958,7 +4021,7 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     assert np.hypot(*circle.get_xydata().T).max() == pytest.approx(chosen.fit.center)
     # Another weighting, and the corrections: the same peak; back: the same fit.
     assert controller.set_weighting(2) and controller.result.selected == 1
-    controller.set_weighting(0)
+    controller.set_weighting(chosen.weighting)
     assert controller.result.selected == 1 and controller.result.fit.center == chosen.fit.center
     controller.set_spectral_subtraction(False)
     assert controller.result.selected == 1 and controller.result.noise_floor is None

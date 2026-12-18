@@ -25,7 +25,7 @@ Main window::
 
 The result figure appears in a second window, which is reused for every
 analysis and has Matplotlib's navigation toolbar (zoom, pan, save) and a menu
-bar with three menus: Integration, Scale and Theme.  Two small dialogs belong
+bar with three menus: Fitting, Scale and Theme.  Two small dialogs belong
 to the Theme menu: a list of all colour maps with a colour bar
 (:class:`_ColormapDialog`), and Qt's colour chooser for the colour of the fit.
 
@@ -43,9 +43,8 @@ import gui_qt_compat
 import plotting
 from compat import drop_pending_draw, set_toolbar_label, toolbar_label
 from gui_base import (COLORMAP_CHOICES, COLORMAP_HINT_NOTE, COLORMAP_HINTS, LABELS, MENU_HINTS,
-                      SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, WEIGHTING_CHOICES,
-                      WEIGHTING_HINTS, Backend,
-                      View)
+                      SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, SHORTCUTS,
+                      WEIGHTING_CHOICES, WEIGHTING_HINTS, WEIGHTING_SHORTCUTS, Backend, View)
 
 __all__ = ["QtBackend", "QtView"]
 
@@ -920,6 +919,18 @@ def _make_default(button):
     button.setDefault(True)
 
 
+def _click_on_key(window, name, button, tip):
+    """Have the key ``SHORTCUTS[name]`` click *button* (or toggle a check
+    box) while *window* is active, and give the button the tooltip *tip*
+    below that key.  A shortcut of the window, not of the button: a button
+    has one shortcut only, and that is the underlined letter of its text.
+    (animateClick does nothing while the button is disabled.)"""
+    shortcut = SHORTCUTS[name]
+    key = qt.QShortcut(QtGui.QKeySequence(shortcut), window)
+    key.activated.connect(button.animateClick)
+    button.setToolTip(shortcut + u"\n" + tip)
+
+
 def _cursor(shape, widget):
     """The Qt cursor for one of the :data:`gui_base.CURSORS` over *widget*
     (created on first use, cached by shape and scaling)."""
@@ -1357,15 +1368,9 @@ class _CalibrationDialog(QtWidgets.QDialog):
         # Auto on its own at the left, OK and Cancel where the system puts them.
         buttons_row = QtWidgets.QHBoxLayout()
         self.auto = QtWidgets.QPushButton(LABELS["auto"])
-        self.auto.setToolTip(u"Reset the image zoom and the crop border line, and\n"
-                             u"redo the scalebar measurement in the selected region\n"
-                             u"Note: For better auto scalebar measurement, select\n"
-                             u"the region containing the scalebar only, not its label")
         buttons_row.addWidget(self.auto)
         self.crop = QtWidgets.QCheckBox(LABELS["crop"])
         self.crop.setChecked(True)
-        self.crop.setToolTip(u"Crop out the annotation panel beyond the border line in the "
-                             u"main window.\nUntick for a scalebar drawn over the image itself.")
         self.crop.toggled.connect(lambda checked: self.editor.crop_changed(bool(checked)))
         buttons_row.addWidget(self.crop)
         buttons = QtWidgets.QDialogButtonBox()
@@ -1378,6 +1383,14 @@ class _CalibrationDialog(QtWidgets.QDialog):
             button.setAutoDefault(False)
         self.ok.setAutoDefault(True)
         self.auto.clicked.connect(lambda checked=False: self.editor.auto())
+        _click_on_key(self, "auto", self.auto,
+                      u"Reset the image zoom and the crop border line, and\n"
+                      u"redo the scalebar measurement in the selected region\n"
+                      u"Note: For better auto scalebar measurement, select\n"
+                      u"the region containing the scalebar only, not its label")
+        _click_on_key(self, "crop", self.crop,
+                      u"Crop out the annotation panel beyond the border line in the main "
+                      u"window.\nUntick for a scalebar drawn over the image itself.")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -1529,23 +1542,25 @@ class QtView(View):
         # text cursor says so.
         _looks_read_only(self._path)
         controls.addWidget(self._path, 1)
-        self._open = self._button(controls, LABELS["open"], controller.open_dialog, "Ctrl+O",
-                                  u"Open a micrograph (Ctrl+O); files can also be dropped here")
-        self._full = self._button(controls, LABELS["full"], controller.reset_roi, None,
-                                  u"Select everything that is displayed as the region to analyze "
-                                  u"(middle click on the image)")
-        self._calibrate = self._button(controls, LABELS["calibrate"], controller.calibrate_dialog,
-                                       None, u"Check or change where the annotation panel is "
+        self._open = self._button(controls, "open", controller.open_dialog,
+                                  u"Open a micrograph; files can also be dropped here")
+        self._full = self._button(controls, "full", controller.reset_roi,
+                                  u"Select everything that is displayed as the region to analyze\n"
+                                  u"A click with the middle mouse button on the image does the "
+                                  u"same")
+        self._calibrate = self._button(controls, "calibrate", controller.calibrate_dialog,
+                                       u"Check or change where the annotation panel is "
                                        u"cut off and the pixel size")
         self._contrast = QtWidgets.QCheckBox(LABELS["contrast"])
-        self._contrast.setToolTip(u"Show the image with automatic brightness and contrast\n"
-                                  u"(display only; the analysis always uses the original data)")
         self._contrast.toggled.connect(lambda checked: controller.set_auto_contrast(checked))
+        _click_on_key(self.window, "contrast", self._contrast,
+                      u"Show the image with automatic brightness and contrast\n"
+                      u"(display only; the analysis always uses the original data)")
         controls.addWidget(self._contrast)
         self._physical = QtWidgets.QCheckBox(LABELS["physical"])
-        self._physical.setToolTip(u"Display lengths in physical units (e.g., nanometers) "
-                                  u"instead of pixels")
         self._physical.toggled.connect(lambda checked: controller.set_physical_unit(checked))
+        _click_on_key(self.window, "physical", self._physical,
+                      u"Display lengths in physical units (e.g., nanometers) instead of pixels")
         controls.addWidget(self._physical)
 
         # -- text above the image, with the Analyze button -------------------
@@ -1563,8 +1578,8 @@ class QtView(View):
             info.addWidget(label, index // 2, index % 2)
         info.setColumnStretch(0, 1)
         info.setColumnStretch(1, 1)
-        self._analyze = self._button(None, LABELS["analyze"], controller.analyze, "Ctrl+Return",
-                                     u"Fourier-analyze the selected region (Ctrl+Enter)")
+        self._analyze = self._button(None, "analyze", controller.analyze,
+                                     u"Fourier-analyze the selected region")
         self._analyze.setDefault(True)
         font = self._analyze.font()
         font.setBold(True)
@@ -1659,17 +1674,12 @@ class QtView(View):
             self.controller.ui_mode_changed(dark)
 
     # -- construction helpers ----------------------------------------------
-    def _button(self, layout, text, callback, shortcut, tip):
-        button = QtWidgets.QPushButton(text)
+    def _button(self, layout, name, callback, tip):
+        """A push button ``LABELS[name]`` with the key ``SHORTCUTS[name]``."""
+        button = QtWidgets.QPushButton(LABELS[name])
         # ``clicked`` passes a "checked" flag, which the callbacks do not take.
         button.clicked.connect(lambda checked=False: callback())
-        if shortcut:
-            # A shortcut of the window, not of the button: a button has one
-            # shortcut only, and that is the underlined letter of its text.
-            # (animateClick does nothing while the button is disabled.)
-            key = qt.QShortcut(QtGui.QKeySequence(shortcut), self.window)
-            key.activated.connect(button.animateClick)
-        button.setToolTip(tip)
+        _click_on_key(self.window, name, button, tip)
         if layout is not None:
             layout.addWidget(button)
         return button
@@ -1943,10 +1953,15 @@ class QtView(View):
                 processing_menu.addSeparator()
             action = processing_menu.addAction(LABELS[name])
             action.setCheckable(True)
+            action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
             action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
             self._processing_actions[name] = action
         self._weighting_actions = self._choice_menu(
-            bar.addMenu(LABELS["menu_integration"]), WEIGHTING_CHOICES, controller.set_weighting)
+            bar.addMenu(LABELS["menu_fitting"]), WEIGHTING_CHOICES, controller.set_weighting)
+        # (Shown in the menu next to the names, as all shortcuts of the menus;
+        # they work while the result window is active.)
+        for value, action in self._weighting_actions.items():
+            action.setShortcut(QtGui.QKeySequence(WEIGHTING_SHORTCUTS[value]))
         scale_menu = bar.addMenu(LABELS["menu_scale"])
         self._scale_actions = self._choice_menu(
             scale_menu, SCALE_CHOICES, controller.set_profile_scale)
@@ -1954,6 +1969,7 @@ class QtView(View):
         scale_menu.addSeparator()
         self._result_physical = scale_menu.addAction(LABELS["physical"])
         self._result_physical.setCheckable(True)
+        self._result_physical.setShortcut(QtGui.QKeySequence(SHORTCUTS["physical"]))
         self._result_physical.triggered.connect(
             lambda checked=False: controller.set_result_physical_unit(checked))
         # Theme: light or dark figure (the windows stay as they are), the
@@ -1968,6 +1984,7 @@ class QtView(View):
             other=(LABELS["other_colormap"], controller.choose_colormap))
         theme_menu.addSeparator()
         self._fit_color_action = theme_menu.addAction(LABELS["fit_color"])
+        self._fit_color_action.setShortcut(QtGui.QKeySequence(SHORTCUTS["fit_color"]))
         self._fit_color_action.triggered.connect(
             lambda checked=False: controller.choose_fit_color())
         # Graph: three options, the font, and saving the plots or their numbers.
@@ -1978,6 +1995,7 @@ class QtView(View):
                                ("full_range", controller.set_full_range)):
             action = graph_menu.addAction(LABELS[name])
             action.setCheckable(True)
+            action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
             action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
             self._graph_actions[name] = action
         graph_menu.addSeparator()
@@ -1989,6 +2007,8 @@ class QtView(View):
                 continue
             name, callback = entry
             action = graph_menu.addAction(LABELS[name])
+            if name in SHORTCUTS:
+                action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
             action.triggered.connect(lambda checked=False, callback=callback: callback())
             self._graph_actions[name] = action
         self._add_menu_hints(bar)
@@ -2038,6 +2058,18 @@ class QtView(View):
                        self._fit_color_action):
             action.setEnabled(bool(fit))
 
+    @staticmethod
+    def _move_step_key(actions, shortcut):
+        """Put *shortcut* on the entry after the checked one of a
+        single-choice menu (after the last: the first), where the menu shows
+        it, and take it off the others: the key steps through the entries,
+        and moves on with the mark."""
+        entries = next(iter(actions.values())).actionGroup().actions()
+        checked = [index for index, action in enumerate(entries) if action.isChecked()]
+        following = (checked[0] + 1) % len(entries) if checked else 0
+        for index, action in enumerate(entries):
+            action.setShortcut(QtGui.QKeySequence(shortcut if index == following else u""))
+
     def _choice_menu(self, menu, choices, callback, other=None):
         """Fill a menu with mutually exclusive entries.
 
@@ -2082,6 +2114,11 @@ class QtView(View):
             action = actions.get(value, actions.get(None))
             if action is not None:
                 action.setChecked(True)
+        # Ctrl+L, Ctrl+T and Ctrl+M: the next scale, scheme and colormap
+        # (after Inferno: "Other...", which opens the list of all of them).
+        self._move_step_key(self._scale_actions, SHORTCUTS["next_scale"])
+        self._move_step_key(self._scheme_actions, SHORTCUTS["next_scheme"])
+        self._move_step_key(self._colormap_actions, SHORTCUTS["next_colormap"])
 
     def show_result(self, title, headline, lines, front=True):
         self._result_headline.setText(headline)
@@ -2190,6 +2227,11 @@ class QtBackend(Backend):
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(u"NanoPeriod")
             except Exception:
                 pass
+        # "Ctrl" in the shortcuts is the Control key on macOS too, as the
+        # tooltips and menus say, rather than Command (for which Qt takes it
+        # there by default).  To be set before the application object exists.
+        QtCore.QCoreApplication.setAttribute(
+            qt.qt_enum("ApplicationAttribute", "AA_MacDontSwapCtrlAndMeta"))
         self.application = qt.application(["NanoPeriod"] + list(arguments), ui_mode)
         self.application.setApplicationName("NanoPeriod")
         self.icon = _application_icon()          # kept for the lifetime of the application

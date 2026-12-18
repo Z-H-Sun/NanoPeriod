@@ -27,12 +27,11 @@ to the controller (``controller.open_dialog()``, ``controller.analyze()``,
 ...) and displays what the controller tells it to.
 """
 
-import sys
 from importlib import import_module
 
 from compat import pixel_ratio
 
-__all__ = ["CURSORS", "WEIGHTING_CHOICES", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
+__all__ = ["CURSORS", "SHORTCUTS", "WEIGHTING_CHOICES", "WEIGHTING_SHORTCUTS", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
            "LABELS", "MENU_HINTS", "WEIGHTING_HINTS", "SCALE_HINTS", "SCHEME_HINTS",
            "COLORMAP_HINTS", "COLORMAP_HINT_NOTE", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
@@ -57,7 +56,7 @@ LABELS = {
     "high_pass_filter": u"&High-pass filter",
     "spectral_subtraction": u"&Spectral subtraction",
     "show_processed": u"Show &processed",
-    "menu_integration": u"&Integration",
+    "menu_fitting": u"&Fitting",
     "menu_scale": u"&Scale",
     "menu_theme": u"&Theme",
     "other_colormap": u"&Other...",
@@ -80,16 +79,30 @@ LABELS = {
     "use_source": u"&Use pixel size from:",
 }
 
+#: Keyboard shortcuts of buttons, options and menu entries, by name as in
+#: :data:`LABELS`, in addition to their access keys, and the three keys that
+#: step through a single-choice menu of the result window: those of the main
+#: window, the calibration dialog and the result window each work while their
+#: window is active.  "Ctrl" is the Control key on macOS too (the Qt
+#: interface turns off Qt's swapping it for Command there).
+SHORTCUTS = {
+    "open": "Ctrl+O", "full": "Ctrl+A", "calibrate": "Ctrl+L", "contrast": "Ctrl+B",
+    "physical": "Ctrl+U", "analyze": "Ctrl+Return",          # main window
+    "auto": "F5", "crop": "Ctrl+X",                           # calibration dialog
+    "high_pass_filter": "Ctrl+B", "spectral_subtraction": "Ctrl+R",    # result window
+    "show_processed": "F2", "fit_color": "Ctrl+I", "show_grid": "F3", "show_legend": "F4",
+    "full_range": "Ctrl+A", "font": "Ctrl+F", "save_spectrum": "Ctrl+D", "save_profile": "Ctrl+S",
+    "next_scale": "Ctrl+L", "next_scheme": "Ctrl+T", "next_colormap": "Ctrl+M",
+}
+
 #: The single-choice menus of the result window, as ``(value, label)`` in the
 #: order shown.  The values are what the controller methods take.
-#: "Integration": the curve the Gaussian is fitted to, ``k**n I(k)``
-#: (``Controller.set_weighting``).  The access key is the exponent, after a
-#: tab (shown at the right edge of the menu).  Not on macOS: it takes the
-#: text after a tab for a keyboard shortcut, cannot read this one (a box with
-#: a question mark), and its menus have no access keys anyway.
-WEIGHTING_CHOICES = ((0, u"I(k)\t[&0]"), (1, u"kI(k)\t[&1]"), (2, u"k\u00b2I(k)\t[&2]"),
-                     (3, u"k\u00b3I(k)\t[&3]")) if sys.platform != "darwin" else \
-                    ((0, "I(k)"), (1, "kI(k)"), (2, u"k\u00b2I(k)"), (3, u"k\u00b3I(k)"))
+#: "Fitting": the weighting, the curve the Gaussian is fitted to, ``k**n I(k)``
+#: (``Controller.set_weighting``), by name; the hints give the curves.
+WEIGHTING_CHOICES = ((0, u"&Averaged"), (1, u"2D &Lorentz"), (2, u"&Kratky"), (3, u"2D &Porod"))
+#: Keyboard shortcuts of the "Fitting" entries, by value: the exponent n, which
+#: the menu shows next to the names.
+WEIGHTING_SHORTCUTS = {0: "Ctrl+0", 1: "Ctrl+1", 2: "Ctrl+2", 3: "Ctrl+3"}
 #: "Scale": power axis - frequency axis of the profile
 #: (``Controller.set_profile_scale``).
 SCALE_CHOICES = (("log-log", u"Log-lo&g"), ("log-linear", u"&Log-linear"),
@@ -134,10 +147,15 @@ MENU_HINTS = {
 }
 #: The same for the single-choice menus, by value (as in the choices above).
 WEIGHTING_HINTS = {
-    0: u"Fit the Gaussian to I(k) and plot the I(k) profile vs k",
-    1: u"Fit the Gaussian to kI(k) and plot the kI(k) profile vs k",
-    2: u"Fit the Gaussian to k\u00b2I(k) and plot the k\u00b2I(k) profile vs k",
-    3: u"Fit the Gaussian to k\u00b3I(k) and plot the k\u00b3I(k) profile vs k",
+    0: u"Fit the Gaussian to I(k) and plot the I(k) profile vs k\n"
+       u"Mean power for each |k| as measured; low frequencies weigh most and thus may cause "
+       u"overestimation of L\u2080",
+    1: u"Fit the Gaussian to kI(k) and plot the kI(k) profile vs k\n"
+       u"Lorentz-corrected power spectrum of 2D data; default for line- or dot-like patterns",
+    2: u"Fit the Gaussian to k\u00b2I(k) and plot the k\u00b2I(k) profile vs k\n"
+       u"Kratky plot, the Lorentz correction of 3D; no geometric justification for 2D",
+    3: u"Fit the Gaussian to k\u00b3I(k) and plot the k\u00b3I(k) profile vs k\n"
+       u"Porod plot of 2D data: levels off at high frequencies for sharp domain boundaries",
 }
 SCALE_HINTS = {
     "log-log": u"Plot the profile in logarithmic power and frequency scales",
@@ -240,15 +258,15 @@ class View(object):
     ==========================  ===========================================
     "Open" button, Ctrl+O       ``open_dialog()``
     file dropped on the window  ``open_image(path)``
-    "Auto contrast" toggled     ``set_auto_contrast(bool)``
-    "Physical unit" toggled     ``set_physical_unit(bool)``
-    "Full viewport" button      ``reset_roi()`` (the image panel calls it for a
+    "Auto contrast", Ctrl+B     ``set_auto_contrast(bool)``
+    "Physical unit", Ctrl+U     ``set_physical_unit(bool)``
+    "Full viewport", Ctrl+A     ``reset_roi()`` (the image panel calls it for a
                                 middle click on the image as well)
-    "Calibrate..." button       ``calibrate_dialog()`` (enabled while an image
+    "Calibrate...", Ctrl+L      ``calibrate_dialog()`` (enabled while an image
                                 is shown)
     double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
-    result menu "Integration"   ``set_weighting(int)``
+    result menu "Fitting"       ``set_weighting(int)`` (also Ctrl+0 ... Ctrl+3)
     result menu "Scale"         ``set_profile_scale(str)``; its last entry,
                                 the option "Physical unit", calls
                                 ``set_result_physical_unit(bool)``
@@ -502,7 +520,7 @@ class View(object):
     def make_result_canvas(self, figure):
         """Create the result window (hidden) with *figure* embedded in it,
         Matplotlib's navigation toolbar, room for text, and the three
-        menus "Integration", "Scale" and "Theme"; return the canvas.
+        menus "Fitting", "Scale" and "Theme"; return the canvas.
 
         The result window is a window of its own, not one that floats above
         the main window: the user goes back and forth between selecting a
