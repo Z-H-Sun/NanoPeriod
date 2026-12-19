@@ -24,8 +24,8 @@ Design notes
   the rise towards low frequencies.
 * The top axis of the profile repeats the frequency axis as spacing
   ``d = 1/k``.  It is the same quantity in another unit, not a second scale.
-* What the fit contributes (the circle in the spectrum; the Gaussian, its
-  baseline and the line at the peak position in the profile) is drawn with
+* What the fit contributes (the circle in the spectrum; the fitted peak, its
+  background and the line at the fitted k0 in the profile) is drawn with
   ordinary, labelled lines.  They therefore appear in the "Customize" dialog
   of Matplotlib's toolbar, where colour, style and width can be changed, and
   each of them can be hidden and shown again (:func:`fit_artists`; the
@@ -85,13 +85,14 @@ DARK_INK_HIDDEN = "#5f5f5f"
 DARK_GRID = "#404040"
 DARK_AXIS = "#626262"
 DARK_SERIES_DATA = "#338ced"
-#: The marker of the primary peak while another one is fitted: a light fill in
-#: the hue of the data with an outline in the ink of tick labels (a dark fill
-#: on a dark figure), against the neutral markers of the other peaks.
-PRIMARY_MARKER = "#9cc8f7"
-DARK_PRIMARY_MARKER = "#1f5fa6"
+#: The marker of the primary peak while another one is fitted: a pale fill in
+#: the hue of the data with an outline in the ink of tick labels (a deep fill
+#: on a dark figure), against the neutral markers of the other peaks; close to
+#: the background, as the open triangle that stands for it in the notes.
+PRIMARY_MARKER = "#dcebfa"
+DARK_PRIMARY_MARKER = "#1f364d"
 #: Categorical slot 2: what the fit drew (the circle in the spectrum; the
-#: Gaussian, its baseline, the line at the peak position and its band in the
+#: fitted peak, its background, the line at the fitted k0 and its band in the
 #: profile).  This is the default of the ``fit_color`` arguments below.
 SERIES_FIT = "#f47230"
 #: Outline around the circle in the spectrum: color (same as figure background,
@@ -115,15 +116,15 @@ MINOR_TICKS = dict(length=2, width=0.6, pad=3.4)
 AXIS_WIDTH = 0.8
 GRID_WIDTH = 0.8
 #: Width of the measured profile, the Gaussian, the circle and the line at the
-#: peak position (about 2 px on screen); of the baseline.
+#: fitted k0 (about 2 px on screen); of the background.
 LINE_WIDTH = 1.5
-BASELINE_WIDTH = 1.0
+BACKGROUND_WIDTH = 1.0
 #: Dash patterns, ``(offset, (on, off))`` in units of the line width (Matplotlib
 #: scales them by it): the circle (Matplotlib's "--"), the line at the peak
-#: position (dots), the baseline.
+#: position (dots), the background.
 CIRCLE_DASHES = (0, (3.7, 1.6))
 CENTER_DASHES = (0, (1, 1.4))
-BASELINE_DASHES = (0, (5, 3))
+BACKGROUND_DASHES = (0, (5, 3))
 #: The profile less the noise floor scatters about zero where only noise is
 #: left, and the flat field leaves the first rings near zero.  On a logarithmic
 #: power axis the bottom is therefore taken from this percentile of the positive
@@ -149,9 +150,9 @@ PEAK_MARKER_RINGS = 2
 NOTE_BOX_ALPHA = 0.85
 NOTE_SIZES = (12, 9)
 #: What can be hidden and shown again, in the order of :func:`fit_artists`:
-#: the circle in the spectrum; the Gaussian, the line at the peak position
-#: (with the band of one standard deviation) and the baseline in the profile.
-FIT_PARTS = ("circle", "fit", "center", "baseline")
+#: the circle in the spectrum; the fitted peak, the line at the fitted k0
+#: (with the band of one standard deviation) and the background in the profile.
+FIT_PARTS = ("circle", "fit", "center", "background")
 #: One-hue ramp for the power spectrum, light (low) to dark (high).
 SPECTRUM_COLORS = ("#ffffff", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd",
                    "#1757ac", "#0e3d7e", "#082a5c")
@@ -649,7 +650,7 @@ def draw_spectrum(ax, result, colormap=DEFAULT_COLORMAP, fit_color=SERIES_FIT,
         turn = np.linspace(0.0, 2.0 * math.pi, 361)
         circle = Line2D(q0 * np.cos(turn), q0 * np.sin(turn), color=fit_color,
                         linewidth=LINE_WIDTH, linestyle=CIRCLE_DASHES, zorder=3,
-                        label=u"Fitted peak position $k_0$")
+                        label=u"Fitted $k_0$")
         circle.set_path_effects([
             patheffects.withStroke(linewidth=LINE_WIDTH + 2.0 * RING_STROKE_WIDTH,
                                    foreground=colors["surface"], alpha=RING_STROKE_ALPHA)])
@@ -783,24 +784,24 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
         band = ax.axvspan(q0 - sigma, q0 + sigma, color=fit_color, alpha=0.10, linewidth=0,
                           zorder=1)
         window = np.linspace(result.frequency[fit.first], result.frequency[fit.last], 300)
-        model, baseline = fit(window), fit.baseline(window)
+        model, background = fit(window), fit.background(window)
         if log_scale:
-            # A straight baseline may dip below zero at the ends of the window;
-            # that part cannot be drawn on a logarithmic axis.
+            # A straight background may dip below zero at the ends of the
+            # window; that part cannot be drawn on a logarithmic axis.
             model = np.where(model > 0, model, np.nan)
-            baseline = np.where(baseline > 0, baseline, np.nan)
+            background = np.where(background > 0, background, np.nan)
         fit_line, = ax.plot(window * pixels_per_unit, model, color=fit_color,
-                            linewidth=LINE_WIDTH, zorder=4, label=u"Gaussian fit")
+                            linewidth=LINE_WIDTH, zorder=4, label=u"Fitted peak")
         center_line = ax.axvline(q0, color=fit_color, linewidth=LINE_WIDTH,
                                  linestyle=CENTER_DASHES, zorder=2,
-                                 label=u"Peak $k_0$ ($\\pm\\sigma$)")
-        base_line, = ax.plot(window * pixels_per_unit, baseline, color=fit_color,
-                             linewidth=BASELINE_WIDTH, linestyle=BASELINE_DASHES, zorder=4,
-                             label=u"Baseline")
-        # The band belongs to the line at the peak position: they go together.
+                                 label=u"Fitted $k_0$ ($\\pm\\sigma$)")
+        background_line, = ax.plot(window * pixels_per_unit, background, color=fit_color,
+                                   linewidth=BACKGROUND_WIDTH, linestyle=BACKGROUND_DASHES,
+                                   zorder=4, label=u"Background")
+        # The band belongs to the line at the fitted k0: they go together.
         ax.nanoperiod_fit_artists = [("fit", [fit_line]), ("center", [center_line, band]),
-                                     ("baseline", [base_line])]
-        fit_lines = [fit_line, base_line, center_line]
+                                     ("background", [background_line])]
+        fit_lines = [fit_line, background_line, center_line]
 
     # Other significant peaks: small neutral markers with a surface ring,
     # all of them, also outside the view (a pan may bring them in).  Without
@@ -843,7 +844,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
     # shaded band mark k0 and k0 +- sigma, and the top axis reads them off as
     # spacings.
     # Short entries, so that the legend covers little of the curve: the
-    # profile, the Gaussian, its baseline, the peak position.
+    # profile, the fitted peak, its background, the fitted k0.
     entries = [data_line] + fit_lines
 
     def place_legend(axes_width, axes_height):
@@ -871,7 +872,7 @@ def draw_profile(ax, result, scale=DEFAULT_SCALE, fit_color=SERIES_FIT, grid=Tru
             covered = int(((points[:, 0] >= x0) & (points[:, 0] <= x0 + across) &
                            (points[:, 1] >= y0) & (points[:, 1] <= y0 + up)).sum())
             if peak is not None and x0 <= peak <= x0 + across:
-                covered += 5                    # the line at the peak position runs through
+                covered += 5                    # the line at the fitted k0 runs through
             if least is None or covered < least:
                 best, least = corner, covered
         # A legend entry looks like its line; hidden lines keep their entries.

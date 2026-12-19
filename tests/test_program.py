@@ -176,7 +176,7 @@ def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
                            "--analyze", "--snapshot", target, "--quit-after", "30",
-                           "--no-processed", "--pixel"],
+                           "--no-processed", "--pixel", "--paracrystal"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                           env=environment)
     assert done.returncode == 0, done.stderr.decode(errors="replace")
@@ -190,7 +190,11 @@ def test_batch_mode_corrections(frame, capsys):
     import NanoPeriod
     assert NanoPeriod.main(["--no-gui", frame]) == 0
     out = capsys.readouterr().out
-    assert "    Background: Gaussian high-pass filter off\n" in out and "    Noise: spectral subtraction, by" in out
+    assert "    Field: Gaussian high-pass filter off\n" in out and "    Noise: spectral subtraction, by" in out
     assert NanoPeriod.main(["--no-gui", frame, "--filter", "--no-subtraction"]) == 0
     out = capsys.readouterr().out
-    assert "    Background: Gaussian high-pass filter" in out and "    Noise: spectral subtraction off\n" in out
+    assert "    Field: Gaussian high-pass filter" in out and "    Noise: spectral subtraction off\n" in out
+    # The paracrystal model, without any note.
+    assert NanoPeriod.main(["--no-gui", frame, "--paracrystal"]) == 0
+    captured = capsys.readouterr()
+    assert "frame.tif: Spacing" in captured.out and not captured.err

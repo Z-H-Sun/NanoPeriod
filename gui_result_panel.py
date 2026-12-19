@@ -8,9 +8,9 @@ the fit off and on with the mouse, to look at the bare data underneath:
 
 ==============================  =============================================
 pointer near the dashed circle  the cursor becomes a hand; a click (left or
-(spectrum), the Gaussian, the   right button) hides that part
-baseline or the dotted line at
-the peak position (profile)
+(spectrum), the fitted peak, its right button) hides that part
+background or the dotted line at
+the fitted k0 (profile)
 pointer on the legend entry of  the cursor becomes a hand; a click hides the
 one of these parts              part, or shows it again if it is hidden
 pointer on the marker of a      the cursor becomes a hand; a click (left or
@@ -30,7 +30,7 @@ toolbar that otherwise shows the coordinates of the pointer
 spectrum itself the coordinates stay, and the second line, which tells the
 value under the pointer, ends with a hint at the wheel (:data:`SPECTRUM_VALUE`).
 
-The dotted line at the peak position and the shaded band of one standard
+The dotted line at the fitted k0 and the shaded band of one standard
 deviation around it are one part: they disappear and return together.  The
 legends stay complete, so that the entry of a hidden part stays where it can
 be clicked; it is only written fainter.  (If the legends are switched off
@@ -109,17 +109,17 @@ RANGE_SHIFT = 0.1
 #: What a click does, shown instead of the coordinates while the pointer is
 #: over a part of the fit (:data:`plotting.FIT_PARTS`) or its legend entry.
 HIDE_HINTS = {
-    "circle": u"Click to hide the peak position",
-    "fit": u"Click to hide the Gaussian fit",
-    "center": u"Click to hide the peak position and SD band",
-    "baseline": u"Click to hide the fit baseline",
+    "circle": u"Click to hide the circle at k\u2080",
+    "fit": u"Click to hide the fitted peak",
+    "center": u"Click to hide the line at k\u2080 and its SD band",
+    "background": u"Click to hide the fit background",
 }
 #: The same for the legend entry of a part that is hidden.
 SHOW_HINTS = {
-    "circle": u"Click to show the peak position",
-    "fit": u"Click to show the Gaussian fit",
-    "center": u"Click to show the peak position and SD band",
-    "baseline": u"Click to show the fit baseline",
+    "circle": u"Click to show the circle at k\u2080",
+    "fit": u"Click to show the fitted peak",
+    "center": u"Click to show the line at k\u2080 and its SD band",
+    "background": u"Click to show the fit background",
 }
 #: Shown over the marker of a peak that is not fitted.
 PEAK_HINT = u"Click to fit this peak instead"

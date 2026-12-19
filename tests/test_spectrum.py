@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Fourier analysis on textures whose spectrum is known by construction."""
 
+import io
 import os
 
 import numpy as np
@@ -138,7 +139,7 @@ def test_noise_floor_is_the_level_of_white_noise():
     # A peak whose fit window covers the band leaves too few rings.
     wide = spectrum.Peak(200, 0.45, 1.0, 1.0, 60.0, smoothed_fwhm=60.0)
     assert spectrum.noise_floor(frequency, np.full(len(frequency), 36.0), [wide]) is None
-    # The floor does not change the Gaussian (its baseline takes a constant),
+    # The floor does not change the Gaussian (its background takes a constant),
     # only the curve: the same fit on the profile with or without it.
     plain = spectrum.fit_peak(frequency, measured, result.peaks, result.primary,
                               lowest=spectrum.passband_frequency(result.flat_field))
@@ -309,8 +310,8 @@ def test_noise_of_a_turned_region_allows_for_the_resampling():
 def test_corrections_can_be_switched():
     """Without the filter the first pass is the result; flat_fielded adds the
     second pass later, as analyze would have made it.  The spectral
-    subtraction switches back and forth on the measured floor, also in the
-    first pass, in the 2-D spectrum and in the fit."""
+    subtraction measures the floor only when it is on, and switches back and
+    forth, also in the first pass, in the 2-D spectrum and in the fit."""
     image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=25, noise_sigma=6.0, slow=20.0)
     both = spectrum.analyze(image)
     plain = spectrum.analyze(image, filtered=False)
@@ -320,20 +321,46 @@ def test_corrections_can_be_switched():
     assert not later.filter_off and later.flat_field == both.flat_field
     assert later.fit.center == both.fit.center and later.first_pass.spacing == plain.spacing
     off = spectrum.analyze(image, subtracted=False)
-    assert off.noise_floor is None and off.measured_floor == both.noise_floor
-    assert off.first_pass.noise_floor is None
+    assert off.subtraction_off and off.noise_floor is None
+    assert off.first_pass.subtraction_off and off.first_pass.noise_floor is None
+    assert not both.subtraction_off
     assert np.allclose(off.profile, both.profile + both.noise_floor)
     assert np.allclose(off.view, both.view + np.float32(both.noise_floor), atol=1e-3)
     assert np.allclose(off.whole(), both.whole() + np.float32(both.noise_floor), atol=1e-3)
     assert off.corrections()[1] == u"spectral subtraction off"
     assert off.ring_gains is None
-    back = off.with_subtraction(True)
-    assert back.noise_floor == both.noise_floor
+    back = off.with_subtraction(True)                       # measured only now
+    assert back.noise_floor == both.noise_floor and not back.subtraction_off
+    assert back.first_pass.noise_floor == both.first_pass.noise_floor
     assert np.allclose(back.profile, both.profile) and back.fit.center == pytest.approx(
         both.fit.center, rel=1e-9)
     assert both.with_subtraction(True) is both
     weighted = off.reweighted(2)
-    assert weighted.noise_floor is None and weighted.measured_floor == both.noise_floor
+    assert weighted.noise_floor is None and weighted.subtraction_off
+    assert both.with_subtraction(False).with_subtraction(True).noise_floor == both.noise_floor
+    assert off.with_subtraction(False) is off
+    # The table says the same as the result window: off, or none and why.
+    assert off.corrections()[1] == u"spectral subtraction off"
+
+
+def test_subtraction_on_without_a_floor_says_none(tmp_path):
+    """Switched on but no floor measured (the spectrum does not level off):
+    none, and why; switched off, off."""
+    image = synthetic.ring_texture((300, 420), 0.08, 0.008, seed=25, noise_sigma=6.0)
+    on = spectrum.analyze(image, filtered=False)
+    none = on._replace(noise_floor=None)          # (as if none could be measured)
+    path = str(tmp_path / "table.csv")
+    spectrum.write_table(none, path)
+    head = io.open(path, encoding="utf-8").read()
+    assert u"# Spectral subtraction from I: none (the spectrum does not level off above k = " \
+        u"0.4 1/px)\n" in head
+    assert none.corrections()[1].startswith(u"no spectral subtraction (the spectrum does not "
+                                            u"level off above k = ")
+    spectrum.write_table(on.with_subtraction(False), path)
+    assert u"# Spectral subtraction from I: off\n" in io.open(path, encoding="utf-8").read()
+    spectrum.write_table(spectrum.analyze(image, filtered=False, subtracted=False), path)
+    assert u"# Flat field: off\n# Spectral subtraction from I: off\n" in \
+        io.open(path, encoding="utf-8").read()
 
 
 def test_window_cut_only_where_it_starts_at_the_limit():
@@ -487,6 +514,137 @@ def test_real_sample_spacing(sample):
 # ---------------------------------------------------------------------------
 # weighting, scales, colour maps
 # ---------------------------------------------------------------------------
+def test_paracrystal_fit_finds_the_model_it_is_made_of():
+    """On a profile that is the paracrystal model itself, the fit gives back
+    L0 and SD; k0 and sigma are 1/L0 and SD/L0**2, and the fit is drawn
+    like the Gaussian (model and background)."""
+    frequency = np.arange(257) / 512.0
+    spacing, spread, beta = 16.0, 2.4, 1.5
+    with np.errstate(divide="ignore", invalid="ignore"):
+        model = 1000.0 * (frequency * spacing) ** -beta * \
+            spectrum.lattice_factor(frequency, spacing, spread) + 5.0
+    model[0] = model[1]
+    counts = np.maximum(1, np.round(2 * np.pi * np.arange(257))).astype(float)
+    peaks, primary = spectrum.find_peaks(frequency, model, counts)
+    for weighting in spectrum.WEIGHTINGS:
+        fit = spectrum.fit_paracrystal(frequency, model / frequency.clip(1e-9) ** weighting,
+                                       peaks, primary, weighting)
+        assert fit.model == "paracrystal"
+        assert fit.spacing == pytest.approx(spacing, rel=0.005)
+        assert fit.spread == pytest.approx(spread, rel=0.02)
+        assert (fit.center, fit.sigma) == pytest.approx((1.0 / fit.spacing,
+                                                         fit.spread / fit.spacing ** 2))
+        inside = frequency[fit.first:fit.last + 1]
+        assert fit(inside) == pytest.approx(model[fit.first:fit.last + 1], rel=0.01)
+        assert np.all(fit.background(inside) < fit(inside).max())
+
+
+def test_paracrystal_model_on_lines_at_random_spacings():
+    """Lines at independent spacings: the paracrystal model finds their
+    mean and spread, the Gaussian a much smaller spread; the model is kept
+    through the other ways of redoing the fit, and switched back and forth."""
+    image, spacings = synthetic.paracrystal_lines((1024, 1024), 16.0, 1.6, band=64, seed=1)
+    drawn = spacings.std() / spacings.mean()
+    result = spectrum.analyze(image, None, 1, filtered=False, model="paracrystal")
+    assert result.model == result.fit.model == "paracrystal"
+    assert result.spacing == pytest.approx(spacings.mean(), rel=0.02)
+    assert abs(result.relative_sd - drawn) < 0.03
+    gaussian = result.remodeled("gaussian")
+    assert gaussian.model == gaussian.fit.model == "gaussian"
+    assert gaussian.relative_sd < 0.5 * result.relative_sd
+    assert gaussian.remodeled("paracrystal").spacing == pytest.approx(result.spacing)
+    assert result.remodeled("paracrystal") is result
+    for other in (result.reweighted(2), result.with_subtraction(False),
+                  result.with_pixel_size(2.0)):
+        assert other.model == other.fit.model == "paracrystal"
+    # The filter's second pass and its first pass fit the model too.
+    filtered = spectrum.analyze(image, None, 1, model="paracrystal")
+    assert filtered.fit.model == filtered.first_pass.fit.model == "paracrystal"
+    assert filtered.remodeled("gaussian").first_pass.model == "gaussian"
+    with pytest.raises(ValueError):
+        spectrum.analyze(image, None, 1, model="lorentzian")
+    with pytest.raises(ValueError):
+        result.remodeled("lorentzian")
+
+
+def test_notes_for_the_paracrystal_model():
+    """The notes measure the paracrystal peak by its own width, which is not
+    its sigma, and give its broad peak a note of its own."""
+    frequency = np.arange(257) / 512.0                   # k0 = 1/16 px: ring 32
+
+    def fit(relative, first=20, last=60):
+        return spectrum.ParacrystalFit(16.0, relative * 16.0, 1.0, 1.0, 0.0, 0.1, 0.1, first, last)
+
+    def notes(fit):
+        return spectrum._notes(frequency, fit, [None], 0, ("px", 1.0))
+
+    broad = notes(fit(0.3))
+    assert any(note.startswith(u"The spread is large (SD more than 25% of the spacing); the peak "
+                               u"may thus merge into the rise towards zero frequency") for note in broad)
+    assert not any(u"first-order propagation" in note for note in broad)
+    assert not any(note.startswith(u"The spread is large") for note in notes(fit(0.2)))
+    # A sharp peak is unresolved although its sigma is not.
+    sharp = fit(0.06)
+    resolution = spectrum.WINDOW_SIGMA_BINS / 512.0
+    assert sharp.width < 2.0 * resolution < sharp.sigma
+    smallest = sharp.spread_of_width(2.0 * resolution)
+    assert sharp.spread < smallest
+    assert u"The frequency resolution of this region cannot tell an SD below %s px; the SD here " \
+        u"is thus an upper limit." % units.format_number(smallest, 3) in notes(sharp)[0]
+    # The inverse of the width, for either model.
+    assert sharp.spread_of_width(sharp.width) == pytest.approx(sharp.spread)
+    # The window, in widths of the peak: 6 rings to each side are enough for
+    # SD/L0 = 20% (a width of 3.5 rings, a sigma of 6.4), 3 are not.
+    assert not any(u"fit window" in note for note in notes(fit(0.2, 26, 38)))
+    assert any(u"fit window" in note for note in notes(fit(0.2, 29, 38)))
+    # In the unit of the result: as shown on screen, or in ASCII.
+    short = fit(0.2, 29, 38)
+    window = 1.5 * short.width / 0.1
+    shown = spectrum._notes(frequency, short, [None], 0, (u"\u00b5m", 0.1))
+    plain = spectrum._notes(frequency, short, [None], 0, (u"um", 0.1), ascii=True)
+    assert u"(less than %s \u00b5m\u207b\u00b9) on one side of the peak; the spacing and SD " \
+        u"may be inaccurate." % units.format_number(window, 3) in shown[0]
+    assert u"(less than %s 1/um)" % units.format_number(window, 3) in plain[0]
+    assert all(ord(character) < 128 for character in plain[0])
+    # A Gaussian's width is its sigma.
+    gaussian = spectrum.PeakFit(0.0625, 0.01, 1.0, 0.0, 0.0, 0.001, 0.001, 20, 60)
+    assert gaussian.width == gaussian.sigma
+    assert gaussian.spread_of_width(gaussian.width) == pytest.approx(0.01 / 0.0625 ** 2)
+
+
+def test_notes_give_lengths_in_the_unit_of_the_result():
+    """A spacing of micrometers: the notes say µm in the result window and
+    um in files and on the console, as the result does."""
+    image, spacings = synthetic.paracrystal_lines((512, 512), 16.0, 0.8, band=32, seed=4)
+    result = spectrum.analyze(image, 100.0, 1, filtered=False)      # 1.6 µm
+    assert result.length_unit[0] == u"\u00b5m" and len(result.peaks) > 1
+    further = [note for note in result.notes if u"further peak" in note][0]
+    plain = [note for note in result.plain_notes if u"further peak" in note][0]
+    assert further.endswith(u" \u00b5m.") and plain.endswith(u" um.")
+    assert not any(u" nm" in note for note in result.notes + result.plain_notes)
+
+
+def test_table_head_of_either_model(tmp_path):
+    """The head of the table says the same things in the same order for both
+    models (the model, its background, the results, the parameters), and
+    holds no commas, which a spreadsheet would take for separators."""
+    image, spacings = synthetic.paracrystal_lines((512, 512), 16.0, 1.6, band=32, seed=2)
+    gaussian = spectrum.analyze(image, 2.0, 1, filtered=False)
+    for result, model in ((gaussian, u"Gaussian"),
+                          (gaussian.remodeled("paracrystal"), u"Paracrystal model (Hosemann)")):
+        path = str(tmp_path / "table.csv")
+        spectrum.write_table(result, path)
+        head = [line[2:] for line in io.open(path, encoding="utf-8").read().split("\n")
+                if line.startswith("# ")]
+        titles = [line.split(" ")[0] for line in head]
+        start = head.index([line for line in head if line.startswith(model + u" fitted to $kI(k)$ "
+                                                                     u"between k = ")][0])
+        assert titles[start + 1:start + 6] == [u"Model:", u"Background:", u"Spacing", u"Fitted",
+                                               u"Parameters:"]
+        assert head[start].endswith(u" 1/nm")
+        assert not any(u"," in line for line in head), [line for line in head if u"," in line]
+
+
 def test_weighting_refits_the_same_peak():
     image = synthetic.ring_texture((500, 700), 0.08, 0.012, seed=5)
     plain = spectrum.analyze(image, 2.0)
@@ -635,10 +793,10 @@ def test_peak_found_but_not_fitted():
     assert not result.has_fit and result.problem.startswith("Too few points")
     # A note says where the peak is, in the unit of the result.
     spacing = 1.0 / result.peak.frequency
-    assert result.notes[0] == (u"A peak (\u25bc) was found at spacing %s nm, but it could not be "
+    assert result.notes[0] == (u"A peak (\u25bc) was found at spacing %s nm but could not be "
                                u"fitted." % units.format_number(2.0 * spacing, 4))
     assert result.with_pixel_size(None).notes[0].endswith(
-        u"%s px, but it could not be fitted." % units.format_number(spacing, 4))
+        u"%s px but could not be fitted." % units.format_number(spacing, 4))
     # ... and that a larger region would not help: it is at the Nyquist limit.
     # There no noise floor can be told apart either.
     assert len(result.notes) == 2 and result.noise_floor is None
@@ -648,15 +806,15 @@ def test_peak_found_but_not_fitted():
                                               u"level off above k = ")
     # With further peaks, the note names the primary one and the others.
     peaks = [spectrum.Peak(10, 0.1, 1.0, 1.0, 2.0), spectrum.Peak(40, 0.4, 1.0, 1.0, 2.0)]
-    notes = spectrum._unfitted_notes(peaks, 1, None)
-    assert notes[0] == (u"The primary peak (\u25bc), at spacing 2.5 px, could not be fitted; "
+    notes = spectrum._unfitted_notes(peaks, 1, ("px", 1.0))
+    assert notes[0] == (u"The primary peak (\u25bc) at spacing 2.5 px could not be fitted; "
                         u"1 further peak (\u25bc) at spacing 10 px.")
-    assert spectrum._unfitted_notes(peaks, 1, None, marks=False)[0] == (
-        u"The primary peak, at spacing 2.5 px, could not be fitted; 1 further peak at "
+    assert spectrum._unfitted_notes(peaks, 1, ("px", 1.0), ascii=True)[0] == (
+        u"The primary peak at spacing 2.5 px could not be fitted; 1 further peak at "
         u"spacing 10 px.")
     assert len(notes) == 2 and "Nyquist" in notes[1]                 # 2.5 px: close to it
-    assert spectrum._unfitted_notes(peaks, 0, None)[1:] == []       # 10 px: not
-    assert spectrum._unfitted_notes([], None, 2.0) == []
+    assert spectrum._unfitted_notes(peaks, 0, ("px", 1.0))[1:] == []       # 10 px: not
+    assert spectrum._unfitted_notes([], None, ("nm", 2.0)) == []
     figure = plotting.result_figure(result, title="nyquist.tif")
     assert plotting.heading(result, "nyquist.tif") == "nyquist.tif: peak not fitted"
     profile = figure.nanoperiod_axes[1]
@@ -694,7 +852,7 @@ def test_spectrum_colormaps():
     assert not plotting.colormap_exists("no such map")
     # The dashed circle is explained above the spectrum; the profile has a closed frame.
     axes = figure.get_axes()
-    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [u"Fitted peak position $k_0$"]
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [u"Fitted $k_0$"]
     assert axes[1].spines["right"].get_visible() and not axes[1].yaxis.get_ticks_position() == "right"
     # The picture of the spectrum does not depend on the weighting of the fit.
     figure = plotting.result_figure(result.reweighted(3))
@@ -752,7 +910,7 @@ def test_layout_adapts_to_the_size_of_the_figure():
             corners.add(legend._loc)
             # The entries stay complete and in their order.
             assert [t.get_text() for t in legend.get_texts()][1:] == [
-                u"Gaussian fit", u"Baseline", u"Peak $k_0$ ($\\pm\\sigma$)"]
+                u"Fitted peak", u"Background", u"Fitted $k_0$ ($\\pm\\sigma$)"]
             # No point of the curves lies under it more than under any other corner
             # would (checked loosely: the curve does not pass through its middle).
             line = ax.get_lines()[0]
@@ -764,12 +922,12 @@ def test_layout_adapts_to_the_size_of_the_figure():
 
     # A hidden line keeps its legend entry when the legend is made anew.
     lines = dict((name, artists) for name, ax, artists in plotting.fit_artists(figure))
-    lines["baseline"][0].set_visible(False)
+    lines["background"][0].set_visible(False)
     plotting.adapt_layout(figure)
     legend = figure.get_axes()[1].get_legend()
     handles = legend_handles(legend)
     assert all(handle.get_visible() for handle in handles) and len(handles) == 4
-    assert not lines["baseline"][0].get_visible()
+    assert not lines["background"][0].get_visible()
 
 
 def test_drawing_again_lays_out_like_a_new_figure():
@@ -923,7 +1081,7 @@ def test_another_peak_can_be_fitted(tmp_path):
     head = [line[2:] for line in open(path, encoding="ascii") if line.startswith("# ")]
     assert "Note: The primary peak is at spacing %s nm.\n" % units.format_number(
         2.0 / result.peak.frequency, 4) in head                      # (no marks in a file)
-    assert any(line.startswith("Peak fitted: a selected one, in place of the primary peak (at k = ")
+    assert any(line.startswith("Peak fitted: a selected one in place of the primary peak (at k = ")
                for line in head)
     spectrum.write_table(result, path)
     head = [line[2:] for line in open(path, encoding="ascii") if line.startswith("# ")]
@@ -938,9 +1096,9 @@ def test_another_peak_can_be_fitted(tmp_path):
 def test_selected_peak_not_fitted_says_so():
     result = spectrum.analyze(two_rings(), 2.0)
     peaks = result.peaks
-    notes = spectrum._unfitted_notes(peaks, 1, 2.0, 0)
-    assert notes[0] == u"The selected peak (\u25bc), at spacing %s nm, could not be fitted." % \
+    notes = spectrum._unfitted_notes(peaks, 1, ("nm", 2.0), 0)
+    assert notes[0] == u"The selected peak (\u25bc) at spacing %s nm could not be fitted." % \
         units.format_number(2.0 / peaks[1].frequency, 4)
     assert notes[1] == u"The primary peak (\u25bd) is at spacing %s nm." % \
         units.format_number(2.0 / peaks[0].frequency, 4)
-    assert spectrum._unfitted_notes(peaks, 0, 2.0)[0].startswith(u"The primary peak (\u25bc), at spacing ")
+    assert spectrum._unfitted_notes(peaks, 0, ("nm", 2.0))[0].startswith(u"The primary peak (\u25bc) at spacing ")

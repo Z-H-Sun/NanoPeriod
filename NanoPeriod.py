@@ -10,7 +10,7 @@ Usage::
 ``--ui-mode light|dark`` fixes the mode of the windows (by default they
 follow the system).
 
-``--weighting N``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
+``--weighting N``, ``--paracrystal``, ``--logscale xy|y|none``, ``--plot-mode light|dark``,
 ``--colormap NAME``, ``--pixel``, ``--no-grid``, ``--no-legend`` and
 ``--font NAME`` make the choices of the menus of the result window; they apply
 to ``--no-gui`` (and its ``--figure``) as well.
@@ -131,7 +131,10 @@ def build_parser():
     parser.add_argument("--figure", metavar="FILE",
                         help="with --no-gui and one image: save the result figure")
     parser.add_argument("--weighting", type=int, choices=(0, 1, 2, 3), default=1, metavar="N",
-                        help="fit the Gaussian to k^N I(k), N = 0, 1 (default), 2 or 3 "
+                        help="fit the peak to k^N I(k), N = 0, 1 (default), 2 or 3 "
+                             "(menu Fitting of the result window)")
+    parser.add_argument("--paracrystal", action="store_true",
+                        help="fit Hosemann's paracrystal model to the peak instead of a Gaussian "
                              "(menu Fitting of the result window)")
     parser.add_argument("--filter", action="store_true",
                         help="flat-field the region with a Gaussian high-pass filter before "
@@ -202,7 +205,8 @@ def run_batch(arguments):
             scale = calibration.calibrate(image, layout, arguments.pixel_size)
             result = spectrum.analyze(image.gray[kept.slices], scale.nm_per_pixel,
                                       arguments.weighting, filtered=arguments.filter,
-                                      subtracted=not arguments.no_subtraction)
+                                      subtracted=not arguments.no_subtraction,
+                                      model="paracrystal" if arguments.paracrystal else "gaussian")
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
             print(u"%s: FAILED: %s" % (os.path.basename(path), error))
             failures += 1
@@ -222,7 +226,7 @@ def run_batch(arguments):
         for title, note in scale.notes:
             print(u"    Note: %s" % (note if title == calibration.NOTE else u"%s %s" % (title, note)))
         filtered, noise = result.corrections()
-        print(u"    Background: %s" % filtered)
+        print(u"    Field: %s" % filtered)
         print(u"    Noise: %s" % noise)
         for note in result.plain_notes:
             print(u"    Note: %s" % note)
@@ -262,6 +266,7 @@ def run_gui(arguments):
     controller.set_spectral_subtraction(not arguments.no_subtraction)
     controller.set_show_processed(not arguments.no_processed)
     controller.set_weighting(arguments.weighting)
+    controller.set_fit_model("paracrystal" if arguments.paracrystal else "gaussian")
     controller.set_profile_scale(LOGSCALES[arguments.logscale])
     if arguments.plot_mode:                 # else as the system is set up
         controller.set_result_scheme(arguments.plot_mode)

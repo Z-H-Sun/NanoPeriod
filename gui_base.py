@@ -31,7 +31,8 @@ from importlib import import_module
 
 from compat import pixel_ratio
 
-__all__ = ["CURSORS", "SHORTCUTS", "WEIGHTING_CHOICES", "WEIGHTING_SHORTCUTS", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
+__all__ = ["CURSORS", "SHORTCUTS", "WEIGHTING_CHOICES", "WEIGHTING_SHORTCUTS", "MODEL_CHOICES",
+           "MODEL_HINTS", "SCALE_CHOICES", "SCHEME_CHOICES", "COLORMAP_CHOICES",
            "LABELS", "MENU_HINTS", "WEIGHTING_HINTS", "SCALE_HINTS", "SCHEME_HINTS",
            "COLORMAP_HINTS", "COLORMAP_HINT_NOTE", "View",
            "Backend", "BackendUnavailable", "BACKENDS", "load_backend", "shift_from_event"]
@@ -92,17 +93,21 @@ SHORTCUTS = {
     "high_pass_filter": "Ctrl+B", "spectral_subtraction": "Ctrl+R",    # result window
     "show_processed": "F2", "fit_color": "Ctrl+I", "show_grid": "F3", "show_legend": "F4",
     "full_range": "Ctrl+A", "font": "Ctrl+F", "save_spectrum": "Ctrl+D", "save_profile": "Ctrl+S",
-    "next_scale": "Ctrl+L", "next_scheme": "Ctrl+T", "next_colormap": "Ctrl+M",
+    "next_model": "Ctrl+G", "next_scale": "Ctrl+L", "next_scheme": "Ctrl+T",
+    "next_colormap": "Ctrl+M",
 }
 
 #: The single-choice menus of the result window, as ``(value, label)`` in the
 #: order shown.  The values are what the controller methods take.
-#: "Fitting": the weighting, the curve the Gaussian is fitted to, ``k**n I(k)``
+#: "Fitting": the weighting, the curve the peak is fitted to, ``k**n I(k)``
 #: (``Controller.set_weighting``), by name; the hints give the curves.
 WEIGHTING_CHOICES = ((0, u"&Averaged"), (1, u"2D &Lorentz"), (2, u"&Kratky"), (3, u"2D &Porod"))
 #: Keyboard shortcuts of the "Fitting" entries, by value: the exponent n, which
 #: the menu shows next to the names.
 WEIGHTING_SHORTCUTS = {0: "Ctrl+0", 1: "Ctrl+1", 2: "Ctrl+2", 3: "Ctrl+3"}
+#: "Fitting", below a separator: the model fitted to the peak
+#: (``Controller.set_fit_model``).
+MODEL_CHOICES = (("gaussian", u"&Gaussian fit"), ("paracrystal", u"Para&crystal model"))
 #: "Scale": power axis - frequency axis of the profile
 #: (``Controller.set_profile_scale``).
 SCALE_CHOICES = (("log-log", u"Log-lo&g"), ("log-linear", u"&Log-linear"),
@@ -147,15 +152,21 @@ MENU_HINTS = {
 }
 #: The same for the single-choice menus, by value (as in the choices above).
 WEIGHTING_HINTS = {
-    0: u"Fit the Gaussian to I(k) and plot the I(k) profile vs k\n"
+    0: u"Fit the peak to I(k) and plot the I(k) profile vs k\n"
        u"Mean power for each |k| as measured; low frequencies weigh most and thus may cause "
        u"overestimation of L\u2080",
-    1: u"Fit the Gaussian to kI(k) and plot the kI(k) profile vs k\n"
+    1: u"Fit the peak to kI(k) and plot the kI(k) profile vs k\n"
        u"Lorentz-corrected power spectrum of 2D data; default for line- or dot-like patterns",
-    2: u"Fit the Gaussian to k\u00b2I(k) and plot the k\u00b2I(k) profile vs k\n"
+    2: u"Fit the peak to k\u00b2I(k) and plot the k\u00b2I(k) profile vs k\n"
        u"Kratky plot, the Lorentz correction of 3D; no geometric justification for 2D",
-    3: u"Fit the Gaussian to k\u00b3I(k) and plot the k\u00b3I(k) profile vs k\n"
+    3: u"Fit the peak to k\u00b3I(k) and plot the k\u00b3I(k) profile vs k\n"
        u"Porod plot of 2D data: levels off at high frequencies for sharp domain boundaries",
+}
+MODEL_HINTS = {
+    "gaussian": u"Fit a Gaussian on a straight background to the peak\n"
+                u"The SD will likely underestimate the real spread of spacings",
+    "paracrystal": u"Fit Hosemann's model, with randomly varying spacings between neighbors\n"
+                   u"The results will be inaccurate if the pattern is short-range-ordered",
 }
 SCALE_HINTS = {
     "log-log": u"Plot the profile in logarithmic power and frequency scales",
@@ -266,7 +277,8 @@ class View(object):
                                 is shown)
     double click on the image   handled by the image panel (zoom in and out)
     "Analyze" button            ``analyze()``
-    result menu "Fitting"       ``set_weighting(int)`` (also Ctrl+0 ... Ctrl+3)
+    result menu "Fitting"       ``set_weighting(int)`` (also Ctrl+0 ... Ctrl+3);
+                                below a separator ``set_fit_model(str)``
     result menu "Scale"         ``set_profile_scale(str)``; its last entry,
                                 the option "Physical unit", calls
                                 ``set_result_physical_unit(bool)``
@@ -572,11 +584,12 @@ class View(object):
         back.  A toolkit without such a line may leave this out."""
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
-                           physical_available=True, scheme=None):
+                           physical_available=True, scheme=None, model=None):
         """Mark the current choices in the menus of the result window (without
         notifying the controller).  A *colormap* that is not among
         :data:`COLORMAP_CHOICES` marks "Other...".  *scheme* is one of
-        :data:`SCHEME_CHOICES` (``None``: leave the mark as it is).  *physical_unit* is the
+        :data:`SCHEME_CHOICES` and *model* one of :data:`MODEL_CHOICES`
+        (``None``: leave the mark as it is).  *physical_unit* is the
         state of the option "Physical unit" at the end of the "Scale" menu;
         it is disabled if not *physical_available* (uncalibrated image).
         May be called before the result window exists, in which case nothing

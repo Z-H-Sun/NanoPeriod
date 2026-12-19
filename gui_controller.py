@@ -151,7 +151,7 @@ PENDING_ANALYSIS_NOTE = (u"Pending analysis...", None)
 #: and still be the same: going through another view rounds a little.
 REGION_TOLERANCE = 1e-6
 #: Shown in the dialog that asks for the colour of the fit.
-FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and baseline, etc.\n"
+FIT_COLOR_TIP = (u"This color is used for the fitted circle, peak, and background, etc.\n"
                  u"To change other styles or other objects with more flexibility, you "
                  u"can use the \u201cEdit axis, curve and image parameters\u201d button "
                  u"in the toolbar below the plots, but changes made there will only "
@@ -174,10 +174,16 @@ SOURCE_NAMES = {
 
 
 #: Which peak was fitted, the primary one or one chosen in place of it (see
-#: Controller.choose_peak): in the status line ("Result: ..., from the primary
-#: peak") and in the text below the result figure ("Gaussian fitted to I(k)
-#: at the primary peak").
+#: Controller.choose_peak): in the status line ("Result: ..., Gaussian fit to
+#: kI(k) at the primary peak") and in the text below the result figure
+#: ("Gaussian fitted to kI(k) at the primary peak").
 PEAK_NAMES = (u"primary", u"selected")
+#: The models fitted to the peak (``spectrum.FIT_MODELS``), as the texts name
+#: them: at the start of a text (below the result figure, "Paracrystal model
+#: fitted to kI(k) ...") and within one (the status line, "..., paracrystal
+#: model fit to kI(k) ...").
+MODEL_NAMES = {"gaussian": (u"Gaussian", u"Gaussian"),
+               "paracrystal": (u"Paracrystal model", u"paracrystal model")}
 #: The names of the corrections, as the status line names those applied.
 FLAT_FIELD_NAME = u"Gaussian high-pass filter"
 SUBTRACTION_NAME = u"spectral subtraction"
@@ -257,8 +263,11 @@ class Controller(object):
     result : spectrum.SpectrumResult or None
         Result of the latest successful analysis of the current image.
     weighting : int
-        The Gaussian is fitted to ``k**weighting * I(k)`` (1 by default, the
+        The peak is fitted to ``k**weighting * I(k)`` (1 by default, the
         power per unit of k).
+    fit_model : str
+        The model fitted to the peak, one of ``spectrum.FIT_MODELS``
+        ("gaussian" by default).
     profile_scale : str
         Axis scales of the profile, a key of ``plotting.SCALES``.
     colormap : str
@@ -352,6 +361,7 @@ class Controller(object):
         self.peak_choice = None
         self._busy_depth = 0                # blocks under the wait cursor (_busy)
         self.weighting = 1
+        self.fit_model = "gaussian"
         self.profile_scale = plotting.DEFAULT_SCALE
         self.colormap = plotting.DEFAULT_COLORMAP
         self.fit_color = plotting.SERIES_FIT    # colour of what the fit drew, "#rrggbb"
@@ -870,7 +880,8 @@ class Controller(object):
             # spectrum.resampling_noise); a quarter turn only moves pixels.
             turned = absolute.angle if absolute.normalized().quarter_turns is None else None
             result = spectrum.analyze(pixels, self.calibration.nm_per_pixel, self.weighting,
-                                      turned, self.flat_field, self.spectral_subtraction)
+                                      turned, self.flat_field, self.spectral_subtraction,
+                                      self.fit_model)
             images = {}
             if self._shows_processed(result):   # (from the pixels at hand)
                 images[_corrections(result)] = _region_picture(pixels, result)
@@ -923,6 +934,26 @@ class Controller(object):
         self._show_result()
         return self.result is None or self.result.has_fit
 
+    def set_fit_model(self, model):
+        """Fit the peak with *model* from now on, ``"gaussian"`` (a Gaussian
+        on a straight background) or ``"paracrystal"`` (Hosemann's paracrystal
+        model), and redo the fit of the result on display.
+
+        Returns
+        -------
+        bool
+            Whether the result on display (if any) has a fit with that
+            model; if the fit failed, the result is shown without one, and
+            the status line says why.
+        """
+        if model not in spectrum.FIT_MODELS:
+            raise ValueError("Unknown fit model: %r" % (model,))
+        if self.result is not None and model != self.result.model:
+            self.result = self.result.remodeled(model)
+        self.fit_model = model
+        self._show_result()
+        return self.result is None or self.result.has_fit
+
     # -- the "Processing" menu ------------------------------------------------
     def set_flat_field(self, enabled):
         """Switch the Gaussian (high-pass) filter of the analysis on or off.
@@ -972,8 +1003,8 @@ class Controller(object):
                     self._set_status(self._stale_line(CANNOT_REAPPLY_NOTE))
                     return
                 base = self._results[True] = spectrum.flat_fielded(pixels, self._results[False])
-            self.result = self._with_choice(base.reweighted(self.weighting).with_subtraction(
-                self.spectral_subtraction))
+            self.result = self._with_choice(base.reweighted(self.weighting).remodeled(
+                self.fit_model).with_subtraction(self.spectral_subtraction))
             self._make_region_image(self.result)
             self._show_result()
             self._show_region_image()
@@ -1228,7 +1259,7 @@ class Controller(object):
 
     def set_fit_color(self, color):
         """Choose the colour of everything the fit drew: the circle in the
-        spectrum; the Gaussian, its baseline, the line at the peak position
+        spectrum; the fitted peak, its background, the line at the fitted k0
         and its band in the profile.  *color* is anything Matplotlib accepts
         as an opaque colour (``"#3366cc"``, ``"tab:green"``, ...)."""
         try:
@@ -1252,7 +1283,7 @@ class Controller(object):
         calibrated = self.result is None or self.result.is_calibrated
         self.view.set_result_options(self.weighting, self.profile_scale, self.colormap,
                                      self.result_physical_unit and calibrated, calibrated,
-                                     self.result_scheme)
+                                     self.result_scheme, self.fit_model)
         # (A result without a fit is drawn whole and without legends whatever
         # the options; they are kept for the next result.)
         fit = self.result is None or self.result.has_fit
@@ -1297,12 +1328,15 @@ class Controller(object):
     @staticmethod
     def _result_status(result):
         """The status line for *result*: ``"Result: "``, the summary, the
-        peak fitted and the corrections applied; without a fit why not."""
+        model, the curve and the peak fitted, and the corrections applied;
+        without a fit why not."""
         summary = result.summary()
         if not result.has_fit:
             return summary
-        return u"Result: %s, from the %s peak%s" % (summary, _peak_name(result),
-                                                     _applied(result))
+        return u"Result: %s, %s fit to %s at the %s peak%s" % (
+            summary, MODEL_NAMES[result.model][1],
+            plotting.weighting_label(result.weighting, mathtext=False),
+            _peak_name(result), _applied(result))
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1553,7 +1587,7 @@ class Controller(object):
         *lines* are lists of ``(title, text)`` parts (see
         :meth:`gui_base.View.show_result`): the region that was analyzed
         ("Region:", its size in the unit of the result) and what the fit gave
-        ("Result:"); then the corrections made ("Background:", the flat field,
+        ("Result:"); then the corrections made ("Field:", the flat field,
         and "Noise:", the noise floor; ``SpectrumResult.corrections``); then one
         line per note ("Note:").
 
@@ -1579,27 +1613,32 @@ class Controller(object):
             region += u" (full image)"
         headline = result.summary()
         filtered, noise = result.corrections()
-        corrections = [(u"Background:", filtered), (u"Noise:", noise)]
+        corrections = [(u"Field:", filtered), (u"Noise:", noise)]
         if not result.has_fit:
             headline = u"No result"                 # (why: in the line below)
             lines = [[(u"Region:", region),
-                      (u"Result:", u"No Gaussian fitted to %s%s: %s" % (
+                      (u"Result:", u"No %s fitted to %s%s: %s" % (
+                          MODEL_NAMES[result.model][1],
                           plotting.weighting_label(result.weighting, mathtext=False),
                           u" at the %s peak" % _peak_name(result) if _peak_name(result)
                           else u"", result.problem))],
                      corrections]
             lines.extend([(u"Note:", note)] for note in result.notes)
             return headline, lines
-        lines = [[
-            (u"Region:", region),
-            (u"Result:", u"Gaussian fitted to %s%s: k₀ (±σ) = (%s ± %s) %s; "
-                         u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
-                             plotting.weighting_label(result.weighting, mathtext=False),
-                             u" at the %s peak" % _peak_name(result),
-                             units.format_number(fit.center / per_pixel, 5),
-                             units.format_number(fit.sigma / per_pixel, 3), frequency,
-                             units.format_number(result.spacing_error_px * per_pixel, 2),
-                             label)),
-        ], corrections]
+        curve = plotting.weighting_label(result.weighting, mathtext=False)
+        uncertainty = units.format_number(result.spacing_error_px * per_pixel, 2)
+        if result.model == "paracrystal":
+            # What the model gives first: the spacing and its spread.
+            fitted = u"Paracrystal model fitted to %s at the %s peak: L₀ (±SD) = (%s ± %s) %s; " \
+                     u"k₀ = 1/L₀, σ = SD/L₀²; fit uncertainty δL₀ = ±%s %s" % (
+                         curve, _peak_name(result), units.format_number(result.spacing, 4),
+                         units.format_number(result.spacing_sd, 3), label, uncertainty, label)
+        else:
+            fitted = u"Gaussian fitted to %s at the %s peak: k₀ (±σ) = (%s ± %s) %s; " \
+                     u"L₀ = 1/k₀, SD = σ/k₀²; fit uncertainty δL₀ = ±%s %s" % (
+                         curve, _peak_name(result), units.format_number(fit.center / per_pixel, 5),
+                         units.format_number(fit.sigma / per_pixel, 3), frequency, uncertainty,
+                         label)
+        lines = [[(u"Region:", region), (u"Result:", fitted)], corrections]
         lines.extend([(u"Note:", note)] for note in result.notes)
         return headline, lines

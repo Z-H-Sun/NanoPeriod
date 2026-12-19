@@ -12,8 +12,8 @@ Open an image, optionally drag a region, click **Analyze**. The program
    gray levels, optionally with automatic brightness and contrast;
 3. lets you select a **region of interest**, which may be rotated;
 4. Fourier-transforms the region, averages the power spectrum azimuthally,
-   fits a **Gaussian to the primary peak** and reports the spacing and its
-   standard deviation, with the 2-D spectrum and the fitted 1-D profile side
+   fits a **Gaussian or Hosemann's paracrystal model to the primary peak**
+   and reports the spacing and its standard deviation, with the 2-D spectrum and the fitted 1-D profile side
    by side in physical units.
 
 ## Install and run
@@ -56,7 +56,7 @@ Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
 | **Calibrate...** (Ctrl+L) | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** (Ctrl+B) | automatic brightness/contrast (display only); on by default |
 | **Physical unit** (Ctrl+U) | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels; on at first, kept for the next images, and unchecked (disabled) while the image has no pixel size. Off, no image opens the calibration dialog by itself |
-| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region gets a blue frame without handles until the region or the image changes, with the region as the analysis corrected it (flat field, spectral subtraction) in gray over the image inside it (Show processed in the Processing menu; not if neither correction is on); the status line names the corrections applied. While the result no longer belongs to the selected region or the image, the status line says what changed instead, as the note over the result window does (and, when a correction is switched meanwhile with Show processed on, to analyze again to reapply the processing). A message of the status line stays 10 seconds whatever the pointer does; after that, moving the pointer over the image brings back the hint for what is under it. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
+| **Analyze** (Ctrl+Enter) | analyze the region; the result window opens at once, empty, with "Pending analysis..." over it until the result is drawn, and the region gets a blue frame without handles until the region or the image changes, with the region as the analysis corrected it (flat field, spectral subtraction) in gray over the image inside it (Show processed in the Processing menu; not if neither correction is on); the status line names the model, the curve and the peak fitted and the corrections applied (e.g., "Gaussian fit to kI(k) at the primary peak, with spectral subtraction applied"). While the result no longer belongs to the selected region or the image, the status line says what changed instead, as the note over the result window does (and, when a correction is switched meanwhile with Show processed on, to analyze again to reapply the processing). A message of the status line stays 10 seconds whatever the pointer does; after that, moving the pointer over the image brings back the hint for what is under it. On the region analyzed last (and the same image and pixel size), nothing is computed again: the result window comes to the front, with the focus, restored if it was minimized |
 
 The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
@@ -155,14 +155,15 @@ menus have no such letters.)
 | Menu | Choices | Effect |
 |---|---|---|
 | **Processing** | High-pass filter (Ctrl+B; an option, off by default) | flat-field the region before the FFT: subtract a Gaussian blur of twice the spacing that a first pass found, which removes the rise towards zero frequency; peaks below half the first pass's frequency, which the filter makes of that rise, are ignored, and the fit starts at a quarter of it at the lowest. It also removes real slow variations (film thickness, domain density) |
-| | **Spectral subtraction** (Ctrl+R; an option, on by default) | subtract the noise floor (white detector noise, measured above 0.4 cycles/px) from the profile and the 2D spectrum |
+| | **Spectral subtraction** (Ctrl+R; an option, on by default) | subtract the noise floor (white detector noise, measured above 0.4 cycles/px) from the profile and the 2D spectrum; switched off, the floor is neither measured nor subtracted. The result says "off" for a correction switched off and "none" (with the reason) for one switched on that could not be applied, here when the spectrum does not level off |
 | | **Show processed** (F2; an option, on by default, below a separator) | show the processed image within the analyzed region in the main window; disabled and unchecked while neither correction above is on, checked again as it was set when one is |
 | **Fitting** | Averaged (Ctrl+0), **2D Lorentz** (Ctrl+1), Kratky (Ctrl+2), 2D Porod (Ctrl+3) | the weighting: the curve that is plotted on the right and fitted with the Gaussian, I(k), kI(k), k²I(k) or k³I(k); the fit is redone, so spacing and SD change (the peak that is measured and the fit window do not). Averaged is the mean power for each \|k\| as measured; low frequencies weigh most, which may make L₀ too large. 2D Lorentz weighs each ring by its circumference, which gives the power per unit of k; it suits line- and dot-like patterns. Kratky is the Lorentz correction of 3D scattering, with no geometric justification for 2D. 2D Porod is Porod's law in two dimensions: sharp domain boundaries make the power of a 2D image fall off as k⁻³, so k³I(k) levels off at high frequencies. |
+| | **Gaussian fit**, Paracrystal model (below a separator; Ctrl+G: the other one, shown beside it) | the model fitted to the peak. The Gaussian on a straight background gives L₀ = 1/k₀ and SD = σ/k₀²; the SD will likely underestimate the real spread of spacings. Hosemann's paracrystal model has randomly varying spacings between neighbors, drawn independently from a Gaussian distribution of mean L₀ and standard deviation SD; it gives both directly (with k₀ = 1/L₀ and σ = SD/L₀² for the plots), but its results will be inaccurate if the pattern is short-range-ordered, as bends and grain boundaries broaden the peak as well. It is fitted in the same window as the Gaussian, to A·(kL₀)^−β·S(k) + b, whose background A·(kL₀)^−β + b (the dashed line) is the decay there would be without the peak: the power law stands for the profile of a single line and the blur, and its power β takes up the weighting, so that on a well-ordered pattern L₀ and SD change by about 1% between I(k) and k³I(k) (more on a broad peak) |
 | **Scale** | Log-log, **Log-linear**, Linear-linear | axes of the right plot (power – frequency); display only. Ctrl+L switches to the next one (after Linear-linear: Log-log); the menu shows it beside that entry |
 | | **Physical unit** (Ctrl+U; an option, on by default) | results in nm (or µm, mm) or in pixels, like the checkbox of the main window does for the sizes there |
 | **Theme** | Light, Dark (Ctrl+T: the other one, shown beside it) | the color scheme of the plots only (background, texts, axes, grid, the measured profile, and the colors of the four presets below); the windows keep theirs. It starts as the program's own: dark when the system is in dark mode, else light |
 | | **Default**, Grayscale, Viridis, Inferno, Other... (Ctrl+M: the next one, shown beside it; after Inferno it opens Other..., and after another color map comes Default) | colors of the left plot and its color bar; display only. The four presets follow the scheme: much power is dark in Light and bright in Dark, so that the weak background, most of the picture, stays close to the background of the plot (in Light they are the reversed color maps, e.g. `viridis_r`; in Dark the plain ones, e.g. `viridis`; Default is the blue ramp `default` in Light and `default_dark`, which rises from the dark background to light blue, in Dark). "Other..." opens a list of all color maps as they are, with a color bar of the selected one (the `---` line stands for Default): Matplotlib's (`viridis`, `gray_r`, ...) and the two blue ramps `default` and `default_dark`, which stay the same in both schemes |
-| | Fitted line... (Ctrl+I) | the color of everything the fit drew (orange by default): the circle in the left plot; the Gaussian, its baseline, the peak position and its band in the right plot |
+| | Fitted line... (Ctrl+I) | the color of everything the fit drew (orange by default): the circle in the left plot; the fitted peak, its background, the line at k₀ and its band in the right plot |
 | **Graph** | **Show grid** (F3), **Show legend** (F4) (options, on by default) | grid lines of the right plot; the legends of both plots. Without the legends a hidden line cannot be brought back (see below), which a message says when they are switched off |
 | | Full range (Ctrl+A; an option, off by default) | show the whole 2D spectrum in the left plot, in the same colors, and the whole profile in the right plot (all frequencies up to the Nyquist limit, the whole range of the curve) instead of the neighborhood of the peak |
 | | Font... (Ctrl+F) | choose the font family of all text in both plots (sizes and styles stay as they are). A sample above the box shows the named family, or the name under the mouse while a list is open; the lists always drop down, as far as the screen allows |
@@ -179,9 +180,10 @@ The numbers:
   | `power` | the spectrum as analyzed: linear power in float32 (arbitrary units) of the flat-fielded, Hann-windowed region, unweighted, less the noise floor (so that many pixels of noise are below zero), shape (h, w) for a region of h × w pixels, zero frequency at `[h // 2, w // 2]` |
   | `k_extent` | `(kx_min, kx_max, ky_min, ky_max)` of `power` in cycles per pixel: the outer edges of the outer cells, so that with `imshow(..., origin="lower", extent=...)` each value sits at its frequency (row 0 is the most negative k_y) |
   | `pixel_size`, `length_unit` | the pixel size in the unit the result is given in (`"nm"`, `"um"`, `"mm"`, ...), so that `k_extent / pixel_size` is in 1/`length_unit`; for an uncalibrated image `1.0` and `"px"` |
-  | `k0`, `sigma` | peak position and standard deviation of the fitted Gaussian, cycles per pixel |
+  | `k0`, `sigma` | the fitted k₀ and standard deviation σ, cycles per pixel: of the Gaussian, or 1/L₀ and SD/L₀² of the paracrystal model |
   | `is_primary` | whether the peak fitted is the primary one (False for a peak selected in place of it) |
-  | `gaussian_fitted_to` | the curve of the fit: `"I(k)"`, `"kI(k)"`, `"k^2I(k)"` or `"k^3I(k)"` |
+  | `fit_model` | the model fitted: `"gaussian"` or `"paracrystal"` |
+  | `fitted_to` | the curve of the fit: `"I(k)"`, `"kI(k)"`, `"k^2I(k)"` or `"k^3I(k)"` |
   | `flat_field_sigma` | standard deviation in pixels of the blur subtracted from the region before the FFT (NaN if none was) |
   | `noise_floor` | the noise floor subtracted from the profile, in the units of `power` (NaN if none was) |
 
@@ -205,9 +207,12 @@ The numbers:
 - **Save 1D...**: the azimuthal profile with the fit as a table,
   comma-separated (`.csv`) or tab-separated (`.tsv`): k, spacing 1/k, I(k)
   less the noise floor, the weighted curve if one was fitted, the number of pixels per ring, fit
-  and baseline inside the fit window, in the unit shown. Lines starting with
+  and its background inside the fit window, in the unit shown. Lines starting with
   `#` at the top describe the result (the image with its full path, the
-  region, the flat field and the spectral subtraction, the fit).
+  region, the flat field and the spectral subtraction, the fit: the model and
+  its background as formulas, then the results and the parameters, in the
+  same order for both models). They hold no commas (but in the path), so
+  that a spreadsheet keeps each line in one cell.
 
 The picture is the plot alone, as it is shown: a PNG image with a
 transparent background at 300 or 96 DPI, or an SVG drawing with editable
@@ -234,8 +239,8 @@ failed, but `--figure` still saves its figure. Only a region too small to
 analyze at all gives just a message in the status line.
 
 What the fit drew can be switched off to see the bare data: the dashed
-circle in the spectrum, and the Gaussian, the baseline and the dotted line at
-the peak position (together with its shaded band of one standard deviation)
+circle in the spectrum, and the fitted peak, its background and the dotted line at
+the fitted k₀ (together with its shaded band of one standard deviation)
 in the profile. Near one of them the cursor becomes a hand, and a click (left
 or right) hides it; a click on its legend entry (written fainter while the part
 is hidden) hides it or shows it again. This works with the toolbar's Pan or
@@ -277,7 +282,8 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 |---|---|---|
 | `--filter`, `--no-subtraction` | Processing | switch the high-pass filter on; switch the spectral subtraction off |
 | `--no-processed` | Processing | do not show the processed image within the analyzed region in the main window ("Show processed" off; no effect with `--no-gui`) |
-| `--weighting N` | Fitting | fit the Gaussian to k^N I(k), N = 0 to 3, 1 by default |
+| `--weighting N` | Fitting | fit the peak to k^N I(k), N = 0 to 3, 1 by default |
+| `--paracrystal` | Fitting | fit Hosemann's paracrystal model instead of a Gaussian |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
 | `--pixel` | Scale | results and the sizes in the main window in pixels ("Physical unit" off in both); an image then never opens the calibration dialog by itself |
 | `--ui-mode light\|dark` | N/A | light or dark windows, with the Qt 5 or Qt 6 interface only; by default as the system is set up, with Qt 6 also following a change while the program runs (see below) |
@@ -346,7 +352,7 @@ Each step is documented in detail at the top of its module.
 | Display | `display.py` | As saved, or a linear stretch between the 0.175% and 99.825% percentiles. |
 | Region | `roi.py` | Geometry, hit-testing and the mouse logic, without any GUI code; cubic-spline resampling for rotated regions. |
 | Measuring line | `ruler.py` | A line between two points of the micrograph, with its length and angle; mouse logic without any GUI code. |
-| Analysis | `spectrum.py` | Optional flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average with optional spectral subtraction of the noise floor (median above 0.4 cycles/px; for a turned region allowing for the damping of noise by the resampling), peak search on a smoothed profile, Gaussian + linear baseline fit; spacing `1/k0`, SD `sigma/k0^2`. |
+| Analysis | `spectrum.py` | Optional flat field (a Gaussian blur of twice the spacing, from a first pass, subtracted), Hann window, FFT power, azimuthal average with optional spectral subtraction of the noise floor (median above 0.4 cycles/px; for a turned region allowing for the damping of noise by the resampling), peak search on a smoothed profile, Gaussian + linear background fit (spacing `1/k0`, SD `sigma/k0^2`) or Hosemann's paracrystal model (spacing L0 and SD fitted directly) in the same window. |
 | Figure | `plotting.py` | Matplotlib figure, independent of the GUI toolkit. |
 
 ## Layout of the code

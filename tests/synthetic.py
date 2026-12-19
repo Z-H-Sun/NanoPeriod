@@ -61,6 +61,43 @@ def ring_texture(shape, q0, sigma, seed=0, mean=120.0, contrast=25.0, noise_sigm
     return image + rng.normal(0.0, noise_sigma, shape)
 
 
+def paracrystal_lines(shape, spacing, spread, band=None, seed=0, mean=120.0, contrast=40.0,
+                      noise_sigma=3.0):
+    """Straight vertical lines at independent spacings: Hosemann's
+    paracrystal, the model of ``spectrum.fit_paracrystal``.
+
+    Each spacing is drawn from a Gaussian distribution of mean *spacing* and
+    standard deviation *spread* (pixels); each line is a Gaussian ridge a
+    quarter of *spacing* wide (standard deviation), *contrast* grey levels
+    high, on *mean*, with white noise of *noise_sigma* on top.  With *band*,
+    every *band* rows hold lines of their own, drawn anew: one stack of
+    lines alone gives a spectrum as random as its few spacings, a stack of
+    bands an average over them, as a real pattern does.
+
+    Returns
+    -------
+    (image, spacings) : ndarray of float64, ndarray
+        The image and the spacings drawn between the lines in it.
+    """
+    rng = np.random.RandomState(seed)
+    height, width = shape
+    band = band or height
+    x = np.arange(width, dtype=float)
+    image = np.empty(shape)
+    spacings = []
+    for top in range(0, height, band):
+        count = int(2 * width / spacing) + 10
+        positions = -2.0 * spacing + np.cumsum(rng.normal(spacing, spread, count))
+        positions = positions[positions < width + 2.0 * spacing]
+        row = np.zeros(width)
+        for position in positions:
+            row += np.exp(-0.5 * ((x - position) / (0.25 * spacing)) ** 2)
+        image[top:top + band] = contrast * row
+        spacings.append(np.diff(positions[(positions >= 0) & (positions < width)]))
+    image += mean - image.mean() + rng.normal(0.0, noise_sigma, shape)
+    return image, np.concatenate(spacings)
+
+
 def to_uint8(image):
     return np.clip(np.rint(image), 0, 255).astype(np.uint8)
 

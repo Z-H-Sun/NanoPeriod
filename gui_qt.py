@@ -43,7 +43,7 @@ import gui_qt_compat
 import plotting
 from compat import drop_pending_draw, set_toolbar_label, toolbar_label
 from gui_base import (COLORMAP_CHOICES, COLORMAP_HINT_NOTE, COLORMAP_HINTS, LABELS, MENU_HINTS,
-                      SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, SHORTCUTS,
+                      MODEL_CHOICES, MODEL_HINTS, SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, SHORTCUTS,
                       WEIGHTING_CHOICES, WEIGHTING_HINTS, WEIGHTING_SHORTCUTS, Backend, View)
 
 __all__ = ["QtBackend", "QtView"]
@@ -1956,12 +1956,17 @@ class QtView(View):
             action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
             action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
             self._processing_actions[name] = action
+        fitting_menu = bar.addMenu(LABELS["menu_fitting"])
         self._weighting_actions = self._choice_menu(
-            bar.addMenu(LABELS["menu_fitting"]), WEIGHTING_CHOICES, controller.set_weighting)
+            fitting_menu, WEIGHTING_CHOICES, controller.set_weighting)
         # (Shown in the menu next to the names, as all shortcuts of the menus;
         # they work while the result window is active.)
         for value, action in self._weighting_actions.items():
             action.setShortcut(QtGui.QKeySequence(WEIGHTING_SHORTCUTS[value]))
+        # Below a separator: the model fitted to the peak.
+        fitting_menu.addSeparator()
+        self._model_actions = self._choice_menu(
+            fitting_menu, MODEL_CHOICES, controller.set_fit_model)
         scale_menu = bar.addMenu(LABELS["menu_scale"])
         self._scale_actions = self._choice_menu(
             scale_menu, SCALE_CHOICES, controller.set_profile_scale)
@@ -2024,6 +2029,7 @@ class QtView(View):
                  for name in self._processing_actions]
         hints += [(action, WEIGHTING_HINTS[value])
                   for value, action in self._weighting_actions.items()]
+        hints += [(action, MODEL_HINTS[value]) for value, action in self._model_actions.items()]
         hints += [(action, SCALE_HINTS[value]) for value, action in self._scale_actions.items()]
         hints += [(action, SCHEME_HINTS[value]) for value, action in self._scheme_actions.items()]
         hints += [(action, COLORMAP_HINTS[value] + COLORMAP_HINT_NOTE if value is not None
@@ -2099,7 +2105,7 @@ class QtView(View):
         return actions
 
     def set_result_options(self, weighting, scale, colormap, physical_unit=True,
-                           physical_available=True, scheme=None):
+                           physical_available=True, scheme=None, model=None):
         if self._result_window is None:
             return
         self._result_physical.setChecked(bool(physical_unit))
@@ -2107,15 +2113,17 @@ class QtView(View):
         for actions, value in ((self._weighting_actions, weighting),
                                (self._scale_actions, scale),
                                (self._colormap_actions, colormap),
-                               (self._scheme_actions, scheme)):
+                               (self._scheme_actions, scheme),
+                               (self._model_actions, model)):
             # A value without an entry of its own belongs to "Other...".
             # (Clicking an entry checks it at once; this puts the mark back
             # where the controller says it belongs.)
             action = actions.get(value, actions.get(None))
             if action is not None:
                 action.setChecked(True)
-        # Ctrl+L, Ctrl+T and Ctrl+M: the next scale, scheme and colormap
-        # (after Inferno: "Other...", which opens the list of all of them).
+        # Ctrl+G, Ctrl+L, Ctrl+T and Ctrl+M: the next model, scale, scheme and
+        # colormap (after Inferno: "Other...", which opens the list of all of them).
+        self._move_step_key(self._model_actions, SHORTCUTS["next_model"])
         self._move_step_key(self._scale_actions, SHORTCUTS["next_scale"])
         self._move_step_key(self._scheme_actions, SHORTCUTS["next_scheme"])
         self._move_step_key(self._colormap_actions, SHORTCUTS["next_colormap"])

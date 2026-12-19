@@ -76,16 +76,25 @@ The steps
    times the frequency of another significant ring, the lower one is taken
    as the fundamental.
 
-4. **Gaussian fit** (:func:`fit_peak`).  A Gaussian on a straight baseline is
+4. **Gaussian fit** (:func:`fit_peak`).  A Gaussian on a straight background is
    fitted to the *unsmoothed* profile, less the noise floor, in a window
    around the primary peak
    (ordinary least squares on linear power).  The window reaches 2.5 full
    widths at half maximum (about 6 standard deviations) to each side, so
-   that both flanks and enough baseline are included for the result not to
+   that both flanks and enough background are included for the result not to
    depend on the exact window.  It stops at the valley
    that separates the peak from the rise towards zero frequency, and at the
    valley towards a neighbouring peak if that valley is deep; a shallow dip
    only separates ripples of one and the same ring and is ignored.
+
+   Instead, Hosemann's paracrystal model (:func:`fit_paracrystal`) can be
+   fitted in the same window: lines at spacings drawn independently from a
+   Gaussian distribution of mean L0 and standard deviation SD, whose peak is
+   not Gaussian but Lorentzian-like, with a width that grows as SD**2.  A
+   Gaussian fitted to such a peak gives an SD that is too small; the
+   paracrystal model gives L0 and SD directly, but reads too high if the
+   pattern is ordered over a short range only (bends and grain boundaries
+   broaden the peak as well).
 
 5. **Spacing.**  With the fitted position ``k0`` and width ``sigma_k``, the
    characteristic spacing is ``d = 1 / k0`` and its standard deviation follows
@@ -129,7 +138,8 @@ from scipy import ndimage, optimize, signal
 import units
 from compat import dct2, fft, irfft2, rfft2, rfftfreq
 
-__all__ = ["MIN_SIDE", "WEIGHTINGS", "Peak", "PeakFit", "SpectrumResult", "AnalysisError",
+__all__ = ["MIN_SIDE", "WEIGHTINGS", "FIT_MODELS", "Peak", "PeakFit", "ParacrystalFit",
+           "fit_paracrystal", "lattice_factor", "SpectrumResult", "AnalysisError",
            "power_spectrum", "radial_profile", "whole_spectrum", "find_peaks", "fit_peak",
            "analyze", "write_table", "write_spectrum", "FIT_CURVES", "flat_field",
            "noise_floor", "FLAT_FIELD_PERIODS", "NOISE_FLOOR_FREQUENCY", "passband_frequency",
@@ -140,6 +150,24 @@ MIN_SIDE = 32
 #: Powers n of the frequency by which the profile may be multiplied before
 #: the fit: the curve fitted is ``k**n * I(k)``.
 WEIGHTINGS = (0, 1, 2, 3)
+#: Models that can be fitted to the peak: a Gaussian on a straight background
+#: (:func:`fit_peak`), or Hosemann's paracrystal model (:func:`fit_paracrystal`).
+FIT_MODELS = ("gaussian", "paracrystal")
+#: The range of SD/L0 the paracrystal model may take.
+PARACRYSTAL_SPREAD = (0.005, 0.7)
+#: Evaluations of the paracrystal model allowed for each start of the fit.
+PARACRYSTAL_EVALUATIONS = 3000
+#: Notes on the fit (see :func:`_notes`): a peak narrower than this many
+#: times the frequency resolution of the region is not resolved; a fit
+#: window that reaches less than this many widths of the peak to one side
+#: cuts that flank short; above this SD/L0 the SD of a Gaussian, from
+#: first-order propagation, is approximate.
+FIT_PEAK_NARROW = 2.0
+FIT_WINDOW_NARROW = 1.5
+GAUSSIAN_BROAD = 0.20
+#: Above this SD/L0 the first peak of a paracrystal merges into the rise
+#: towards zero frequency, and its fit is unreliable (a note says so).
+PARACRYSTAL_BROAD = 0.25
 #: The curve fitted for each weighting, as written to files (plain text;
 #: ``plotting.weighting_label`` gives the label of the plots).
 FIT_CURVES = ("I(k)", "kI(k)", "k^2I(k)", "k^3I(k)")
@@ -237,7 +265,7 @@ class Peak(object):
 
 
 class PeakFit(object):
-    """Gaussian on a straight baseline, fitted to the (weighted) profile.
+    """Gaussian on a straight background, fitted to the (weighted) profile.
 
     The model is ``amplitude * exp(-(q - center)**2 / (2 * sigma**2))
     + base + slope * (q - center)`` with ``q`` in cycles per pixel.
@@ -247,7 +275,8 @@ class PeakFit(object):
     center, sigma : float
         Position and standard deviation of the Gaussian, cycles per pixel.
     amplitude, base, slope : float
-        Peak height above the baseline; baseline value and slope at the centre.
+        Peak height above the background; background value and slope at the
+        centre.
     center_error, sigma_error : float
         One-standard-deviation uncertainties from the least-squares fit
         (``nan`` if they could not be estimated).
@@ -257,6 +286,9 @@ class PeakFit(object):
         Whether the window was cut short at its lower end where the flat
         field starts to remove power (see :func:`fit_peak`).
     """
+
+    #: The model (one of :data:`FIT_MODELS`).
+    model = "gaussian"
 
     def __init__(self, center, sigma, amplitude, base, slope, center_error, sigma_error,
                  first, last, cut=False):
@@ -271,15 +303,131 @@ class PeakFit(object):
         self.last = int(last)
         self.cut = bool(cut)
 
-    def baseline(self, frequency):
-        """Baseline value at the given frequencies (cycles/px)."""
+    @property
+    def width(self):
+        """The width of the peak, its standard deviation (cycles/px), as
+        :meth:`ParacrystalFit.width` gives it for that model."""
+        return self.sigma
+
+    def spread_of_width(self, width):
+        """The SD (pixels) at this spacing whose peak would be *width* wide
+        (as :attr:`width`, cycles/px): ``width / k0**2``."""
+        return width / self.center ** 2
+
+    def background(self, frequency):
+        """The straight background at the given frequencies (cycles/px)."""
         return self.base + self.slope * (np.asarray(frequency, dtype=float) - self.center)
 
     def __call__(self, frequency):
         """Model value at the given frequencies (cycles/px)."""
         frequency = np.asarray(frequency, dtype=float)
         gauss = self.amplitude * np.exp(-0.5 * ((frequency - self.center) / self.sigma) ** 2)
-        return gauss + self.baseline(frequency)
+        return gauss + self.background(frequency)
+
+
+class ParacrystalFit(object):
+    """Hosemann's paracrystal model, fitted to the (weighted) profile.
+
+    Lines follow one another at spacings drawn independently from a Gaussian
+    distribution of mean L0 (:attr:`spacing`) and standard deviation SD
+    (:attr:`spread`).  The model is ``amplitude * (q * L0)**-beta * S(q) +
+    background``, with ``S(q) = (1 - f**2) / (1 - 2 f cos(2 pi q L0) + f**2)``
+    and ``f = exp(-2 pi**2 q**2 SD**2)`` (see :func:`lattice_factor`), ``q``
+    in cycles per pixel.  The power law stands for the profile of a single
+    line and the blur of the image, and takes up the weighting.
+
+    To the rest of the program it is a fit like :class:`PeakFit`: its
+    :attr:`center` is k0 = 1/L0 and its :attr:`sigma` is SD/L0**2, so that
+    ``1 / center`` and ``sigma / center**2`` give L0 and SD back.  Its
+    :meth:`background` is the power law and the constant: the decay there
+    would be without the peak (``S = 1``).
+
+    Attributes
+    ----------
+    spacing, spread : float
+        L0 and SD, pixels.
+    spacing_error, spread_error : float
+        One-standard-deviation uncertainties from the least-squares fit
+        (``nan`` if they could not be estimated).
+    beta, amplitude, constant : float
+        Power of the power law, its value at ``q = 1 / L0``, and the constant
+        (b).
+    first, last : int
+        First and last ring of the fit window (inclusive).
+    cut : bool
+        Whether the window was cut short at its lower end (see :func:`fit_peak`).
+    """
+
+    #: The model (one of :data:`FIT_MODELS`).
+    model = "paracrystal"
+
+    def __init__(self, spacing, spread, beta, amplitude, constant, spacing_error,
+                 spread_error, first, last, cut=False):
+        self.spacing = float(spacing)
+        self.spread = float(spread)
+        self.beta = float(beta)
+        self.amplitude = float(amplitude)
+        self.constant = float(constant)
+        self.spacing_error = float(spacing_error)
+        self.spread_error = float(spread_error)
+        self.first = int(first)
+        self.last = int(last)
+        self.cut = bool(cut)
+
+    @property
+    def center(self):
+        """k0 = 1/L0, cycles per pixel."""
+        return 1.0 / self.spacing
+
+    @property
+    def sigma(self):
+        """SD/L0**2 (SD in frequency), cycles per pixel."""
+        return self.spread / self.spacing ** 2
+
+    @property
+    def center_error(self):
+        """The uncertainty of L0 in frequency, cycles per pixel."""
+        return self.spacing_error / self.spacing ** 2
+
+    @property
+    def width(self):
+        """The width of the peak (cycles/px): the standard deviation of a
+        Gaussian of the same half width.  It is not :attr:`sigma`: the peak
+        of a paracrystal is Lorentzian-like, its half width
+        ``(1 - f) / (2 pi L0 sqrt(f))`` with ``f = exp(-2 pi**2 (SD/L0)**2)``,
+        about ``pi (SD/L0)**2 k0``, much less than ``sigma = (SD/L0) k0``."""
+        f = math.exp(-2.0 * math.pi ** 2 * (self.spread / self.spacing) ** 2)
+        half = (1.0 - f) / (2.0 * math.pi * self.spacing * math.sqrt(f))
+        return 2.0 * half / _FWHM_PER_SIGMA
+
+    def spread_of_width(self, width):
+        """The SD (pixels) at this spacing whose peak would be *width* wide
+        (as :attr:`width`, cycles/px): :attr:`width` solved for SD.  With
+        ``h = 2 pi L0`` times the half width, ``sqrt(f)`` is the positive
+        root of ``u**2 + h u - 1``."""
+        h = 2.0 * math.pi * self.spacing * 0.5 * _FWHM_PER_SIGMA * width
+        root = 0.5 * (math.sqrt(h * h + 4.0) - h)
+        return self.spacing * math.sqrt(-math.log(root * root) / (2.0 * math.pi ** 2))
+
+    def background(self, frequency):
+        """The decay without the peak, the power law and the constant, at
+        the given frequencies (cycles/px, above zero)."""
+        frequency = np.asarray(frequency, dtype=float)
+        return self.amplitude * (frequency * self.spacing) ** -self.beta + self.constant
+
+    def __call__(self, frequency):
+        """Model value at the given frequencies (cycles/px, above zero)."""
+        frequency = np.asarray(frequency, dtype=float)
+        return self.amplitude * (frequency * self.spacing) ** -self.beta * \
+            lattice_factor(frequency, self.spacing, self.spread) + self.constant
+
+
+def lattice_factor(frequency, spacing, spread):
+    """``S(q)`` of :class:`ParacrystalFit`: the power of a stack of lines at
+    independent spacings of mean *spacing* and standard deviation *spread*,
+    relative to the power of the lines alone (1 far from the peaks)."""
+    f = np.exp(-2.0 * np.pi ** 2 * (np.asarray(frequency, dtype=float) * spread) ** 2)
+    return (1.0 - f ** 2) / (1.0 - 2.0 * f * np.cos(2.0 * np.pi * frequency * spacing) + f ** 2)
 
 
 # ---------------------------------------------------------------------------
@@ -754,8 +902,55 @@ def find_peaks(frequency, profile, counts, lowest=None):
 # ---------------------------------------------------------------------------
 # Step 4: Gaussian fit
 # ---------------------------------------------------------------------------
+def _fit_window(frequency, profile, peaks, primary, floor=None, lowest=None):
+    """The window of a fit to the peak *primary*, ``(first, last, cut)``:
+    its first and last ring (inclusive), and whether it was cut short at
+    *lowest*.  It is found on the profile as it was measured (with the
+    *floor*), the same for every model and weighting (see :func:`fit_peak`).
+
+    Raises
+    ------
+    AnalysisError
+        If too few rings remain around the peak.
+    """
+    peak = peaks[primary]
+    smooth = _smooth(profile if floor is None else profile + floor)
+    # The width as seen on the smoothed profile sets the window.  For a peak
+    # narrower than the smoothing kernel this is wider than the peak itself,
+    # which is intended: such peaks typically stand on a broad skirt, and a
+    # window that ends inside the skirt would mistake it for the background.
+    half = max(4, int(math.ceil(FIT_WINDOW_FWHM * peak.smoothed_fwhm)))
+    # Never reach beyond the valley that separates the peak from the rise
+    # towards zero frequency, nor below *lowest*.
+    start = MIN_PEAK_BIN
+    if lowest is not None:
+        start = min(max(start, int(np.searchsorted(frequency, lowest))), peak.index)
+    valley = start + int(np.argmin(smooth[start:peak.index + 1]))
+    first = max(valley, peak.index - half)
+    last = min(len(profile) - 1, peak.index + half)
+    # Stop at the valley towards a neighbouring peak, but only at a deep one:
+    # a shallow dip separates mere ripples of the same ring.
+    for other in peaks:
+        if other is peak or not first <= other.index <= last:
+            continue
+        low, high = sorted((other.index, peak.index))
+        dip = low + int(np.argmin(smooth[low:high + 1]))
+        if smooth[dip] > SEPARATE_VALLEY * min(smooth[other.index], smooth[peak.index]):
+            continue
+        if other.index < peak.index:
+            first = max(first, dip)
+        else:
+            last = min(last, dip)
+    # Cut short by *lowest*: the window starts there, and would have reached
+    # further down (decided only now, as a neighbor may have moved the start).
+    cut = lowest is not None and first == start and peak.index - half < start
+    if last - first < 6 or min(peak.index - first, last - peak.index) < 2:
+        raise AnalysisError("Too few points around the peak for a fit; enlarge the region.")
+    return first, last, cut
+
+
 def fit_peak(frequency, profile, peaks, primary, weighting=0, floor=None, lowest=None):
-    """Fit a Gaussian on a linear baseline to the primary peak.
+    """Fit a Gaussian on a linear background to the primary peak.
 
     Parameters
     ----------
@@ -789,38 +984,7 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0, floor=None, lowest
         If the window is too small or the fit does not converge.
     """
     peak = peaks[primary]
-    smooth = _smooth(profile if floor is None else profile + floor)
-    # The width as seen on the smoothed profile sets the window.  For a peak
-    # narrower than the smoothing kernel this is wider than the peak itself,
-    # which is intended: such peaks typically stand on a broad skirt, and a
-    # window that ends inside the skirt would mistake it for the baseline.
-    half = max(4, int(math.ceil(FIT_WINDOW_FWHM * peak.smoothed_fwhm)))
-    # Never reach beyond the valley that separates the peak from the rise
-    # towards zero frequency, nor below *lowest*.
-    start = MIN_PEAK_BIN
-    if lowest is not None:
-        start = min(max(start, int(np.searchsorted(frequency, lowest))), peak.index)
-    valley = start + int(np.argmin(smooth[start:peak.index + 1]))
-    first = max(valley, peak.index - half)
-    last = min(len(profile) - 1, peak.index + half)
-    # Stop at the valley towards a neighbouring peak, but only at a deep one:
-    # a shallow dip separates mere ripples of the same ring.
-    for other in peaks:
-        if other is peak or not first <= other.index <= last:
-            continue
-        low, high = sorted((other.index, peak.index))
-        dip = low + int(np.argmin(smooth[low:high + 1]))
-        if smooth[dip] > SEPARATE_VALLEY * min(smooth[other.index], smooth[peak.index]):
-            continue
-        if other.index < peak.index:
-            first = max(first, dip)
-        else:
-            last = min(last, dip)
-    # Cut short by *lowest*: the window starts there, and would have reached
-    # further down (decided only now, as a neighbor may have moved the start).
-    cut = lowest is not None and first == start and peak.index - half < start
-    if last - first < 6 or min(peak.index - first, last - peak.index) < 2:
-        raise AnalysisError("Too few points around the peak for a fit; enlarge the region.")
+    first, last, cut = _fit_window(frequency, profile, peaks, primary, floor, lowest)
 
     # Fit in ring units and normalised power: a well-conditioned problem.
     step = frequency[1] - frequency[0]
@@ -856,6 +1020,74 @@ def fit_peak(frequency, profile, peaks, primary, weighting=0, floor=None, lowest
                    first=first, last=last, cut=cut)
 
 
+def fit_paracrystal(frequency, profile, peaks, primary, weighting=0, floor=None, lowest=None):
+    """Fit Hosemann's paracrystal model (:class:`ParacrystalFit`) to the
+    peak *primary*, in the window of :func:`fit_peak` (the parameters are the
+    same).  The weighting changes the curve fitted, but its power is taken
+    up by the power law of the model: L0 and SD hardly depend on it, unless
+    the peak is broad.
+
+    Returns
+    -------
+    ParacrystalFit
+
+    Raises
+    ------
+    AnalysisError
+        If the window is too small or the fit does not converge.
+    """
+    peak = peaks[primary]
+    first, last, cut = _fit_window(frequency, profile, peaks, primary, floor, lowest)
+    # Fit in units of the peak's frequency and normalised power: L0 in
+    # units of 1/k (about 1) and SD relative to L0.
+    k = frequency[peak.index]
+    x = frequency[first:last + 1] / k
+    y = profile[first:last + 1] * frequency[first:last + 1] ** weighting
+    scale = float(y.max() - y.min())
+    if not scale > 0:
+        raise AnalysisError("The peak has no contrast.")
+    y = y / scale
+
+    def model(x, spacing, relative, beta, amplitude, background):
+        return amplitude * (x * spacing) ** -beta * \
+            lattice_factor(x, spacing, relative * spacing) + background
+
+    # The half width of the peak is about pi (SD/L0)**2 k: a start for SD,
+    # and two more to be safe from a local minimum.
+    width = peak.fwhm * (frequency[1] - frequency[0]) / k
+    starts = sorted(set([float(np.clip(math.sqrt(width / (2.0 * math.pi)), 0.02, 0.5)),
+                         0.1, 0.25]))
+    lower = [1.0 / x[-1], PARACRYSTAL_SPREAD[0], -np.inf, 0.0, -np.inf]
+    upper = [1.0 / x[0], PARACRYSTAL_SPREAD[1], np.inf, np.inf, np.inf]
+    best = None
+    error = None
+    for relative in starts:
+        top = float(lattice_factor(1.0, 1.0, relative))
+        amplitude = 1.0 / max(top - 1.0, 1e-6)
+        start = [1.0, relative, 0.0, amplitude, float(y.min()) - amplitude]
+        try:
+            values, covariance = optimize.curve_fit(model, x, y, p0=start,
+                                                    bounds=(lower, upper),
+                                                    maxfev=PARACRYSTAL_EVALUATIONS)
+        except (RuntimeError, ValueError) as failure:
+            error = failure
+            continue
+        residual = float(np.sum((model(x, *values) - y) ** 2))
+        if best is None or residual < best[0]:
+            best = (residual, values, covariance)
+    if best is None:
+        raise AnalysisError("The paracrystal model did not converge (%s)." % error)
+    spacing, relative, beta, amplitude, background = best[1]
+    covariance = best[2]
+    errors = np.sqrt(np.clip(np.diag(covariance), 0, np.inf)) if np.all(np.isfinite(covariance)) \
+        else np.full(5, np.nan)
+    return ParacrystalFit(spacing=spacing / k, spread=relative * spacing / k, beta=beta,
+                          amplitude=amplitude * scale, constant=background * scale,
+                          spacing_error=errors[0] / k,
+                          spread_error=math.hypot(errors[1] * spacing, errors[0] * relative) / k,
+                          first=first, last=last, cut=cut)
+
+
 # ---------------------------------------------------------------------------
 # Result
 # ---------------------------------------------------------------------------
@@ -877,9 +1109,10 @@ class SpectrumResult(object):
     noise_floor : float or None
         The noise floor subtracted from *profile* (see :func:`noise_floor`);
         None if none was (the profile is then as measured).
-    measured_floor : float or None
-        The noise floor as measured, also while it is not subtracted
-        (:meth:`with_subtraction`); None if none could be.
+    subtraction_off : bool
+        Whether the spectral subtraction was switched off: no floor was then
+        measured or subtracted (*noise_floor* is None, as it is when the
+        subtraction was on but no floor could be measured).
     filter_off : bool
         Whether the flat field was switched off (*flat_field* is then None,
         as it is when it was on but no peak set the blur).
@@ -912,7 +1145,9 @@ class SpectrumResult(object):
         another one chosen with :meth:`with_peak`.
     weighting : int
         The fit was made to ``frequency**weighting * profile``.
-    fit : PeakFit or None
+    model : str
+        The model fitted, one of :data:`FIT_MODELS`.
+    fit : PeakFit, ParacrystalFit or None
         In units of the weighted profile (see :attr:`weighted_profile`);
         None if no peak was found or the fit failed (see *problem*).
     problem : str or None
@@ -937,11 +1172,13 @@ class SpectrumResult(object):
     def __init__(self, shape, nm_per_pixel, frequency, profile, counts, peaks, primary, fit,
                  view, view_step, weighting=0, spectrum=None, problem=None,
                  noise_floor=None, flat_field=None, first_pass=None, ignored_peaks=0,
-                 noise_shape=None, measured_floor=None, filter_off=False, selected=None):
+                 noise_shape=None, subtraction_off=False, filter_off=False, selected=None,
+                 model="gaussian"):
         self.weighting = int(weighting)
+        self.model = model
         self.selected = primary if selected is None else int(selected)
         self.noise_floor = noise_floor
-        self.measured_floor = measured_floor
+        self.subtraction_off = bool(subtraction_off)
         self.filter_off = bool(filter_off)
         self.noise_shape = noise_shape
         self.flat_field = flat_field
@@ -1020,24 +1257,30 @@ class SpectrumResult(object):
 
     def with_subtraction(self, on):
         """The same analysis with the spectral subtraction on or off (and so
-        its first pass): the measured floor taken off the profile and the
-        2-D spectrum or added back, and the fit redone (the window and the
-        peaks stay).  ``self`` if nothing changes or no floor was measured."""
+        its first pass): switched on, the floor is measured (only now) and
+        taken off the profile and the 2-D spectrum; switched off, it is added
+        back; the fit is redone either way (the window and the peaks stay).
+        ``self`` if nothing changes."""
         first_pass = self.first_pass.with_subtraction(on) if self.first_pass else None
-        if self.measured_floor is None or on == (self.noise_floor is not None):
+        if on != self.subtraction_off:
             return self if first_pass is self.first_pass else \
                 self._replace(first_pass=first_pass)
-        values = self.measured_floor if self.noise_shape is None else \
-            self.measured_floor * self.noise_shape
+        floor = noise_floor(self.frequency, self.profile, self.peaks, self.noise_shape) if on \
+            else self.noise_floor
+        if floor is None:
+            # On, but no floor could be measured; or off with none subtracted.
+            return self._replace(subtraction_off=not on, first_pass=first_pass)
+        values = floor if self.noise_shape is None else floor * self.noise_shape
         profile = self.profile - values if on else self.profile + values
         fit, problem = _fit_selected(self.frequency, profile, self.peaks, self.selected,
-                                     self.weighting, values if on else None, self._fit_lowest())
+                                     self.weighting, values if on else None, self._fit_lowest(),
+                                     self.model)
         if self.primary is None:
             problem = self.problem
         view = _less_floor(self.view.copy(), self.frequency, values if on else -values,
                            self.ring_step, self.shape)
         other = self._replace(profile=profile, fit=fit, problem=problem, view=view,
-                              noise_floor=self.measured_floor if on else None,
+                              noise_floor=floor if on else None, subtraction_off=not on,
                               first_pass=first_pass)
         other._kept = [None]                    # (the full spectrum changes with it)
         return other
@@ -1060,7 +1303,7 @@ class SpectrumResult(object):
         if weighting == self.weighting:
             return self
         fit, problem = _fit_selected(self.frequency, self.profile, self.peaks, self.selected,
-                                     weighting, self.floor_values, self._fit_lowest())
+                                     weighting, self.floor_values, self._fit_lowest(), self.model)
         if self.primary is None:
             problem = self.problem              # (no peak: the reason stays the same)
         first_pass = self.first_pass.reweighted(weighting) if self.first_pass else None
@@ -1068,7 +1311,28 @@ class SpectrumResult(object):
             self.shape, self.nm_per_pixel, self.frequency, self.profile, self.counts, self.peaks,
             self.primary, fit, self.view, self.view_step, weighting, self.spectrum,
             problem, self.noise_floor, self.flat_field, first_pass, self.ignored_peaks,
-            self.noise_shape, self.measured_floor, self.filter_off, self.selected))
+            self.noise_shape, self.subtraction_off, self.filter_off, self.selected, self.model))
+
+    def remodeled(self, model):
+        """The same analysis with another model fitted to the peak (see
+        :data:`FIT_MODELS`); only the fit is redone, as by :meth:`reweighted`.
+
+        Returns
+        -------
+        SpectrumResult
+            A new result (``self`` if the model is the same).  If the fit
+            fails (or no peak was found), it has no fit, and :attr:`problem`
+            says why.
+        """
+        model = _check_model(model)
+        if model == self.model:
+            return self
+        fit, problem = _fit_selected(self.frequency, self.profile, self.peaks, self.selected,
+                                     self.weighting, self.floor_values, self._fit_lowest(), model)
+        if self.primary is None:
+            problem = self.problem              # (no peak: the reason stays the same)
+        first_pass = self.first_pass.remodeled(model) if self.first_pass else None
+        return self._replace(fit=fit, problem=problem, model=model, first_pass=first_pass)
 
     def with_peak(self, index):
         """The same analysis with the peak *index* (into :attr:`peaks`)
@@ -1082,7 +1346,8 @@ class SpectrumResult(object):
         if not 0 <= index < len(self.peaks):
             raise ValueError("No peak %r: %d peaks were found." % (index, len(self.peaks)))
         fit, problem = _fit_selected(self.frequency, self.profile, self.peaks, index,
-                                     self.weighting, self.floor_values, self._fit_lowest())
+                                     self.weighting, self.floor_values, self._fit_lowest(),
+                                     self.model)
         view = self.view
         if fit is not None and self.spectrum is not None:
             shown = min(view.shape[0] // 2 * self.view_step[0],
@@ -1101,21 +1366,24 @@ class SpectrumResult(object):
         on the fit and the further peaks, these with the marks that point at
         them in the profile (see :data:`PEAK_NOTES`); on the peaks found if
         the fit failed; none without peaks."""
-        return self._notes(True)
+        return self._notes(False)
 
     @property
     def plain_notes(self):
-        """:attr:`notes` without the marks that point at the peaks in the
-        profile, for files and the console."""
-        return self._notes(False)
+        """:attr:`notes` in plain ASCII, without the marks that point at the
+        peaks in the profile, for files and the console."""
+        return self._notes(True)
 
-    def _notes(self, marks):
+    def _notes(self, ascii):
+        # The notes give lengths in the unit of the result: for the result
+        # window as it is shown (µm), for files and the console in ASCII.
         if self.selected is None:
             return []
+        unit = self._length_unit(ascii)
         if self.fit is not None:
-            return _notes(self.frequency, self.fit, self.peaks, self.selected,
-                          self.nm_per_pixel, self.primary, marks)
-        return _unfitted_notes(self.peaks, self.selected, self.nm_per_pixel, self.primary, marks)
+            return _notes(self.frequency, self.fit, self.peaks, self.selected, unit,
+                          self.primary, ascii)
+        return _unfitted_notes(self.peaks, self.selected, unit, self.primary, ascii)
 
     @property
     def fitted_peak(self):
@@ -1175,7 +1443,7 @@ class SpectrumResult(object):
             if self.fit is not None and self.fit.cut:
                 filtered += u"; fit window cut at %s/\u03c3" % PASSBAND_EDGE
         above = u"%s %s\u207b\u00b9" % (units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3), unit)
-        if self.noise_floor is None and self.measured_floor is not None:
+        if self.subtraction_off:
             noise = u"spectral subtraction off"
         elif self.noise_floor is None:
             noise = u"no spectral subtraction (the spectrum does not level off above k = %s)" \
@@ -1195,7 +1463,7 @@ class SpectrumResult(object):
     # -- spacing -----------------------------------------------------------
     @property
     def has_fit(self):
-        """Whether a Gaussian was fitted (else :attr:`problem` says why);
+        """Whether the model was fitted (else :attr:`problem` says why);
         the spacing properties below are None without one."""
         return self.fit is not None
 
@@ -1295,74 +1563,101 @@ def _central_view(half, width, half_extent):
     return _centered(half, (-ny, ny), (-nx, nx))
 
 
+def _check_model(model):
+    if model not in FIT_MODELS:
+        raise ValueError("The model must be one of %s." % (FIT_MODELS,))
+    return model
+
+
 def _check_weighting(weighting):
     if weighting not in WEIGHTINGS:
         raise ValueError("The weighting must be one of %s." % (WEIGHTINGS,))
     return int(weighting)
 
 
-def _notes(frequency, fit, peaks, selected, nm_per_pixel, primary=None, marks=True):
+def _notes(frequency, fit, peaks, selected, unit, primary=None, ascii=False):
     """Remarks on the reliability of a fit of the peak *selected*; the
-    further peaks they name mark the *primary* one if that is another, with
-    the *marks* of the profile or without (see :data:`PEAK_NOTES`)."""
+    further peaks they name mark the *primary* one if that is another.
+    Lengths are given in *unit*, ``(label, units per pixel)`` as
+    :attr:`SpectrumResult.length_unit`.  With *ascii* (for files and the
+    console) the texts are plain ASCII, without the marks of the profile
+    (see :data:`PEAK_NOTES`)."""
+    label, per_pixel = unit
     step = frequency[1] - frequency[0]
     notes = []
     resolution = WINDOW_SIGMA_BINS * step
-    if fit.sigma < 2.0 * resolution:
-        notes.append(u"The peak is about as narrow as the frequency resolution of this region "
-                     u"allows, so the spacing SD is an upper limit; a larger region resolves "
-                     u"it better.")
-    if fit.sigma / fit.center > 0.2:
-        notes.append(u"The peak is broad (SD more than 20% of the spacing); the SD from "
-                     u"first-order propagation is approximate.")
-    if min(fit.center - frequency[fit.first], frequency[fit.last] - fit.center) < 1.5 * fit.sigma:
-        notes.append(u"The fit window covers less than 1.5 standard deviations on one side "
-                     u"of the peak.")
+    # (The width of the peak, not sigma: for the paracrystal model they differ.)
+    test_val = FIT_PEAK_NARROW * resolution
+    if fit.width < test_val:
+        # Said as the smallest SD the region can tell, not as the width of
+        # the peak: for the paracrystal model that width is not sigma.
+        smallest = fit.spread_of_width(test_val) * per_pixel
+        notes.append(u"The frequency resolution of this region cannot tell an SD below %s %s; "
+                     u"the SD here is thus an upper limit. A larger region may resolve it better."
+                     % (units.format_number(smallest, 3), label))
+    if fit.model == "paracrystal":
+        if fit.sigma / fit.center > PARACRYSTAL_BROAD:
+            notes.append(u"The spread is large (SD more than %d%% of the spacing); the peak "
+                         u"may thus merge into the rise towards zero frequency and render the "
+                         u"paracrystal fit unreliable." % round(100 * PARACRYSTAL_BROAD))
+    elif fit.sigma / fit.center > GAUSSIAN_BROAD:
+        notes.append(u"The peak is broad (SD more than %d%% of the spacing); the SD from first-"
+                     u"order propagation is only approximate."  % round(100 * GAUSSIAN_BROAD))
+    # (Rare: the window is set by the width of the peak, and only a valley
+    # towards a neighboring peak or the rise towards zero frequency can cut
+    # it this short.)
+    test_val = fit.width * FIT_WINDOW_NARROW
+    if min(fit.center - frequency[fit.first], frequency[fit.last] - fit.center) < test_val:
+        frequency_label = (u"1/%s" if ascii else u"%s\u207b\u00b9") % label
+        notes.append(u"The fit window covers too little range (less than %s %s) on one side "
+                     u"of the peak; the spacing and SD may be inaccurate."
+                     % (units.format_number(test_val / per_pixel, 3), frequency_label))
     notes.extend(_nyquist_notes(fit.center))
     if len(peaks) > 1:
-        notes.append(_further_peaks(peaks, selected, nm_per_pixel, primary, marks))
+        notes.append(_further_peaks(peaks, selected, unit, primary, ascii))
     return notes
 
 
-#: The notes that name peaks, in two sets: with the marks the profile shows
-#: for the peaks that are not fitted (True: for the result window, see
-#: plotting.draw_profile; a light triangle for the primary peak while another
-#: one is fitted, dark ones for the others), and without (False: for files
-#: and the console, which have no profile to point at).
+#: The notes that name peaks, in two sets, by *ascii*: without the marks the
+#: profile shows for the peaks that are not fitted (True: for files and the
+#: console, which have no profile to point at), and with them (False: for the
+#: result window, see plotting.draw_profile; a light triangle for the primary
+#: peak while another one is fitted, dark ones for the others).
 PEAK_NOTES = {
     True: dict(
-        further=u"%d further peak%s (\u25bc) at spacing %s %s",
-        primary=u"The primary peak (\u25bd) is at spacing %s %s",
-        single=u"A peak (\u25bc) was found at spacing %s %s, but it could not be fitted.",
-        primary_unfitted=u"The primary peak (\u25bc), at spacing %s %s, could not be fitted; "
-                         u"%d further peak%s (\u25bc) at spacing %s %s.",
-        selected_unfitted=u"The selected peak (\u25bc), at spacing %s %s, could not be fitted."),
-    False: dict(
         further=u"%d further peak%s at spacing %s %s",
         primary=u"The primary peak is at spacing %s %s",
-        single=u"A peak was found at spacing %s %s, but it could not be fitted.",
-        primary_unfitted=u"The primary peak, at spacing %s %s, could not be fitted; "
+        single=u"A peak was found at spacing %s %s but could not be fitted.",
+        primary_unfitted=u"The primary peak at spacing %s %s could not be fitted; "
                          u"%d further peak%s at spacing %s %s.",
-        selected_unfitted=u"The selected peak, at spacing %s %s, could not be fitted."),
+        selected_unfitted=u"The selected peak at spacing %s %s could not be fitted."),
+    False: dict(
+        further=u"%d further peak%s (\u25bc) at spacing %s %s",
+        primary=u"The primary peak (\u25bd) is at spacing %s %s",
+        single=u"A peak (\u25bc) was found at spacing %s %s but could not be fitted.",
+        primary_unfitted=u"The primary peak (\u25bc) at spacing %s %s could not be fitted; "
+                         u"%d further peak%s (\u25bc) at spacing %s %s.",
+        selected_unfitted=u"The selected peak (\u25bc) at spacing %s %s could not be fitted.")
 }
 
 
-def _further_peaks(peaks, selected, nm_per_pixel, primary=None, marks=True):
+def _further_peaks(peaks, selected, unit, primary=None, ascii=False):
     """The peaks other than *selected*, as spacings, in a note: ``"2 further
-    peaks (▼) at spacing 30.12, 15.06 nm."``; if *primary* is another one,
+    peaks (▼) at spacing 30.12; 15.06 nm."`` (no commas, which a CSV file
+    would take for separators); if *primary* is another one,
     ``"The primary peak (▽) is at spacing 30.12 nm; 1 further peak (▼) at
-    ..."`` (with the *marks* of the profile or without, see
-    :data:`PEAK_NOTES`)."""
-    texts = PEAK_NOTES[bool(marks)]
-    unit = "nm" if nm_per_pixel else "px"
-    spacing = lambda peak: units.format_number(1.0 / peak.frequency * (nm_per_pixel or 1.0), 4)
+    ..."`` (in plain ASCII without the marks with *ascii*, see
+    :data:`PEAK_NOTES`), in *unit* (see :func:`_notes`)."""
+    texts = PEAK_NOTES[bool(ascii)]
+    label, per_pixel = unit
+    spacing = lambda peak: units.format_number(per_pixel / peak.frequency, 4)
     others = [spacing(peak) for index, peak in enumerate(peaks)
               if index != selected and index != primary]
     further = texts["further"] % (len(others), "" if len(others) == 1 else "s",
-                                  ", ".join(others), unit)
+                                  "; ".join(others), label)
     if primary is None or primary == selected:
         return further + u"."
-    head = texts["primary"] % (spacing(peaks[primary]), unit)
+    head = texts["primary"] % (spacing(peaks[primary]), label)
     return head + (u"; " + further + u"." if others else u".")
 
 
@@ -1378,13 +1673,13 @@ def _nyquist_notes(frequency):
     if frequency * NYQUIST_NOTE_PIXELS <= 1.0:
         return []
     return [u"The peak lies close to the Nyquist limit (a spacing of %s px; the limit is "
-            u"2 px): the pattern is barely sampled, and a micrograph at a higher "
+            u"2 px): the pattern is barely sampled. A micrograph at a higher "
             u"magnification would measure it better than a larger region."
             % units.format_number(1.0 / frequency, 3)]
 
 
 def analyze(region, nm_per_pixel=None, weighting=0, turned=None, filtered=True,
-            subtracted=True):
+            subtracted=True, model="gaussian"):
     """Measure the characteristic spacing of an image region.
 
     Parameters
@@ -1404,8 +1699,12 @@ def analyze(region, nm_per_pixel=None, weighting=0, turned=None, filtered=True,
         otherwise the first pass is the result (:attr:`SpectrumResult.
         filter_off`), and :func:`flat_fielded` can add the second later.
     subtracted : bool
-        Subtract the noise floor (spectral subtraction); it is measured
-        either way, and :meth:`SpectrumResult.with_subtraction` switches.
+        Measure and subtract the noise floor (spectral subtraction); without
+        it no floor is measured, and :meth:`SpectrumResult.with_subtraction`
+        switches it on later.
+    model : str
+        The model fitted to the peak, one of :data:`FIT_MODELS`
+        (:meth:`SpectrumResult.remodeled` switches).
 
     Returns
     -------
@@ -1421,35 +1720,40 @@ def analyze(region, nm_per_pixel=None, weighting=0, turned=None, filtered=True,
         nothing to show).
     """
     weighting = _check_weighting(weighting)
+    model = _check_model(model)
     # First pass, on the region as it is: the spacing sets the blur of the
     # flat field (step 0).
-    plain = _analyze_once(region, nm_per_pixel, weighting, turned=turned)
-    result = flat_fielded(region, plain) if filtered else plain._replace(filter_off=True)
-    return result if subtracted else result.with_subtraction(False)
+    plain = _analyze_once(region, nm_per_pixel, weighting, turned=turned, model=model,
+                          subtracted=subtracted)
+    return flat_fielded(region, plain) if filtered else plain._replace(filter_off=True)
 
 
 def flat_fielded(region, plain):
     """The second pass of :func:`analyze`: *region* flat-fielded with a blur
     of :data:`FLAT_FIELD_PERIODS` spacings of the first pass *plain* (the
-    analysis of *region* as it is, with the spectral subtraction on), which
-    the result keeps (:attr:`SpectrumResult.first_pass`).  Without a peak in
+    analysis of *region* as it is, with the spectral subtraction on or off
+    as it has it), which the result keeps (:attr:`SpectrumResult.first_pass`).  Without a peak in
     *plain*, *plain* itself (as filtered: no blur could be set)."""
     plain = plain._replace(filter_off=False)
     if plain.primary is None:
         return plain
     sigma = FLAT_FIELD_PERIODS / plain.peak.frequency
     flat = flat_field(region, sigma)
-    result = _analyze_once(flat, plain.nm_per_pixel, plain.weighting, sigma, plain.noise_shape)
+    result = _analyze_once(flat, plain.nm_per_pixel, plain.weighting, sigma, plain.noise_shape,
+                           model=plain.model, subtracted=not plain.subtraction_off)
     result.first_pass = plain
     result.flat_region = flat
     return result
 
 
-def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turned=None):
+def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turned=None,
+                  model="gaussian", subtracted=True):
     """One pass of :func:`analyze` on *region* (flat-fielded with a blur of
     *sigma* pixels, or as it is), ignoring peaks below *1/sigma*.  The noise
     of a turned region has the *shape* of :func:`resampling_noise`, which is
-    computed for the angle *turned* if not given."""
+    computed for the angle *turned* if not given (also without the
+    subtraction, for switching it on later).  The noise floor is measured and
+    subtracted only if *subtracted*."""
     power = power_spectrum(region)
     width = region.shape[1]
     frequency, profile, counts = radial_profile(power, width)
@@ -1468,22 +1772,23 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turne
                           for peak in find_peaks(frequency, profile, counts)[0])
         except AnalysisError:
             pass
-    floor = noise_floor(frequency, profile, peaks, shape)
-    subtracted = None if floor is None else floor if shape is None else floor * shape
+    floor = noise_floor(frequency, profile, peaks, shape) if subtracted else None
+    values = None if floor is None else floor if shape is None else floor * shape
     if floor is not None:
-        profile = profile - subtracted
+        profile = profile - values
     fit_lowest = passband_frequency(sigma) if sigma else None
-    fit, fit_problem = _fit_selected(frequency, profile, peaks, primary, weighting, subtracted,
-                                     fit_lowest)
+    fit, fit_problem = _fit_selected(frequency, profile, peaks, primary, weighting, values,
+                                     fit_lowest, model)
     if primary is not None:
         problem = fit_problem
-    # The extent of the 2-D view is taken from the unweighted fit, so that it
-    # does not depend on the weighting; a failure of that fit is no obstacle.
-    # Without any fit the whole spectrum is shown (there is no peak to frame).
+    # The extent of the 2-D view is taken from the unweighted Gaussian fit, so
+    # that it depends on neither the weighting nor the model; a failure of
+    # that fit is no obstacle.  Without any fit the whole spectrum is shown
+    # (there is no peak to frame).
     plain = fit
-    if primary is not None and weighting != 0:
+    if primary is not None and (weighting != 0 or model != "gaussian"):
         try:
-            plain = fit_peak(frequency, profile, peaks, primary, floor=subtracted,
+            plain = fit_peak(frequency, profile, peaks, primary, floor=values,
                              lowest=fit_lowest)
         except AnalysisError:
             pass
@@ -1496,12 +1801,12 @@ def _analyze_once(region, nm_per_pixel, weighting, sigma=None, shape=None, turne
     # and the part worth looking at is shown.
     view = _central_view(power, width, extent)
     if floor is not None:
-        _less_floor(view, frequency, subtracted, 1.0 / min(region.shape), region.shape)
+        _less_floor(view, frequency, values, 1.0 / min(region.shape), region.shape)
     view_step = (1.0 / region.shape[0], 1.0 / width)
     return SpectrumResult(region.shape, nm_per_pixel, frequency, profile, counts, peaks,
                           primary, fit, view, view_step, weighting, power, problem,
                           floor, sigma, ignored_peaks=ignored, noise_shape=shape,
-                          measured_floor=floor)
+                          subtraction_off=not subtracted, model=model)
 
 
 def corrected_region(region, result):
@@ -1553,41 +1858,43 @@ def corrected_region(region, result):
     return corrected.astype(np.float32, copy=False)
 
 
-def _fit_selected(frequency, profile, peaks, selected, weighting, floor, lowest=None):
-    """Fit the peak *selected*: ``(fit, problem)``; without a peak ``(None,
-    None)``; if the fit fails ``(None, why)``.  *profile* is less the noise
-    *floor*, and the window starts at *lowest* at the lowest (see
+def _fit_selected(frequency, profile, peaks, selected, weighting, floor, lowest=None,
+                  model="gaussian"):
+    """Fit *model* to the peak *selected*: ``(fit, problem)``; without a peak
+    ``(None, None)``; if the fit fails ``(None, why)``.  *profile* is less
+    the noise *floor*, and the window starts at *lowest* at the lowest (see
     :func:`fit_peak`)."""
     if selected is None:
         return None, None
+    fit = fit_paracrystal if model == "paracrystal" else fit_peak
     try:
-        return fit_peak(frequency, profile, peaks, selected, weighting, floor, lowest), None
+        return fit(frequency, profile, peaks, selected, weighting, floor, lowest), None
     except AnalysisError as error:
         return None, u"%s" % error
 
 
-def _unfitted_notes(peaks, selected, nm_per_pixel, primary=None, marks=True):
+def _unfitted_notes(peaks, selected, unit, primary=None, ascii=False):
     """Where the peaks are that were found but not fitted, as spacings
     (like the note on further peaks of :func:`_notes`): the peak *selected*
     for the fit (the *primary* one if not given otherwise) and the others,
-    with the *marks* of the profile or without (see :data:`PEAK_NOTES`);
-    none without peaks."""
+    in plain ASCII without the marks of the profile with *ascii* (see
+    :data:`PEAK_NOTES`), in *unit* (see :func:`_notes`); none without peaks."""
     if selected is None:
         return []
-    texts = PEAK_NOTES[bool(marks)]
+    texts = PEAK_NOTES[bool(ascii)]
     primary = selected if primary is None else primary
-    unit = "nm" if nm_per_pixel else "px"
-    spacing = lambda peak: units.format_number(1.0 / peak.frequency * (nm_per_pixel or 1.0), 4)
+    label, per_pixel = unit
+    spacing = lambda peak: units.format_number(per_pixel / peak.frequency, 4)
     nyquist = _nyquist_notes(peaks[selected].frequency)
     if len(peaks) == 1:
-        return [texts["single"] % (spacing(peaks[selected]), unit)] + nyquist
+        return [texts["single"] % (spacing(peaks[selected]), label)] + nyquist
     if selected == primary:
         others = [spacing(peak) for index, peak in enumerate(peaks) if index != selected]
-        return [texts["primary_unfitted"] % (spacing(peaks[selected]), unit, len(others),
+        return [texts["primary_unfitted"] % (spacing(peaks[selected]), label, len(others),
                                              "" if len(others) == 1 else "s",
-                                             ", ".join(others), unit)] + nyquist
-    return [texts["selected_unfitted"] % (spacing(peaks[selected]), unit),
-            _further_peaks(peaks, selected, nm_per_pixel, primary, marks)] + nyquist
+                                             "; ".join(others), label)] + nyquist
+    return [texts["selected_unfitted"] % (spacing(peaks[selected]), label),
+            _further_peaks(peaks, selected, unit, primary, ascii)] + nyquist
 
 
 # ---------------------------------------------------------------------------
@@ -1598,7 +1905,8 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
 
     The file starts with lines beginning with ``#`` that say what the
     numbers are and what the fit gave (most programs can be told to skip
-    such lines, e.g. ``comment="#"`` in pandas).  Then come one line of
+    such lines, e.g. ``comment="#"`` in pandas).  They hold no commas (but
+    in a path), so that a spreadsheet keeps each of them in one cell.  Then come one line of
     column names and one line per ring of the spectrum:
 
     ==============  ==========================================================
@@ -1611,9 +1919,11 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
                     (:attr:`SpectrumResult.measured_profile`)
     ``k^nI(k)``     the weighted curve that was fitted (only if ``n > 0``)
     ``pixels``      number of Fourier pixels averaged in the ring
-    ``fit``         the fitted Gaussian on its baseline, inside the fit
-                    window (empty outside, and everywhere without a fit)
-    ``baseline``    the baseline alone, inside the fit window
+    ``fit``         the fitted model, inside the fit window (empty outside,
+                    and everywhere without a fit)
+    ``background``  the background of the model alone, inside the fit
+                    window: the straight line under the Gaussian, or the
+                    decay of the paracrystal model without the peak
     ==============  ==========================================================
 
     Parameters
@@ -1654,46 +1964,68 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     else:
         head.append(u"Flat field: a Gaussian blur of sigma = %s px subtracted from the region "
                     u"before the FFT" % number(result.flat_field))
-    if result.noise_floor is None and result.measured_floor is not None:
-        head.append(u"Spectral subtraction from I: off (noise floor %s (a.u.), not subtracted)"
-                    % number(result.measured_floor))
+    if result.subtraction_off:
+        head.append(u"Spectral subtraction from I: off")
     elif result.noise_floor is None:
-        head.append(u"Spectral subtraction from I: none")
+        head.append(u"Spectral subtraction from I: none (the spectrum does not level off above "
+                    u"k = %s 1/px)" % NOISE_FLOOR_FREQUENCY)
     elif result.noise_shape is None:
-        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.), the median "
+        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.); the median "
                     u"of the ring averages above k = %s 1/px" % (number(result.noise_floor),
                                                                  NOISE_FLOOR_FREQUENCY))
     else:
-        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.), multiplied by the "
+        head.append(u"Spectral subtraction from I: a noise floor of %s (a.u.) multiplied by the "
                     u"damping of noise due to the cubic resampling of the turned region; the floor "
                     u"is the median of the ring averages above k = %s 1/px divided by that damping"
                     % (number(result.noise_floor), NOISE_FLOOR_FREQUENCY))
     if result.other_peak:
-        head.append(u"Peak fitted: a selected one, in place of the primary peak (at k = %s 1/%s)"
+        head.append(u"Peak fitted: a selected one in place of the primary peak (at k = %s 1/%s)"
                     % (number(result.peak.frequency / per_pixel), unit))
     elif result.selected is not None:
         head.append(u"Peak fitted: the primary peak")
+    # The fit, in the same order for both models: what was fitted where, the
+    # model and its background, then what they gave, the parameters last.
+    paracrystal = result.model == "paracrystal"
+    name = u"Paracrystal model (Hosemann)" if paracrystal else u"Gaussian"
     if fit is None:
-        head.append(u"No Gaussian fitted: %s" % result.problem)
+        head.append(u"No %s fitted: %s" % (u"paracrystal model" if paracrystal else u"Gaussian",
+                                           result.problem))
     else:
-        head.append(u"Gaussian on a linear baseline fitted to $%s$ between k = %s and %s" % (
-            curve, number(result.frequency[fit.first] / per_pixel),
-            number(result.frequency[fit.last] / per_pixel)))
-        head.append(u"Peak position k0 = %s 1/%s, standard deviation sigma = %s 1/%s" % (
+        head.append(u"%s fitted to $%s$ between k = %s and %s 1/%s" % (
+            name, curve, number(result.frequency[fit.first] / per_pixel),
+            number(result.frequency[fit.last] / per_pixel), unit))
+    if fit is not None and paracrystal:
+        head.append(u"Model: A (k L0)^-beta S(k) + b; S(k) = (1 - f^2)/(1 - 2 f cos(2 pi k L0) "
+                    u"+ f^2); f = exp(-2 pi^2 k^2 SD^2)")
+        head.append(u"Background: A (k L0)^-beta + b (the model without the peak: S = 1)")
+        head.append(u"Spacing L0 = %s %s; SD = %s %s; fit uncertainty of L0 = %s %s"
+                    % (number(result.spacing), unit, number(result.spacing_sd), unit,
+                       number(result.spacing_error_px * per_pixel), unit))
+        head.append(u"Fitted k0 = 1/L0 = %s 1/%s; sigma = SD/L0^2 = %s 1/%s" % (
             number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
-        head.append(u"Spacing L0 = 1/k0 = %s %s, SD = sigma/k0^2 = %s %s, "
+        head.append(u"Parameters: A = %s (a.u.); beta = %s; b = %s (a.u.)" % (
+            number(fit.amplitude), number(fit.beta), number(fit.constant)))
+    elif fit is not None:
+        head.append(u"Model: A exp(-(k - k0)^2/(2 sigma^2)) + c + s (k - k0)")
+        head.append(u"Background: c + s (k - k0) (the straight line under the Gaussian)")
+        head.append(u"Spacing L0 = 1/k0 = %s %s; SD = sigma/k0^2 = %s %s; "
                     u"fit uncertainty of L0 = %s %s"
                     % (number(result.spacing), unit, number(result.spacing_sd), unit,
                        number(result.spacing_error_px * per_pixel), unit))
+        head.append(u"Fitted k0 = %s 1/%s; standard deviation sigma = %s 1/%s" % (
+            number(fit.center / per_pixel), unit, number(fit.sigma / per_pixel), unit))
+        # (The slope per unit of k in the unit of the table.)
+        head.append(u"Parameters: A = %s (a.u.); c = %s (a.u.); s = %s (a.u. %s)" % (
+            number(fit.amplitude), number(fit.base), number(fit.slope * per_pixel), unit))
     head.extend(u"Note: %s" % note for note in result.plain_notes)
 
-    head.append(u"Raw I: the profile as measured, without the flat field and the spectral "
+    head.append(u"Raw I: the profile as measured without the flat field and the spectral "
                 u"subtraction")
     columns = [u"k (1/%s)" % unit, u"spacing (%s)" % unit, u"I (a.u.)", u"raw I (a.u.)"]
     raw = result.measured_profile
     if weighting:
         columns.append(u"%s (a.u.)" % curve)
-    columns.extend([u"pixels", u"fit (a.u.)", u"baseline (a.u.)"])
+    columns.extend([u"pixels", u"fit (a.u.)", u"background (a.u.)"])
     weighted = result.weighted_profile
     lines = [u"# " + line for line in head] + [delimiter.join(columns)]
     for index, frequency in enumerate(result.frequency):
@@ -1705,7 +2037,7 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
         row.append(u"%d" % result.counts[index])
         inside = fit is not None and fit.first <= index <= fit.last
         row.append(number(float(fit(frequency))) if inside else u"")
-        row.append(number(float(fit.baseline(frequency))) if inside else u"")
+        row.append(number(float(fit.background(frequency))) if inside else u"")
         lines.append(delimiter.join(row))
     with io.open(path, "w", encoding="utf-8", newline="") as stream:
         stream.write(u"\n".join(lines) + u"\n")
@@ -1736,14 +2068,16 @@ def write_spectrum(result, path):
     ``length_unit``         the unit the result is given in (``"nm"``,
                             ``"um"``, ``"mm"``, ...); ``"px"`` with a
                             ``pixel_size`` of 1 if the image is uncalibrated
-    ``k0``, ``sigma``       the peak position and standard deviation of the
-                            fitted Gaussian, cycles per pixel (NaN without a
-                            fit)
+    ``k0``, ``sigma``       the fitted k0 and standard deviation sigma of the
+                            fit, cycles per pixel (NaN without a fit): of the
+                            Gaussian, or 1/L0 and SD/L0**2 of the
+                            paracrystal model
     ``is_primary``          whether that is the primary peak (False for one
                             chosen in place of it, see
                             :meth:`SpectrumResult.with_peak`, and without
                             peaks)
-    ``gaussian_fitted_to``  the curve that the Gaussian was fitted to, one of
+    ``fit_model``           the model fitted, one of :data:`FIT_MODELS`
+    ``fitted_to``           the curve that the model was fitted to, one of
                             :data:`FIT_CURVES` (e.g. ``"k^2I(k)"``)
     ``flat_field_sigma``    standard deviation in pixels of the blur
                             subtracted before the FFT (NaN: none)
@@ -1771,7 +2105,7 @@ def write_spectrum(result, path):
                  k0=float(result.fit.center) if result.fit is not None else float("nan"),
                  sigma=float(result.fit.sigma) if result.fit is not None else float("nan"),
                  is_primary=bool(result.selected is not None and not result.other_peak),
-                 gaussian_fitted_to=FIT_CURVES[result.weighting],
+                 fit_model=str(result.model), fitted_to=FIT_CURVES[result.weighting],
                  flat_field_sigma=_or_nan(result.flat_field),
                  noise_floor=_or_nan(result.noise_floor))
 

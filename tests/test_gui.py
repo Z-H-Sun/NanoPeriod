@@ -361,8 +361,8 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert "Save" in [a.text() for a in view._result_toolbar.actions()]
     # The status line names the corrections applied, without numbers (by
     # default the spectral subtraction alone).
-    assert view._status.text() == (u"Result: " + result.summary() + u", from the primary peak, with spectral "
-                                   u"subtraction applied")
+    assert view._status.text() == (u"Result: " + result.summary() + u", Gaussian fit to kI(k) at "
+                                   u"the primary peak, with spectral subtraction applied")
     figure = view._result_canvas.figure
     # Spectrum and profile; the color bar belongs to the spectrum and is as high as it.
     assert len(figure.get_axes()) == 2 and len(figure.get_axes()[0].child_axes) == 1
@@ -382,7 +382,7 @@ def test_analyze_shows_the_result(loaded, qtbot):
     assert u"nm\u207b\u00b9; L\u2080 = 1/k\u2080, SD = \u03c3/k\u2080\u00b2; " in first
     assert u"fit uncertainty \u03b4L\u2080 = \u00b1" in first and "pixel size" not in details
     filtered, noise = result.corrections()
-    assert details.split(u"<br>")[1] == (u"<b>Background:</b> %s" % filtered + u"&nbsp;" * 4
+    assert details.split(u"<br>")[1] == (u"<b>Field:</b> %s" % filtered + u"&nbsp;" * 4
                                          + u"<b>Noise:</b> %s" % noise)
     assert filtered == u"Gaussian high-pass filter off"                   # (off by default)
     assert noise.startswith(u"spectral subtraction, by the median above k = ")
@@ -934,9 +934,11 @@ def test_result_menus(loaded, qtbot):
     assert all(a.isCheckable() for a in processing)
     assert [a.isChecked() for a in processing] == [False, True, True]   # the defaults
     assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
-        == [u"&Averaged", u"2D &Lorentz", u"&Kratky", u"2D &Porod"]
+        == [u"&Averaged", u"2D &Lorentz", u"&Kratky", u"2D &Porod", u"",
+            u"&Gaussian fit", u"Para&crystal model"]
+    # (Ctrl+G sits on the model not chosen.)
     assert [a.shortcut().toString() for a in window.menuBar().actions()[1].menu().actions()] \
-        == ["Ctrl+0", "Ctrl+1", "Ctrl+2", "Ctrl+3"]
+        == ["Ctrl+0", "Ctrl+1", "Ctrl+2", "Ctrl+3", "", "", "Ctrl+G"]
     assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     assert view._result_physical.shortcut().toString() == "Ctrl+U"
@@ -1011,7 +1013,8 @@ def test_result_menus(loaded, qtbot):
     assert plotting.weighting_label(2) in figure.get_axes()[1].get_ylabel()
     assert u"Gaussian fitted to k\u00b2I(k)" in view._result_details.text()
     assert view._result_headline.text() == weighted.summary()
-    assert view._status.text().startswith(u"Result: " + weighted.summary() + u", from the primary peak, with ")
+    assert view._status.text().startswith(u"Result: " + weighted.summary()
+                                          + u", Gaussian fit to k\u00b2I(k) at the primary peak, with ")
 
     # Scale: only the profile changes.
     view._scale_actions["log-log"].trigger()
@@ -1095,7 +1098,7 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
         """A display point on the line of a part, away from the other parts."""
         ax, artists = parts()[name]
         points = artists[0].get_transform().transform(artists[0].get_xydata())
-        return tuple(points[{"circle": 45, "fit": 110, "center": 0, "baseline": 110}[name]]
+        return tuple(points[{"circle": 45, "fit": 110, "center": 0, "background": 110}[name]]
                      + {"center": (0, 12)}.get(name, (0, 0)))
 
     def on_legend(name):
@@ -1137,21 +1140,21 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
         canvas.draw()
 
     # What is hidden stays hidden when the figure is redrawn.
-    results.set_visible("baseline", False)
+    results.set_visible("background", False)
     results.set_visible("circle", False)
     view._scale_actions["linear-linear"].trigger()
     view._weighting_actions[1].trigger()
-    assert not parts()["baseline"][1][0].get_visible() and not parts()["circle"][1][0].get_visible()
+    assert not parts()["background"][1][0].get_visible() and not parts()["circle"][1][0].get_visible()
     assert parts()["fit"][1][0].get_visible()
     controller.analyze()
-    assert results.hidden == {"baseline", "circle"}
-    assert not parts()["baseline"][1][0].get_visible()
+    assert results.hidden == {"background", "circle"}
+    assert not parts()["background"][1][0].get_visible()
     with pytest.raises(ValueError):
         results.set_visible("data", False)
 
     # While a toolbar tool (zoom, pan) is active, a drag belongs to the tool,
     # but a click still hides or shows a part, and the hand still says so.
-    results.set_visible("baseline", True)
+    results.set_visible("background", True)
     canvas.draw()
     toolbar = view._result_toolbar
     profile = results.figure.nanoperiod_axes[1]
@@ -1160,9 +1163,9 @@ def test_fit_parts_can_be_hidden_and_shown(loaded, monkeypatch, qtbot):
 
     def on_fit():
         """A point on a flank of the Gaussian, well inside the plot, away from
-        the line at the peak position (Matplotlib before 3.5 hands over whole
+        the line at the fitted k0 (Matplotlib before 3.5 hands over whole
         pixels, rounded down: a point at the edge of the plot, where the
-        baseline may run, can fall outside it)."""
+        background may run, can fall outside it)."""
         line = parts()["fit"][1][0]
         box = profile.bbox
         inside = [(px, py) for px, py in line.get_transform().transform(line.get_xydata())
@@ -1217,7 +1220,7 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
         ax = figure.get_axes()[0]
         # Matplotlib's "Customize" dialog offers the labelled lines of the axes.
         lines = [line for line in ax.get_lines() if not line.get_label().startswith("_")]
-        assert [line.get_label() for line in lines] == [u"Fitted peak position $k_0$"]
+        assert [line.get_label() for line in lines] == [u"Fitted $k_0$"]
         # Always the colour of the fit, with a translucent outline in the
         # background colour of the figure.
         assert to_hex(lines[0].get_color()) == plotting.SERIES_FIT
@@ -1230,9 +1233,9 @@ def test_circle_is_a_customizable_line_with_a_stroke(loaded):
     figure.canvas.draw()                                      # the stroke can be rendered
     labels = [line.get_label() for line in figure.get_axes()[1].get_lines()
               if not line.get_label().startswith("_")]
-    assert labels == [u"$k\\,I(k)$ profile", u"Gaussian fit", u"Peak $k_0$ ($\\pm\\sigma$)",
-                      u"Baseline"]
-    # The legend lists them with the baseline before the peak position.
+    assert labels == [u"$k\\,I(k)$ profile", u"Fitted peak", u"Fitted $k_0$ ($\\pm\\sigma$)",
+                      u"Background"]
+    # The legend lists them with the background before the fitted k0.
     assert [t.get_text() for t in figure.get_axes()[1].get_legend().get_texts()] \
         == [labels[0], labels[1], labels[3], labels[2]]
 
@@ -1285,14 +1288,52 @@ def test_hints_replace_the_coordinates(loaded, qtbot):
 
     # (The legend of the profile lies on the profile: Matplotlib has written
     # its coordinates there, under the hint.)
-    point = on_legend("baseline")
+    point = on_legend("background")
     result_mouse(canvas, "motion_notify_event", *point)
-    assert label.text() == HIDE_HINTS["baseline"]
+    assert label.text() == HIDE_HINTS["background"]
     profile = results.figure.nanoperiod_axes[1]
     coordinates = profile.format_coord(*profile.transData.inverted().transform(point))
     canvas.callbacks.process("figure_leave_event",
                              LocationEvent("figure_leave_event", canvas, 3, 3))
     assert label.text() == coordinates.rstrip()
+
+
+def test_fit_model_choice(loaded, qtbot):
+    """Gaussian fit or paracrystal model, in the Fitting menu below a
+    separator; Ctrl+G takes the other one, and the fit is redone.  The
+    texts name the model; the paracrystal model's gives L0 (+-SD) first."""
+    from gui_qt import qt
+    controller, view, panel = loaded
+    show_result(view, qtbot)
+    gaussian, window = controller.result, view._result_window
+    assert controller.fit_model == gaussian.model == "gaussian"
+    assert [key for key, action in view._model_actions.items() if action.isChecked()] \
+        == ["gaussian"]
+    window.activateWindow()
+    control = qt.qt_enum("KeyboardModifier", "ControlModifier")
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_G"), control)
+    result = controller.result
+    assert controller.fit_model == result.model == result.fit.model == "paracrystal"
+    assert view._model_actions["paracrystal"].isChecked()
+    assert view._model_actions["gaussian"].shortcut().toString() == "Ctrl+G"
+    assert view._model_actions["paracrystal"].shortcut().isEmpty()
+    assert result.profile is gaussian.profile and result.spacing_sd > gaussian.spacing_sd
+    assert view._result_headline.text() == result.summary()
+    assert view._status.text().startswith(u"Result: " + result.summary() + u", paracrystal "
+                                          u"model fit to kI(k) at the primary peak")
+    details = view._result_details.text()
+    assert u"<b>Result:</b> Paracrystal model fitted to kI(k) at the primary peak: " \
+        u"L\u2080 (\u00b1SD) = (" in details
+    assert u"k\u2080 = 1/L\u2080, \u03c3 = SD/L\u2080\u00b2; fit uncertainty" in details
+    # Kept for the next analysis.
+    panel.set_roi(RotatedRect.from_bounds(40, 30, 380, 270))
+    assert controller.analyze().model == "paracrystal"
+    qtbot.keyClick(window, qt.qt_enum("Key", "Key_G"), control)
+    assert controller.fit_model == controller.result.model == "gaussian"
+    assert view._model_actions["paracrystal"].shortcut().toString() == "Ctrl+G"
+    assert u"Gaussian fitted to kI(k)" in view._result_details.text()
+    with pytest.raises(ValueError):
+        controller.set_fit_model("lorentzian")
 
 
 def test_menu_entries_tell_what_they_do_in_the_toolbar(loaded, qtbot):
@@ -1316,7 +1357,7 @@ def test_menu_entries_tell_what_they_do_in_the_toolbar(loaded, qtbot):
             seen.append(label.text())
         menu.aboutToHide.emit()
         assert label.text() == u"plot hint"
-    assert len(seen) == len(set(seen)) == 25      # one hint each, all different
+    assert len(seen) == len(set(seen)) == 27      # one hint each, all different
     toolbar.show_hint(None)
     assert label.text() == toolbar._coordinates
 
@@ -1373,7 +1414,8 @@ def test_result_physical_unit_option(loaded):
     assert " px" in view._result_headline.text() and " nm" not in view._result_headline.text()
     assert "px$^{-1}$" in figure.get_axes()[1].get_xlabel()
     assert "px$^{-1}$" in figure.get_axes()[0].get_xlabel()
-    assert view._status.text().startswith(u"Result: " + in_pixels.summary() + u", from the primary peak, with ")
+    assert view._status.text().startswith(u"Result: " + in_pixels.summary()
+                                          + u", Gaussian fit to kI(k) at the primary peak, with ")
     # The choice holds for other options and for the next analysis ...
     view._weighting_actions[1].trigger()
     assert " px" in view._result_headline.text() and controller.result.is_calibrated
@@ -1501,7 +1543,7 @@ def test_hand_cursor_survives_the_redraw_after_a_click(loaded, qtbot):
     results = controller.result_panel
     hand = qt.qt_enum("CursorShape", "PointingHandCursor")
     legend = results.figure.get_axes()[1].get_legend()
-    assert legend.get_texts()[2].get_text() == "Baseline"
+    assert legend.get_texts()[2].get_text() == "Background"
     box = legend.get_texts()[2].get_window_extent()
     x, y = 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)
     result_mouse(canvas, "motion_notify_event", x, y)
@@ -1509,7 +1551,7 @@ def test_hand_cursor_survives_the_redraw_after_a_click(loaded, qtbot):
     for visible in (False, True, False):
         result_mouse(canvas, "button_press_event", x, y, 1)
         controller.backend.process_events()                   # pending redraws, if any
-        assert ("baseline" in results.hidden) == (not visible)
+        assert ("background" in results.hidden) == (not visible)
         assert canvas.cursor().shape() == hand                # still a hand, without moving
     # Also after a redraw from elsewhere, as soon as the mouse moves again.
     view._scale_actions["log-log"].trigger()
@@ -1674,7 +1716,7 @@ def test_fit_color(loaded):
     seen = answer(view, pick)
     view._fit_color_action.trigger()                          # "Fitted Line..."
     assert len(seen) == 1 and controller.fit_color == "#3366cc"
-    assert colors() == {"#3366cc"}                            # circle, Gaussian, centre, band, baseline
+    assert colors() == {"#3366cc"}                            # circle, fitted peak, centre, band, background
     assert to_hex(figure.get_axes()[1].get_lines()[0].get_color()) == plotting.SERIES_DATA
 
     # The colour holds for other options and for the next analysis.
@@ -1731,11 +1773,11 @@ def test_dark_and_light_result_figure(loaded, tmp_path):
     looks("dark")
     # The fit keeps the user's colour; hidden entries are faint in this scheme too.
     assert to_hex(plotting.fit_artists(figure)[1][2][0].get_color()) == controller.fit_color
-    controller.result_panel.set_visible("baseline", False)
+    controller.result_panel.set_visible("background", False)
     texts = dict((text.get_text(), to_hex(text.get_color()))
                  for text in figure.nanoperiod_axes[1].get_legend().get_texts())
-    assert texts["Baseline"] == plotting.PALETTES["dark"]["ink_hidden"]
-    controller.result_panel.set_visible("baseline", True)
+    assert texts["Background"] == plotting.PALETTES["dark"]["ink_hidden"]
+    controller.result_panel.set_visible("background", True)
     # The scheme holds for other options and the next analysis.
     view._scale_actions["log-log"].trigger()
     controller.analyze()
@@ -2299,7 +2341,7 @@ def test_processing_menu_switches_the_corrections(loaded):
     subtracted.trigger()                                        # off: the floor added back
     off = controller.result
     assert not controller.spectral_subtraction and not subtracted.isChecked()
-    assert off.noise_floor is None and off.measured_floor == on.noise_floor
+    assert off.noise_floor is None and off.subtraction_off
     assert np.allclose(off.profile, on.profile + on.noise_floor)
     assert view._status.text().endswith(u", with Gaussian high-pass filter applied")
     assert controller.result.corrections()[1] == u"spectral subtraction off"
@@ -2308,7 +2350,7 @@ def test_processing_menu_switches_the_corrections(loaded):
     filtered.trigger()
     subtracted.trigger()                                        # neither: nothing named
     assert view._status.text() == u"Result: " + controller.result.summary() + \
-        u", from the primary peak"
+        u", Gaussian fit to kI(k) at the primary peak"
 
 
 def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
@@ -3382,10 +3424,10 @@ def test_graph_options(loaded):
     assert controller.show_grid and grid_lines()
 
     # A hidden line: its legend entry is written fainter, the others are not.
-    results.set_visible("baseline", False)
+    results.set_visible("background", False)
     texts = dict((t.get_text(), to_hex(t.get_color())) for t in legends()[1].get_texts())
-    assert texts["Baseline"] == plotting.INK_HIDDEN
-    assert texts["Gaussian fit"] == plotting.INK_SECONDARY
+    assert texts["Background"] == plotting.INK_HIDDEN
+    assert texts["Fitted peak"] == plotting.INK_SECONDARY
     results.set_visible("circle", False)
     assert to_hex(legends()[0].get_texts()[0].get_color()) == plotting.INK_HIDDEN
     results.set_visible("circle", True)
@@ -3393,7 +3435,7 @@ def test_graph_options(loaded):
     # Also after the legend has been made anew (a resize does that).
     plotting.adapt_layout(figure)
     texts = dict((t.get_text(), to_hex(t.get_color())) for t in legends()[1].get_texts())
-    assert texts["Baseline"] == plotting.INK_HIDDEN
+    assert texts["Background"] == plotting.INK_HIDDEN
 
     # Show legend off: both legends go, with a warning about hidden lines.
     legend.trigger()
@@ -3403,9 +3445,9 @@ def test_graph_options(loaded):
     # (The message belongs to the result window, where the menu is.)
     assert shown == [(u"Show Legend", LEGEND_OFF_WARNING, True)]
     # Without a legend there is no entry to click: the hidden line stays hidden ...
-    assert "baseline" in results.hidden
+    assert "background" in results.hidden
     box = legends()[1].get_texts()[2].get_window_extent(canvas.get_renderer())
-    assert results.target_at(0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)) != "baseline"
+    assert results.target_at(0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1)) != "background"
     # ... and the choice holds for the next drawing and across a resize.
     view._scale_actions["log-log"].trigger()
     plotting.adapt_layout(figure)
@@ -3414,12 +3456,12 @@ def test_graph_options(loaded):
     legend.trigger()
     canvas.draw()
     assert controller.show_legend and all(l.get_visible() for l in legends()) and len(shown) == 1
-    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Baseline"][0]
+    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Background"][0]
     assert to_hex(entry.get_color()) == plotting.INK_HIDDEN
     box = entry.get_window_extent(canvas.get_renderer())
     result_mouse(canvas, "button_press_event", 0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1), 1)
-    assert "baseline" not in results.hidden
-    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Baseline"][0]
+    assert "background" not in results.hidden
+    entry = [t for t in legends()[1].get_texts() if t.get_text() == "Background"][0]
     assert to_hex(entry.get_color()) == plotting.INK_SECONDARY
 
 
@@ -3528,17 +3570,19 @@ def test_save_data(loaded, tmp_path):
     # (The image with its full path.)
     assert head[0].startswith("NanoPeriod")
     assert "Image: %s" % os.path.abspath(controller.image.path) in head
-    assert any(line.startswith("Peak position k0 = ") for line in head)
+    assert any(line.startswith("Fitted k0 = ") for line in head)
     assert any("Spacing L0 = 1/k0 = %.8g nm" % result.spacing in line for line in head)
     # The corrections made: the flat field, and the floor taken off the I column.
     assert "Flat field: a Gaussian blur of sigma = %.8g px subtracted from the region before " \
         "the FFT" % result.flat_field in head
-    assert any(line.startswith("Spectral subtraction from I: a noise floor of %.8g (a.u.), "
+    # (No commas but in the path of the image: a spreadsheet keeps each line in one cell.)
+    assert not any("," in line for line in head if not line.startswith("Image: "))
+    assert any(line.startswith("Spectral subtraction from I: a noise floor of %.8g (a.u.); "
                                "the median" % result.noise_floor)
                for line in head)
     body = [line for line in lines if line and not line.startswith("#")]
     assert body[0] == ("k (1/nm),spacing (nm),I (a.u.),raw I (a.u.),pixels,fit (a.u.),"
-                       "baseline (a.u.)")
+                       "background (a.u.)")
     rows = [line.split(",") for line in body[1:]]
     assert len(rows) == len(result.frequency) and all(len(row) == 7 for row in rows)
     k = np.array([float(row[0]) for row in rows])
@@ -3561,7 +3605,7 @@ def test_save_data(loaded, tmp_path):
     lines = open(tsv, encoding="ascii").read().split("\n")
     body = [line for line in lines if line and not line.startswith("#")]
     assert body[0].split("\t") == ["k (1/px)", "spacing (px)", "I (a.u.)", "raw I (a.u.)",
-                                   "k^2I(k) (a.u.)", "pixels", "fit (a.u.)", "baseline (a.u.)"]
+                                   "k^2I(k) (a.u.)", "pixels", "fit (a.u.)", "background (a.u.)"]
     assert any("fitted to $k^2I(k)$ between" in line for line in lines)
     assert any("Unit of length: px" in line for line in lines)
     row = body[1 + controller.result.peak.index].split("\t")
@@ -3577,7 +3621,7 @@ def test_save_data(loaded, tmp_path):
     assert view._status.text() == u"Saved %s" % target
     result = controller.result                    # (in pixels on screen; the file has the size)
     saved = np.load(target)                       # (no pickled objects: allow_pickle stays off)
-    assert sorted(saved.files) == ["flat_field_sigma", "gaussian_fitted_to", "is_primary", "k0",
+    assert sorted(saved.files) == ["fit_model", "fitted_to", "flat_field_sigma", "is_primary", "k0",
                                    "k_extent", "length_unit", "noise_floor", "pixel_size", "power",
                                    "sigma"]
     assert saved["is_primary"].dtype == bool and bool(saved["is_primary"])
@@ -3598,7 +3642,8 @@ def test_save_data(loaded, tmp_path):
     unit, per_pixel = result.length_unit
     assert str(saved["length_unit"]) == unit == "nm" and float(saved["pixel_size"]) == per_pixel
     assert float(saved["k0"]) == result.fit.center and float(saved["sigma"]) == result.fit.sigma
-    assert str(saved["gaussian_fitted_to"]) == "k^2I(k)"           # the weighting chosen above
+    assert str(saved["fitted_to"]) == "k^2I(k)"           # the weighting chosen above
+    assert str(saved["fit_model"]) == "gaussian"
     assert float(saved["flat_field_sigma"]) == result.flat_field
     assert float(saved["noise_floor"]) == result.noise_floor
     saved.close()
@@ -4001,7 +4046,7 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     chosen = controller.result
     assert chosen.selected == 1 and chosen.fit.center == pytest.approx(0.13, rel=0.04)
     assert view._status.text().startswith(u"Result: " + chosen.summary() +
-                                          u", from the selected peak, with ")
+                                          u", Gaussian fit to kI(k) at the selected peak, with ")
     assert u"Gaussian fitted to kI(k) at the selected peak: " in view._result_details.text()
     assert u"The primary peak (\u25bd) is at spacing " in view._result_details.text()
     assert [(index, color) for index, color, _ in markers()] == [(0, primary)]
@@ -4032,16 +4077,16 @@ def test_clicking_a_peak_marker_fits_that_peak(program, tmp_path, monkeypatch, q
     assert controller.save_plot("profile", target) == target
     head = [line[2:].rstrip("\n") for line in open(target, encoding="ascii")
             if line.startswith("# ")]
-    assert any(line.startswith("Peak fitted: a selected one, in place of the primary peak")
+    assert any(line.startswith("Peak fitted: a selected one in place of the primary peak")
                for line in head)
-    assert "Peak position k0 = %.8g 1/px, standard deviation sigma = %.8g 1/px" % (
+    assert "Fitted k0 = %.8g 1/px; standard deviation sigma = %.8g 1/px" % (
         chosen.fit.center, chosen.fit.sigma) in head
     # Back to the primary peak: the result as analyzed.
     canvas.draw()
     click(0)
     assert controller.result.selected == 0 and controller.result.fit.center == first.fit.center
-    assert view._status.text().startswith(u"Result: " + first.summary() + u", from the primary "
-                                          u"peak, with ")
+    assert view._status.text().startswith(u"Result: " + first.summary() + u", Gaussian fit to "
+                                          u"kI(k) at the primary peak, with ")
     assert [(index, color) for index, color, _ in markers()] == [(1, other)]
     # A marker outside the view is there too, for a pan to bring in.
     spectrum_axes, profile_axes = results.figure.nanoperiod_axes
