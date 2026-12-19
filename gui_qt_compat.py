@@ -394,13 +394,20 @@ class QtBinding(object):
         """True if Alt was down when *qt_event* (mouse or key) happened."""
         return self._modifier_held(qt_event, self._modifier_bits()[1])
 
+    def ctrl_held(self, qt_event):
+        """True if Ctrl was down when *qt_event* (mouse or key) happened
+        (the Control key on macOS too, where the program has Qt keep it
+        apart from Command)."""
+        return self._modifier_held(qt_event, self._modifier_bits()[2])
+
     def _modifier_bits(self):
-        """The bits of Shift and Alt in a set of keyboard modifiers, as
-        plain integers (looked up once)."""
+        """The bits of Shift, Alt and Ctrl in a set of keyboard modifiers,
+        as plain integers (looked up once)."""
         bits = getattr(self, "_bits", None)
         if bits is None:
-            bits = self._bits = tuple(_flag_value(self.qt_enum("KeyboardModifier", name))
-                                      for name in ("ShiftModifier", "AltModifier"))
+            bits = self._bits = tuple(
+                _flag_value(self.qt_enum("KeyboardModifier", name))
+                for name in ("ShiftModifier", "AltModifier", "ControlModifier"))
         return bits
 
     @staticmethod

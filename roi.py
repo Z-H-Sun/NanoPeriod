@@ -25,7 +25,15 @@ drag a corner handle               resize; the opposite corner stays put
 drag a side handle                 move that side; the opposite side stays put
 Shift + drag a side handle         rotate about the centre
 drag the outline elsewhere         move the region (within the image)
+Ctrl held on releasing the button  a new or resized region takes a good size
 =================================  ===========================================
+
+Where the interaction allows it (``snap=True``), a new or resized region
+that is let go with Ctrl held (:meth:`RoiInteraction.release` with
+``snap``) takes for its width and its height the lengths :func:`good_length`
+gives, which the analysis transforms fast, as far as the dragged sides go:
+the opposite sides stay put.  The drag itself follows the pointer exactly;
+only the end snaps.
 
 The handles are the corners and the middles of the sides; only they resize
 or rotate the region.  The rest of the outline moves it as a whole.
@@ -64,7 +72,7 @@ import numpy as np
 from scipy import ndimage
 
 __all__ = ["RotatedRect", "HANDLES", "CORNERS", "SIDES", "EDGE", "hit_test",
-           "resize_direction", "RoiInteraction", "extract"]
+           "resize_direction", "RoiInteraction", "extract", "good_length"]
 
 #: Handles: corners and sides, named like compass points for an upright
 #: rectangle (north is up).  Value: the sign of the handle along the width
@@ -84,6 +92,54 @@ SNAP_DEGREES = 0.5
 #: a press becomes a drag.
 CLICK_FRACTION = 0.3
 _EPS = 1e-6
+#: The prime factors of the lengths a region snaps to (good_length).
+SMALL_FACTORS = (2, 3, 5)
+
+
+def _neighbors(low, high):
+    """The longest length with no prime factor but SMALL_FACTORS that is at
+    most the whole number *low*, and the shortest that is at least *high*
+    (``1 <= low <= high <= low + 1``).  Each such length is an odd part
+    ``3**i * 5**j`` times a power of two: for every odd part, the largest
+    multiple of it by a power of two up to *low* follows from bit lengths,
+    and twice that is the next above."""
+    below, above = 1, 2 * high              # a power of two lies within a factor of two
+    fives = 1
+    while fives < 2 * high:
+        odd = fives
+        while odd < 2 * high:
+            if odd <= low:
+                lower = odd << ((low // odd).bit_length() - 1)
+                below = max(below, lower)
+                above = min(above, lower if lower >= high else 2 * lower)
+            else:
+                above = min(above, odd)
+            odd *= 3
+        fives *= 5
+    return below, above
+
+
+def good_length(length, longest=None):
+    """The length a region snaps to from *length* (at least 1; see
+    :meth:`RoiInteraction.release`): the nearest with no prime factor but
+    SMALL_FACTORS (the shorter of two as near), for which the Fourier
+    transforms of the analysis are fast.  Normalized by N log N, such
+    lengths take about as long as a power of two, which would be no
+    better; one with a large prime factor (2762 = 2 x 1381) takes several
+    times as long.  They lie at most a few percent apart.
+
+    Not longer than *longest*, if given: then the shorter one if the
+    longer one would be nearer but is too long, or if *length* itself is
+    too long, the longest one up to *longest*."""
+    length = max(float(length), 1.0)
+    if longest is not None and longest < length - _EPS:
+        whole = max(int(math.floor(longest + _EPS)), 1)
+        return _neighbors(whole, whole)[0]
+    shorter, longer = _neighbors(int(math.floor(length + _EPS)), int(math.ceil(length - _EPS)))
+    too_long = longest is not None and longer > longest + _EPS
+    if longer - length < length - shorter and not too_long:
+        return longer
+    return shorter
 
 
 class RotatedRect(object):
@@ -375,6 +431,9 @@ class RoiInteraction(object):
         it resizes, as without Shift).
     square : bool
         Whether Shift constrains a new or resized region to a square.
+    snap : bool
+        Whether a new or resized region may be let go at a good size
+        (``snap`` of :meth:`release`; see the module's notes).
 
     Attributes
     ----------
@@ -397,11 +456,12 @@ class RoiInteraction(object):
     the selection.
     """
 
-    def __init__(self, shape, roi=None, min_size=8.0, rotation=True, square=True):
+    def __init__(self, shape, roi=None, min_size=8.0, rotation=True, square=True, snap=False):
         self.shape = (int(shape[0]), int(shape[1]))
         self.min_size = float(min_size)
         self.rotation = bool(rotation)
         self.square = bool(square)
+        self.snap = bool(snap)
         self.limits = (0.0, 0.0, float(self.shape[1]), float(self.shape[0]))
         self.roi = roi.copy() if roi is not None else RotatedRect.full(self.shape)
         self.preview = None
@@ -487,27 +547,31 @@ class RoiInteraction(object):
         self.preview = self.roi.copy()
         return mode
 
-    def drag(self, x, y, shift):
-        """Mouse moved with the button down.  Returns the preview region."""
+    def drag(self, x, y, shift, snap=False):
+        """Mouse moved with the button down.  Returns the preview region,
+        a new or resized one at a good size with *snap* (see :meth:`release`)."""
         if self.mode is None:
             return self.roi
         if not self._moved:
             if math.hypot(x - self._pressed[0], y - self._pressed[1]) <= self._click_radius:
                 return self.preview             # still a click, not yet a drag
             self._moved = True
+        snap = snap and self.snap
         if self.mode == "create":
-            self.preview = self._create(x, y, shift)
+            self.preview = self._create(x, y, shift, snap)
         elif self.mode == "resize":
             self.preview = self._resize(x + self._anchor[0], y + self._anchor[1],
-                                        square=shift and self.square and self._handle in CORNERS)
+                                        square=shift and self.square and self._handle in CORNERS,
+                                        snap=snap)
         elif self.mode == "rotate":
             self.preview = self._rotate(x, y)
         elif self.mode == "translate":
             self.preview = self._move(x, y)
         return self.preview
 
-    def release(self, x, y, shift):
-        """Mouse button up: commit the gesture.
+    def release(self, x, y, shift, snap=False):
+        """Mouse button up: commit the gesture; with *snap* (Ctrl held, where
+        the interaction allows it), a new or resized region at a good size.
 
         Returns
         -------
@@ -517,7 +581,7 @@ class RoiInteraction(object):
         """
         if self.mode is None:
             return self.roi, False
-        candidate = self.drag(x, y, shift).normalized().snapped(self.shape)
+        candidate = self.drag(x, y, shift, snap).normalized().snapped(self.shape)
         previous, moved = self._start, self._moved
         self.cancel()
         if not moved or min(candidate.width, candidate.height) < self.min_size:
@@ -536,22 +600,31 @@ class RoiInteraction(object):
         x0, y0, x1, y1 = self.limits
         return (min(max(x, x0), x1), min(max(y, y0), y1))
 
-    def _create(self, x, y, shift):
+    def _create(self, x, y, shift, snap=False):
         ax, ay = self._anchor
+        if snap:
+            # From a pixel corner, so that the whole-pixel lengths stay whole
+            # when the region is aligned to the pixels.
+            ax, ay = self._clamp(float(round(ax)), float(round(ay)))
         x, y = self._clamp(x, y)
         dx, dy = x - ax, y - ay
+        x0, y0, x1, y1 = self.limits
+        room_x = (x1 - ax) if dx >= 0 else ax - x0
+        room_y = (y1 - ay) if dy >= 0 else ay - y0
         if shift and self.square:
             # Square: the larger of the two extents, limited by the room that
             # is left between the anchor and the image border.
-            x0, y0, x1, y1 = self.limits
-            room_x = (x1 - ax) if dx >= 0 else ax - x0
-            room_y = (y1 - ay) if dy >= 0 else ay - y0
             side = min(max(abs(dx), abs(dy)), room_x, room_y)
+            if snap:
+                side = good_length(side, min(room_x, room_y))
             dx = side if dx >= 0 else -side
             dy = side if dy >= 0 else -side
+        elif snap:
+            dx = math.copysign(good_length(abs(dx), room_x), dx)
+            dy = math.copysign(good_length(abs(dy), room_y), dy)
         return RotatedRect.from_bounds(ax, ay, ax + dx, ay + dy)
 
-    def _resize(self, x, y, square=False):
+    def _resize(self, x, y, square=False, snap=False):
         start = self._start
         sign_a, sign_b = HANDLES[self._handle]
         half_w, half_h = 0.5 * start.width, 0.5 * start.height
@@ -577,20 +650,50 @@ class RoiInteraction(object):
             t = _allowed_fraction(build(fixed_a, fixed_b).corners(),
                                   build(fixed_a + extent_a, fixed_b + extent_b).corners(),
                                   self.shape, self.limits)
+            if snap:
+                def square_at(side):
+                    return build(fixed_a + math.copysign(side, extent_a),
+                                 fixed_b + math.copysign(side, extent_b))
+                side = t * abs(extent_a)
+                return square_at(good_length(side, self._longest(square_at, side)))
             return build(fixed_a + t * extent_a, fixed_b + t * extent_b)
 
         # Move one coordinate at a time, each as far as the image allows.
         # The corners depend linearly on each coordinate, so the limit is exact.
+        # A good length (snap) is taken for each at once, so that the second
+        # is limited by where the first one ends.
         a, b = sign_a * half_w, sign_b * half_h
         if sign_a != 0:
             t = _allowed_fraction(build(a, b).corners(), build(target_a, b).corners(), self.shape,
                                   self.limits)
             a += t * (target_a - a)
+            if snap:
+                fixed = -sign_a * half_w
+                side = math.copysign(1.0, a - fixed) if a != fixed else float(sign_a)
+                length = abs(a - fixed)
+                longest = self._longest(lambda n: build(fixed + side * n, b), length)
+                a = fixed + side * good_length(length, longest)
         if sign_b != 0:
             t = _allowed_fraction(build(a, b).corners(), build(a, target_b).corners(), self.shape,
                                   self.limits)
             b += t * (target_b - b)
+            if snap:
+                fixed = -sign_b * half_h
+                side = math.copysign(1.0, b - fixed) if b != fixed else float(sign_b)
+                length = abs(b - fixed)
+                longest = self._longest(lambda n: build(a, fixed + side * n), length)
+                b = fixed + side * good_length(length, longest)
         return build(a, b)
+
+    def _longest(self, rect_at, length):
+        """The longest length at which the rectangle ``rect_at(length)``
+        stays inside the limits of the gestures, given that it does at
+        *length*: its corners move linearly with the length, so one step
+        towards a length beyond reach tells (see _allowed_fraction)."""
+        far = length + math.hypot(*self.shape) + 1.0
+        t = _allowed_fraction(rect_at(length).corners(), rect_at(far).corners(), self.shape,
+                              self.limits)
+        return length + t * (far - length)
 
     def _rotate(self, x, y):
         start = self._start

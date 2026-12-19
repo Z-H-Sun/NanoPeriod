@@ -1004,6 +1004,9 @@ class _CanvasView(object):
     def alt_pressed(self, event):
         return self._view.alt_pressed(event)
 
+    def ctrl_pressed(self, event):
+        return self._view.ctrl_pressed(event)
+
     def interface_font(self):
         return self._view.interface_font()
 
@@ -1853,6 +1856,15 @@ class QtView(View):
             if held is not None:
                 return held
         return View.alt_pressed(self, event)
+
+    def ctrl_pressed(self, event):
+        # Asked of Qt for the same reason as Shift.
+        native = getattr(event, "guiEvent", None)
+        if native is not None:
+            held = qt.ctrl_held(native)
+            if held is not None:
+                return held
+        return View.ctrl_pressed(self, event)
 
     # -- text ----------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):

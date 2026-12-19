@@ -260,7 +260,7 @@ def test_hints_follow_the_pointer(program):
                            ((20, 20), "image")):
         mouse(panel, "motion_notify_event", *point)
         assert view._status.text() == HINTS[context], context
-    assert len(set(HINTS.values())) == 6                      # each situation has its own hint
+    assert len(set(HINTS.values())) == 10                     # each situation has its own hint
 
 
 def test_uncalibrated_image_shows_pixels_only(qtbot, tmp_path):

@@ -101,6 +101,11 @@ HINTS = {
     "edge": u"Drag to move the region; double-click to zoom in.",
     "line_end": u"Drag to move this end; Shift+drag for horizontal or vertical.",
     "line": u"Drag to move the line; double-click to remove it.",
+    # While dragging (see ImagePanel's drag_hints): what the keys do now.
+    "drawing": u"Shift: a square. Ctrl: on release, snap to a size quick for FFT. Esc: cancel.",
+    "resizing": u"Ctrl: on release, snap to a size quick for FFT. Esc: cancel.",
+    "drawing_line": u"Shift: horizontal or vertical. Esc: cancel.",
+    "dragging": u"Esc: cancel.",
 }
 HINT = HINTS["image"]
 NO_IMAGE_HINT = u"Open a micrograph to begin."
@@ -381,6 +386,7 @@ class Controller(object):
         self.view = backend.create_view(self)
         self.panel = ImagePanel(self.view, self._roi_changed, self._line_changed,
                                 self._context_changed, self.zoom, self.wheel, self.reset_roi,
+                                roi_options=dict(snap=True), drag_hints=True,
                                 on_pointer_moved=self._pointer_moved)
         self.view.set_title(u"NanoPeriod")
         self.view.set_path(u"")

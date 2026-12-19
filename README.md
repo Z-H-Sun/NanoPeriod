@@ -68,6 +68,7 @@ are depends on SciPy (with an old SciPy, also on NumPy):
 | drag the handle in the middle of a side | move that side (the opposite side stays put) |
 | Shift + drag the handle in the middle of a side | rotate about the center |
 | drag the outline elsewhere | move the region (it stays within the view) |
+| Ctrl held on releasing the button after drawing or resizing the region | snap it to a size that is quick to analyze (see below) |
 | drag with the right button, or Alt + drag (easier on a touchpad) | draw a measuring line (replaces the old one); its length and angle appear below the image |
 | ... holding Shift | keep the line horizontal or vertical |
 | drag an end of the line (either button) | move that end |
@@ -87,7 +88,8 @@ The region and the line are drawn as thin dashed lines, alternately black and
 white; they turn bold orange and show their handles when the pointer is close
 enough to grab them (not while dragging). Below the image, the size and angle
 of the region and the length and angle of the line are shown side by side,
-and the line under them says what the mouse can do at its current position.
+and the line under them says what the mouse can do at its current position,
+and while dragging what the keys do in that drag (Shift, Ctrl, Esc).
 
 Both angles lie between -180° and 180° and refer to the white handle: the
 angle of the region tells how far its top side (white handle in the middle)
@@ -106,6 +108,17 @@ Shift means "square" whenever a corner is dragged, and it is followed live:
 pressing it during the drag snaps the region to a square under the pointer,
 releasing it gives the free rectangle back. A click without movement never
 changes the region.
+
+With Ctrl held as the button goes up, a region just drawn or resized takes
+the nearest width and height with no prime factor but 2, 3 and 5 (such as
+648, 675, 2700 or 3750), the sizes the analysis transforms fast: about as
+fast as a power of two for their size, while one with a large prime factor
+(2762 = 2 × 1381) takes several times as long. Only the dragged sides move,
+by at most 3.3% of the size above 1024 pixels (5.6% above 256, 6.2% below),
+and the region stays inside the image. The drag itself follows the pointer
+as always. (On macOS, press Ctrl only once the drag has begun: Ctrl with
+the button going down is a right click there, which draws a measuring
+line.)
 
 The region always stays inside the image: resizing stops at the border, and a
 region that is turned shrinks just enough to fit. A rotated region is

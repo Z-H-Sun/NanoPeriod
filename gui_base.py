@@ -212,14 +212,21 @@ def alt_from_event(event):
     return _modifier_from_event(event, "alt")
 
 
-def _modifier_from_event(event, name):
-    """Whether the modifier key *name* ("shift", "alt", ...) was held during
-    a Matplotlib event (see :func:`shift_from_event`)."""
+def ctrl_from_event(event):
+    """Whether Ctrl was held during a Matplotlib event; like
+    :func:`shift_from_event` (Matplotlib calls it "ctrl", or "control" as a
+    key of its own)."""
+    return _modifier_from_event(event, "ctrl", "control")
+
+
+def _modifier_from_event(event, *names):
+    """Whether the modifier key of one of *names* ("shift", "alt", ...) was
+    held during a Matplotlib event (see :func:`shift_from_event`)."""
     modifiers = getattr(event, "modifiers", None)
     if modifiers is not None:
-        return name in modifiers
-    key = getattr(event, "key", None) or ""
-    return name in key.split("+")
+        return any(name in modifiers for name in names)
+    keys = (getattr(event, "key", None) or "").split("+")
+    return any(name in keys for name in names)
 
 
 def blit(canvas, box):
@@ -364,6 +371,11 @@ class View(object):
         drag)."""
         return alt_from_event(event)
 
+    def ctrl_pressed(self, event):
+        """Whether Ctrl was held during the Matplotlib *event* (on releasing
+        the button: a new or resized region takes a good size)."""
+        return ctrl_from_event(event)
+
     # -- text --------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):
         """Show four short texts above the image, each after its name in bold,
@@ -456,7 +468,7 @@ class View(object):
         The dialog has two Matplotlib canvases and hands them to the editor
         by ``editor.attach(frame_view, bar_view, fields)``: two objects that
         serve as the views of the two image panels (``make_image_canvas``,
-        ``set_cursor``, ``shift_pressed``, ``alt_pressed``,
+        ``set_cursor``, ``shift_pressed``, ``alt_pressed``, ``ctrl_pressed``,
         ``interface_font``), and one with
         ``set_text(name, text)`` for the text boxes named in
         :data:`gui_calibration.FIELDS` and for ``"metadata"``, a read-only

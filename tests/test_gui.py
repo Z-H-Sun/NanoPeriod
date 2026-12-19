@@ -558,6 +558,63 @@ def test_backend_contract():
     assert view.alt_pressed(Event(modifiers=frozenset(["alt", "shift"])))
     assert not view.alt_pressed(Event(modifiers=frozenset(["shift"])))
     assert view.alt_pressed(Event(key="alt+shift")) and not view.alt_pressed(Event(key="shift"))
+    assert view.ctrl_pressed(Event(modifiers=frozenset(["ctrl"])))
+    assert not view.ctrl_pressed(Event(modifiers=frozenset(["shift"])))
+    assert view.ctrl_pressed(Event(key="ctrl+shift")) and view.ctrl_pressed(Event(key="control"))
+    assert not view.ctrl_pressed(Event(key="shift"))
+
+
+def test_ctrl_on_release_snaps_the_region_in_the_main_window(loaded, monkeypatch):
+    """The main window's region takes a good size when the button goes up
+    with Ctrl held (as Qt tells it: ctrl_pressed of the view)."""
+    import roi as roi_module
+    controller, view, panel = loaded
+    assert panel.interaction.snap
+    held = {"ctrl": False}
+    monkeypatch.setattr(panel.view, "ctrl_pressed", lambda event: held["ctrl"])
+    height, width = panel.interaction.shape
+    start = (0.1 * width + 0.3, 0.1 * height + 0.3)         # inside, away from the outline
+    end = (start[0] + 0.77 * min(width, height), start[1] + 0.61 * min(width, height))
+    for ctrl in (False, True):
+        held["ctrl"] = ctrl
+        panel.interaction.reset()
+        drag(panel, start, end)
+        rect = panel.interaction.roi
+        sizes = (int(round(rect.width)), int(round(rect.height)))
+        good = [roi_module.good_length(n) == n for n in sizes]
+        assert all(good) == ctrl, (ctrl, sizes)
+
+
+def test_hints_while_dragging(loaded):
+    """While dragging, the status line tells what the keys do in that drag:
+    Shift and Ctrl for a new region or a corner, Ctrl for a side, Shift for
+    a new line or an end of it, only Esc otherwise; the hover hint comes back
+    on release."""
+    import gui_controller
+    controller, view, panel = loaded
+    hints = gui_controller.HINTS
+    height, width = panel.interaction.shape
+
+    def during(press, button=1):
+        mouse(panel, "motion_notify_event", *press)
+        mouse(panel, "button_press_event", press[0], press[1], button=button)
+        shown = view._status.text()
+        end = (press[0] + 0.05 * width, press[1] + 0.05 * height)
+        mouse(panel, "motion_notify_event", end[0], end[1], button=button)
+        assert view._status.text() == shown                  # for the whole drag
+        mouse(panel, "button_release_event", end[0], end[1], button=button)
+        assert view._status.text() != shown                  # the hover hint again
+        return shown
+
+    assert during((0.1 * width + 0.3, 0.1 * height + 0.3)) == hints["drawing"]
+    rect = panel.interaction.roi
+    assert during(rect.handle_point("se")) == hints["drawing"]
+    rect = panel.interaction.roi
+    assert during(rect.handle_point("e")) == hints["resizing"]
+    rect = panel.interaction.roi
+    x0, y0, x1, y1 = rect.bounds()
+    assert during((x0 + 0.25 * (x1 - x0), y0)) == hints["dragging"]          # the outline
+    assert during((0.6 * width, 0.7 * height), button=3) == hints["drawing_line"]
 
 
 # -- loading -------------------------------------------------------------------

@@ -377,3 +377,112 @@ def test_relative_to_is_the_inverse_of_within():
     upright = RotatedRect.from_bounds(100, 80, 300, 200)
     assert RotatedRect.from_bounds(120, 90, 180, 150).relative_to(upright, (120, 200)) \
         == RotatedRect.from_bounds(20, 10, 80, 70)
+
+
+# ---------------------------------------------------------------------------
+# a good size on releasing with Ctrl held
+# ---------------------------------------------------------------------------
+def test_good_lengths():
+    # The nearest with no prime factor but 2, 3 and 5; the shorter of two as near.
+    assert roi.good_length(1011) == 1000 and roi.good_length(1013) == 1024
+    assert roi.good_length(632) == 625 and roi.good_length(2762) == 2700
+    assert roi.good_length(3720) == 3750 and roi.good_length(4000) == 4000
+    assert roi.good_length(1012) == 1000                     # 12 to 1000 and to 1024
+    assert roi.good_length(0.2) == 1
+    # Not longer than a limit.
+    assert roi.good_length(1013, 1020) == 1000
+    assert roi.good_length(650, 698) == 648
+    assert roi.good_length(698, 698) == 675                  # 720 is too long
+    assert roi.good_length(1250, 1200) == 1200               # not even 1250 fits
+    # Never more than 6.2% off, and always one that fits, under any room.
+    for n in range(64, 5000):
+        assert abs(roi.good_length(n) - n) <= 0.062 * n
+    for room in (300, 698, 1000, 1400):
+        for n in range(8, room + 1, 7):
+            snapped = roi.good_length(n, room)
+            assert snapped <= room and roi._neighbors(snapped, snapped) == (snapped, snapped)
+
+
+def _snapping(start=None, shape=(1200, 1600)):
+    return RoiInteraction(shape, start, snap=True)
+
+
+def test_new_region_takes_a_good_size_with_ctrl_on_release():
+    interaction = _snapping()
+    interaction.press(100.3, 50.6, False, TOL)
+    preview = interaction.drag(1113.7, 812.8, False)          # follows the pointer
+    assert np.allclose(preview.bounds(), (100.3, 50.6, 1113.7, 812.8))
+    rect, _ = interaction.release(1113.7, 812.8, False, snap=True)
+    assert rect.pixel_bounds() == (100, 51, 100 + 1024, 51 + 768)
+    # Without Ctrl, as the pointer has it.
+    interaction = _snapping()
+    interaction.press(100.3, 50.6, False, TOL)
+    rect, _ = interaction.release(1113.7, 812.8, False)
+    assert rect.pixel_bounds() == (100, 51, 1114, 813)
+
+
+def test_good_size_stays_inside_the_image():
+    interaction = _snapping(shape=(1000, 1400))
+    interaction.press(300, 100, False, TOL)
+    # 1100 px to the border: 1080 (1125 does not fit).
+    rect, _ = interaction.release(1600, 900, False, snap=True)
+    assert (rect.width, rect.height) == (1080, 800)
+    interaction = _snapping(shape=(1000, 1400))
+    interaction.press(100, 100, False, TOL)
+    # 1300 px to the border: 1296.
+    rect, _ = interaction.release(1600, 900, False, snap=True)
+    assert rect.width == 1296
+
+
+def test_square_takes_a_good_side():
+    interaction = _snapping()
+    interaction.press(10, 10, True, TOL)
+    rect, _ = interaction.release(10 + 700, 10 + 300, True, snap=True)
+    assert (rect.width, rect.height) == (720, 720)
+
+
+def test_resize_with_ctrl_moves_only_the_dragged_side():
+    start = RotatedRect.from_bounds(100, 100, 500, 400)     # 400 x 300
+    interaction = _snapping(start)
+    interaction.press(500, 250, False, TOL)                  # the east side
+    rect, _ = interaction.release(100 + 706, 250, False, snap=True)
+    assert rect.pixel_bounds() == (100, 100, 100 + 720, 400)  # the height stays 300
+    interaction.press(100 + 720, 400, False, TOL)            # the south-east corner
+    rect, _ = interaction.release(100 + 1006, 100 + 470, False, snap=True)
+    assert rect.pixel_bounds() == (100, 100, 100 + 1000, 100 + 480)
+
+
+def test_turned_region_takes_a_good_width():
+    start = RotatedRect(600, 500, 300, 200, 30.0)
+    interaction = _snapping(start)
+    hx, hy = start.handle_point("e")
+    interaction.press(hx, hy, False, TOL)
+    (ux, uy), _ = start.axes()
+    rect, _ = interaction.release(hx + 113 * ux, hy + 113 * uy, False, snap=True)   # 413
+    assert rect.width == pytest.approx(405) and rect.height == pytest.approx(200)
+    assert np.allclose(rect.handle_point("w"), start.handle_point("w"))
+
+
+def test_ctrl_is_ignored_where_snapping_is_not_allowed():
+    interaction = RoiInteraction((1200, 1600), RotatedRect.from_bounds(100, 100, 500, 400))
+    interaction.press(500, 250, False, TOL)
+    rect, _ = interaction.release(800, 250, False, snap=True)
+    assert rect.pixel_bounds() == (100, 100, 800, 400)
+    # Nor does it change a move.
+    interaction = _snapping(RotatedRect.from_bounds(100, 100, 500, 400))
+    interaction.press(200, 100.5, False, TOL)               # the outline, away from handles
+    rect, _ = interaction.release(250, 150.5, False, snap=True)
+    assert rect.pixel_bounds() == (150, 150, 550, 450)
+
+
+def test_neighbors_match_a_plain_search():
+    def plain(n):
+        for factor in (2, 3, 5):
+            while n % factor == 0:
+                n //= factor
+        return n == 1
+    for low in range(1, 6000):
+        below, above = roi._neighbors(low, low)
+        assert plain(below) and below <= low and not any(plain(n) for n in range(below + 1, low + 1))
+        assert plain(above) and above >= low and not any(plain(n) for n in range(low, above))
+        assert roi._neighbors(low, low + 1)[1] == roi._neighbors(low + 1, low + 1)[1]

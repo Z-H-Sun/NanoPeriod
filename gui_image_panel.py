@@ -9,8 +9,9 @@ of :class:`roi.RoiInteraction` and :class:`ruler.RulerInteraction`, which
 hold the actual behaviour.
 
 Only a few things are asked of the toolkit, through the view: the cursor
-shape (:meth:`gui_base.View.set_cursor`) and the state of the Shift and Alt
-keys (:meth:`gui_base.View.shift_pressed`, :meth:`gui_base.View.alt_pressed`).
+shape (:meth:`gui_base.View.set_cursor`) and the state of the Shift, Alt and
+Ctrl keys (:meth:`gui_base.View.shift_pressed`, :meth:`gui_base.View.alt_pressed`,
+:meth:`gui_base.View.ctrl_pressed`).
 
 Which mouse button does what
 ----------------------------
@@ -32,6 +33,8 @@ mouse wheel                     ask the program to zoom in or out around the
                                 pointer (``on_wheel(notches, x, y)``)
 Shift                          square region / rotation (see :mod:`roi`);
                                 horizontal or vertical line
+Ctrl on releasing the button    a new or resized region takes a good size, if
+                                it may (``roi_options`` ``snap``, see :mod:`roi`)
 Esc                             cancel the gesture in progress
 ==============================  =============================================
 
@@ -255,7 +258,11 @@ class ImagePanel(object):
         moves over the image, also while dragging).  *context* is ``"side"`` or ``"corner"`` (a handle
         of the region), ``"edge"`` (its outline elsewhere), ``"line_end"``,
         ``"line"``, ``"image"`` (anywhere else over the canvas) or ``None``
-        (pointer outside, or no image).
+        (pointer outside, or no image).  With *drag_hints*, also what a drag
+        is when it starts: ``"drawing"`` (a new region or a corner: Shift
+        makes a square), ``"resizing"`` (a side), ``"drawing_line"`` (a new
+        line or an end of it: Shift keeps it horizontal or vertical) or
+        ``"dragging"`` (anything else).
     on_zoom : callable, optional
         ``on_zoom(rect)`` is called when the outline of the region is
         double-clicked, with the region; ``on_zoom(None)`` when another place
@@ -284,6 +291,9 @@ class ImagePanel(object):
     roi_options, ruler_options : dict, optional
         Passed on to :class:`roi.RoiInteraction` and
         :class:`ruler.RulerInteraction`.
+    drag_hints : bool
+        Whether ``on_context_changed`` also tells what a drag is when it
+        starts (see there), for a hint about the keys during the drag.
 
     The mouse wheel
     ---------------
@@ -308,13 +318,15 @@ class ImagePanel(object):
     def __init__(self, view, on_roi_changed=None, on_line_changed=None,
                  on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None,
                  regions=True, lines=True, line_buttons=(3,), margin=0.0, interpolation=None,
-                 roi_options=None, ruler_options=None, on_pointer_moved=None):
+                 roi_options=None, ruler_options=None, on_pointer_moved=None,
+                 drag_hints=False):
         self.view = view
         self.regions, self.lines = bool(regions), bool(lines)
         self.line_buttons = tuple(line_buttons)
         self.margin = float(margin)
         self._interpolation_option = interpolation
         self._roi_options = dict(roi_options or {})
+        self.drag_hints = bool(drag_hints)
         self._ruler_options = dict(ruler_options or {})
         self.on_roi_changed = on_roi_changed
         self.on_line_changed = on_line_changed
@@ -1245,13 +1257,23 @@ class ImagePanel(object):
             self.ruler.set_limits(self.gesture_limits(
                 (min(line.x0, line.x1), min(line.y0, line.y1), max(line.x0, line.x1),
                  max(line.y0, line.y1)) if moving else None))
-            if self.ruler.press(x, y, tolerance, new=line_button) is None:
+            mode = self.ruler.press(x, y, tolerance, new=line_button)
+            if mode is None:
                 return
             self._gesture = "ruler"
+            # Shift keeps a new line or a moved end horizontal or vertical.
+            self._drag_context("drawing_line" if mode in ("create", "move") else "dragging")
         elif self.regions:
             self._limit_region(x, y, self.interaction.action_at(x, y, self._shift, tolerance)[0])
-            self.interaction.press(x, y, self._shift, tolerance)
+            mode = self.interaction.press(x, y, self._shift, tolerance)
             self._gesture = "roi"
+            # Shift makes a square of a new region or a dragged corner (a
+            # side's Shift was taken at the press); Ctrl on release snaps
+            # a new or resized one.
+            if mode == "create" or (mode == "resize" and handle in CORNERS):
+                self._drag_context("drawing")
+            else:
+                self._drag_context("resizing" if mode == "resize" else "dragging")
         else:
             return
         self._button = event.button
@@ -1259,6 +1281,14 @@ class ImagePanel(object):
         # just where the user is aiming.
         self._hot_roi = self._hot_line = False
         self._refresh()
+
+    def _drag_context(self, context):
+        """Report what the keys do during the drag that starts (drag_hints);
+        the hover context is reported again once it ends (_update_hover)."""
+        if self.drag_hints and context != self._context:
+            self._context = context
+            if self.on_context_changed is not None:
+                self.on_context_changed(context)
 
     def _on_motion(self, event):
         if self.interaction is None:
@@ -1280,7 +1310,9 @@ class ImagePanel(object):
         x, y = self._image_point(event)
         gesture, self._gesture, self._button = self._gesture, None, None
         if gesture == "roi":
-            self.interaction.release(x, y, self._shift)
+            # Ctrl held as the button goes up: a good size, if the
+            # interaction allows it (roi_options ``snap``).
+            self.interaction.release(x, y, self._shift, snap=self.view.ctrl_pressed(event))
         else:
             self.ruler.release(x, y, self._shift)
         self._hot_roi = self._hot_line = False
