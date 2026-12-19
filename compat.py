@@ -9,10 +9,12 @@ so that the rest of the code base can stay free of version checks.
 Nothing in this module may import a GUI toolkit.
 """
 
+from functools import partial
+
 from numpy import fft as _numpy_fft
 from PIL import Image
 
-__all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
+__all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "slow_fft_warnings", "RESAMPLE_BOX", "constrained_figure", "pause_layout",
            "run_layout_once", "layout_at_next_draw", "keep_drawn_layout", "prepare_clear",
            "pixel_ratio", "legend_handles", "registered_colormaps", "get_colormap",
            "set_canvas_cursor", "drop_pending_draw", "font_key", "picture_size",
@@ -23,7 +25,8 @@ __all__ = ["fft", "rfft2", "irfft2", "rfftfreq", "dct2", "RESAMPLE_BOX", "constr
 # FFT
 # ---------------------------------------------------------------------------
 def _pick_fft_module():
-    """Return a module providing ``fft2``, ``fftfreq`` and ``fftshift``.
+    """Return the module for ``fftfreq``, ``next_fast_len`` and the cosine
+    transforms (and, if it is ``scipy.fft``, the Fourier transforms).
 
     ``scipy.fft`` (SciPy >= 1.4) is preferred.  On older SciPy the name
     ``scipy.fft`` is a legacy *function*, so it lacks ``fft2`` and we fall back
@@ -37,12 +40,56 @@ def _pick_fft_module():
 
 
 fft = _pick_fft_module()
-# The transform of real data (half the spectrum): from scipy.fft, where single
-# precision stays single, or else from NumPy (scipy.fftpack has no rfft2, and
-# its rfftfreq means something else).
-rfft2 = getattr(fft, "rfft2", None) or _numpy_fft.rfft2
-irfft2 = getattr(fft, "irfft2", None) or _numpy_fft.irfft2
+#: Whether ``fft`` is ``scipy.fft``: pocketfft (fast for any size), single
+#: precision kept, and its transforms can use all processor cores (its
+#: ``workers``, -1: as many as there are).  The transforms give the same
+#: numbers on one core or many.
+SCIPY_FFT = hasattr(fft, "rfft2")
+_ALL_CORES = {"workers": -1} if SCIPY_FFT else {}
+# The transform of real data (half the spectrum): from scipy.fft, or else from
+# NumPy (scipy.fftpack has no rfft2, and its rfftfreq means something else),
+# which works in double precision and on one core.
+if SCIPY_FFT:
+    rfft2 = partial(fft.rfft2, **_ALL_CORES)
+    irfft2 = partial(fft.irfft2, **_ALL_CORES)
+else:
+    rfft2 = _numpy_fft.rfft2
+    irfft2 = _numpy_fft.irfft2
 rfftfreq = _numpy_fft.rfftfreq
+#: Whether NumPy's transforms are pocketfft (NumPy 1.17 and later: its module
+#: ``numpy.fft.pocketfft`` in 1.17, ``_pocketfft`` from then on).  Before,
+#: they were FFTPACK's (``fftpack_lite``), which take the time of a plain
+#: Fourier sum for a large prime factor of the size: seconds where pocketfft
+#: takes a fraction of one.  (``rfft2`` and ``irfft2`` themselves are in every
+#: NumPy, ``rfftfreq`` from 1.8.)
+NUMPY_POCKETFFT = hasattr(_numpy_fft, "_pocketfft") or hasattr(_numpy_fft, "pocketfft")
+
+
+def slow_fft_warnings(scipy_fft=None, numpy_pocketfft=None):
+    """Why the Fourier transforms of the analysis are slower than they could
+    be with newer packages, a sentence each; none if they are not.  (The
+    arguments, for testing, stand for SCIPY_FFT and NUMPY_POCKETFFT.)
+
+    Before SciPy 1.4, rfft2 and irfft2 are NumPy's (before NumPy 1.17
+    FFTPACK's, see NUMPY_POCKETFFT), and the cosine transforms (dct2) are
+    SciPy's FFTPACK, which is just as slow for a large prime factor.  The
+    high-pass filter (``spectrum.flat_field``) mostly gives them a fast size
+    (``fft.next_fast_len``), but not for a region at most about 10 spacings
+    across: there it doubles the region, which keeps its prime factors."""
+    scipy_fft = SCIPY_FFT if scipy_fft is None else scipy_fft
+    numpy_pocketfft = NUMPY_POCKETFFT if numpy_pocketfft is None else numpy_pocketfft
+    if scipy_fft:
+        return []
+    warnings = ["SciPy is older than 1.4 (no scipy.fft): the Fourier transforms run on "
+                "one processor core and in double precision, and the high-pass filter "
+                "of a region at most about 10 spacings across whose width or height has "
+                "a large prime factor (for example 2762 = 2 x 1381) can take many seconds. "
+                "SciPy 1.4 or later makes the analysis faster."]
+    if not numpy_pocketfft:
+        warnings.append("NumPy is older than 1.17: a region whose width or height has a "
+                        "large prime factor (for example 2762 = 2 x 1381) takes far longer "
+                        "to transform. NumPy 1.17 or later does not have this problem.")
+    return warnings
 
 
 def dct2(data, inverse=False):
@@ -54,7 +101,7 @@ def dct2(data, inverse=False):
     after the other.
     """
     if hasattr(fft, "dctn"):
-        return (fft.idctn if inverse else fft.dctn)(data, type=2, norm="ortho")
+        return (fft.idctn if inverse else fft.dctn)(data, type=2, norm="ortho", **_ALL_CORES)
     transform = fft.idct if inverse else fft.dct
     return transform(transform(data, type=2, axis=0, norm="ortho"), type=2, axis=1,
                      norm="ortho")
@@ -260,14 +307,22 @@ def legend_handles(legend):
 
 def registered_colormaps():
     """Names of all color maps registered with Matplotlib, reversed variants
-    (``..._r``) included, in no particular order (the registry
-    ``matplotlib.colormaps`` since 3.5, ``cm.cmap_d`` before)."""
+    (``..._r``) included, in no particular order: the registry
+    ``matplotlib.colormaps`` since 3.5; before, the dictionary behind it,
+    ``cm._cmap_registry`` (3.3 and 3.4, private: what ``pyplot.colormaps``
+    reads; its public wrapper ``cm.cmap_d`` warns of its deprecation on
+    every access), or ``cm.cmap_d`` itself (before 3.3, when it was a plain
+    dictionary).  (``pyplot.colormaps`` is not used: the program does
+    without pyplot.)"""
     import matplotlib
     registry = getattr(matplotlib, "colormaps", None)
     if registry is not None:
         return list(registry)
     from matplotlib import cm
-    return list(getattr(cm, "cmap_d", {}))
+    registry = getattr(cm, "_cmap_registry", None)
+    if registry is None:
+        registry = getattr(cm, "cmap_d", {})
+    return list(registry)
 
 
 def get_colormap(name):

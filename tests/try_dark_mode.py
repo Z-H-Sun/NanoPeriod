@@ -11,7 +11,7 @@ touching the Windows setting, so that it can be checked.
 
     python tests/try_dark_mode.py [--scheme dark|light|auto]
                                   [--style windows11|fusion|windowsvista]
-                                  [--palette]
+                                  [--palette] [--light-title-bars]
                                   [NanoPeriod arguments...]
 
 ``--scheme`` is the mode to start in (``auto``: the system's).  F12 in any
@@ -23,8 +23,15 @@ How the mode is switched:
   uses the Fusion style with the program's own palettes (those of
   ``--ui-mode`` where Qt cannot be asked, ``gui_qt.ui_palette``): Fusion
   draws with whatever palette it is given, so the widgets are dark even on a
-  light Windows (the title bars stay light: Windows draws them).
-  ``--palette`` takes this way on any Qt, for comparison.
+  light Windows.  ``--palette`` takes this way on any Qt, for comparison.
+
+Title bars: Windows draws them.  Asked for a color scheme, Qt has Windows
+follow it.  With the program's own palettes it cannot, and on a light Windows
+they would stay light; so when the script starts dark this way, Windows is
+asked for dark title bars, as the program does with ``--ui-mode dark``
+(``gui_qt.dark_title_bars``).  That holds for the windows shown from then on
+and is not undone: after F12 they stay dark.  ``--light-title-bars`` leaves
+them to Windows, for comparison.
 
 Notes:
 - The "windowsvista" style draws only light; "windows11" (the default on
@@ -41,7 +48,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))           # the repository root
 
 # The program's own Qt layer: the binding NanoPeriod picks, and its helpers.
-from gui_qt import QtCore, QtWidgets, is_dark_palette, qt, ui_palette  # noqa: E402
+from gui_qt import (QtCore, QtWidgets, dark_title_bars, is_dark_palette, qt,  # noqa: E402
+                    ui_palette)
 
 
 class _Toggle(QtCore.QObject):
@@ -77,6 +85,8 @@ def main():
     parser.add_argument("--style", help="Qt widget style, e.g. windows11, fusion")
     parser.add_argument("--palette", action="store_true",
                         help="Fusion with the program's own palettes, as on Qt before 6.8")
+    parser.add_argument("--light-title-bars", action="store_true",
+                        help="Do not ask Windows for dark title bars (with the palettes)")
     ours, rest = parser.parse_known_args()
 
     print("Qt", QtCore.qVersion(), "| styles:", ", ".join(QtWidgets.QStyleFactory.keys()))
@@ -92,8 +102,12 @@ def main():
     toggle = _Toggle(application, by_palette)
     if ours.scheme != "auto":
         toggle.set_dark(ours.scheme == "dark")
+    # Before any window is shown (see the notes above).
+    title_bars = (by_palette and toggle.dark and not ours.light_title_bars
+                  and dark_title_bars(application))
     print("style:", qt.style_name(application.style()), "| dark:", toggle.dark,
-          "| by", "palette" if by_palette else "color scheme", "(F12 switches)")
+          "| by", "palette" if by_palette else "color scheme",
+          "| dark title bars asked:", bool(title_bars), "(F12 switches)")
     application.installEventFilter(toggle)
 
     import NanoPeriod       # reuses the QApplication made above

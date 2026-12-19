@@ -1102,3 +1102,31 @@ def test_selected_peak_not_fitted_says_so():
     assert notes[1] == u"The primary peak (\u25bd) is at spacing %s nm." % \
         units.format_number(2.0 / peaks[0].frequency, 4)
     assert spectrum._unfitted_notes(peaks, 0, ("nm", 2.0))[0].startswith(u"The primary peak (\u25bc) at spacing ")
+
+
+def test_slow_fft_warnings():
+    """No warning with scipy.fft; without it, one (one core, double
+    precision), and another if NumPy's transforms are FFTPACK's."""
+    from compat import slow_fft_warnings
+    assert slow_fft_warnings(scipy_fft=True, numpy_pocketfft=False) == []
+    old_scipy = slow_fft_warnings(scipy_fft=False, numpy_pocketfft=True)
+    assert len(old_scipy) == 1 and "SciPy" in old_scipy[0]
+    both = slow_fft_warnings(scipy_fft=False, numpy_pocketfft=False)
+    assert len(both) == 2 and "NumPy" in both[1]
+    for warning in both:
+        assert warning[0].isupper() and warning.endswith(".") and " %" not in warning
+
+
+def test_transforms_on_all_cores_give_the_same_numbers():
+    """With scipy.fft the transforms use all processor cores: the same
+    numbers as on one, in single precision."""
+    import compat
+    if not compat.SCIPY_FFT:
+        pytest.skip("no scipy.fft here")
+    data = np.random.RandomState(3).standard_normal((300, 257)).astype(np.float32)
+    many = compat.rfft2(data)
+    assert many.dtype == np.complex64
+    assert np.array_equal(many, compat.fft.rfft2(data, workers=1))
+    assert np.array_equal(compat.irfft2(many, s=data.shape),
+                          compat.fft.irfft2(many, s=data.shape, workers=1))
+    assert np.array_equal(compat.dct2(data), compat.fft.dctn(data, type=2, norm="ortho", workers=1))

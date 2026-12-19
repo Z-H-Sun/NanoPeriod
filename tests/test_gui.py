@@ -4253,3 +4253,176 @@ def test_whole_pixel_helpers():
             assert fit_to_whole_pixels(figure) == (expected, 400)
             canvas.draw()
             assert canvas.buffer_rgba().shape[:2] == (400, expected)    # what Agg made
+
+
+def test_dark_title_bars_asked_only_where_qt_cannot(loaded, monkeypatch):
+    """--ui-mode dark where Qt cannot be asked for a color scheme: Windows is
+    asked for dark title bars (Qt is asked otherwise, and the system's mode
+    and light leave them to Windows); not off Qt's Windows platform."""
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    backend = controller.backend
+    application = QtWidgets.QApplication.instance()
+    style = qt.style_name(application.style())
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    asked = []
+    monkeypatch.setattr(gui_qt, "dark_title_bars", lambda app: asked.append(app))
+    monkeypatch.delenv("QT_STYLE_OVERRIDE", raising=False)
+    try:
+        for can_ask, mode, expected in ((False, "dark", 1), (False, "light", 0), (False, None, 0),
+                                        (True, "dark", 0)):
+            monkeypatch.setattr(qt, "can_request_color_scheme",
+                                lambda app, can_ask=can_ask: can_ask)
+            del asked[:]
+            assert backend.set_ui_mode(mode) is None
+            assert len(asked) == expected, (can_ask, mode)
+            application.setStyle(style)
+            application.setPalette(palette)
+        monkeypatch.undo()
+        if application.platformName() != "windows":
+            assert gui_qt.dark_title_bars(application) is False
+    finally:
+        backend.ui_mode = None
+        application.setStyle(style)
+        application.setPalette(palette)
+        _settle_events(application)
+
+
+def test_windows_versions_with_dark_title_bars():
+    import gui_win32_compat
+    support = gui_win32_compat._support
+    assert support((6, 1, 7601)) == (False, False)              # Windows 7
+    assert support((10, 0, 17134)) == (False, False)            # Windows 10 1803
+    assert support((10, 0, 17763)) == (True, False)             # 1809
+    assert support((10, 0, 18362)) == (True, True)              # 1903
+    assert support((10, 0, 26100)) == (True, True)              # Windows 11
+    assert support((10, 1, 100)) == (True, True)                # a later Windows
+
+
+def _menu_item_picture(style, checked, exclusive, text_color, width=200, height=32):
+    """A single menu entry as *style* draws it, on gray, with *text_color*."""
+    from gui_qt import QtCore, QtGui, QtWidgets, qt
+    item = QtWidgets.QStyleOptionMenuItem
+    option = item()
+    option.rect = QtCore.QRect(0, 0, width, height)
+    option.text = "Entry"
+    option.checked = checked
+    option.checkType = qt.enum(item, "CheckType", "Exclusive" if exclusive else "NonExclusive")
+    option.menuItemType = qt.enum(item, "MenuItemType", "Normal")
+    option.menuHasCheckableItems = True
+    option.state = qt.enum(QtWidgets.QStyle, "StateFlag", "State_Enabled")
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    palette.setColor(qt.enum(QtGui.QPalette, "ColorRole", "Text"), QtGui.QColor(text_color))
+    option.palette = palette
+    option.font = QtWidgets.QApplication.font()
+    option.fontMetrics = QtGui.QFontMetrics(option.font)
+    picture = QtGui.QImage(width, height, qt.enum(QtGui.QImage, "Format", "Format_ARGB32"))
+    picture.fill(QtGui.QColor("#808080"))
+    painter = QtGui.QPainter(picture)
+    style.drawControl(qt.enum(QtWidgets.QStyle, "ControlElement", "CE_MenuItem"), option, painter, None)
+    painter.end()
+    return picture
+
+
+def _changed_box(first, second):
+    """(left, right, top, bottom) of the pixels that differ, or None."""
+    changed = [(x, y) for y in range(first.height()) for x in range(first.width())
+               if first.pixel(x, y) != second.pixel(x, y)]
+    if not changed:
+        return None
+    xs, ys = [x for x, y in changed], [y for x, y in changed]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _windows11():
+    from gui_qt import QtWidgets
+    if os.name != "nt" or "windows11" not in [k.lower() for k in QtWidgets.QStyleFactory.keys()]:
+        pytest.skip("no windows11 style here")
+    return QtWidgets.QStyleFactory.create("windows11")
+
+
+def test_radio_menu_style_puts_a_dot_where_the_check_mark_was(loaded):
+    """The windows11 style inside gui_win32_compat.radio_menu_style: the
+    chosen entry of a single-choice group gets a dot in the text color, in
+    the box where windows11 puts its check mark (which this Qt must still
+    put there); everything else is drawn as windows11 draws it."""
+    import gui_win32_compat as win32
+    from gui_qt import qt
+    base = _windows11()
+    style = win32.radio_menu_style(qt)
+    height = 32
+    box = (2 + win32.CHECK_OFFSET, 2 + win32.CHECK_OFFSET + 16, 2, height - 2)
+    for text in ("#000000", "#ffffff"):
+        # Where windows11's own check mark is.
+        left, right, top, bottom = _changed_box(_menu_item_picture(base, True, False, text),
+                                                _menu_item_picture(base, False, False, text))
+        assert box[0] <= left and right < box[1] and box[2] <= top and bottom < box[3]
+        # Not single-choice, or not chosen: as windows11.
+        for checked, exclusive in ((True, False), (False, True)):
+            assert _changed_box(_menu_item_picture(style, checked, exclusive, text),
+                                _menu_item_picture(base, checked, exclusive, text)) is None
+        # Chosen: the entry without its mark, and a round dot in the box.
+        dot = _menu_item_picture(style, True, True, text)
+        left, right, top, bottom = _changed_box(dot, _menu_item_picture(base, False, True, text))
+        assert box[0] <= left and right < box[1] and box[2] <= top and bottom < box[3]
+        assert abs((right - left) - (bottom - top)) <= 1
+        center = dot.pixelColor((left + right) // 2, (top + bottom) // 2).name()
+        assert center == text
+
+
+def test_radio_menus_only_with_windows11(loaded):
+    """radio_menus: with the windows11 style, the menus given (only those)
+    get the style with dots, which still goes by its name; with another
+    style, the application's again."""
+    import gui_qt
+    from gui_qt import QtWidgets, qt
+    _windows11()
+    application = QtWidgets.QApplication.instance()
+    style = qt.style_name(application.style())
+    menus = (QtWidgets.QMenu(), QtWidgets.QMenu())
+    other = QtWidgets.QMenu()
+    try:
+        application.setStyle("windows11")
+        assert gui_qt.radio_menus(menus)
+        for menu in menus:
+            assert isinstance(menu.style(), QtWidgets.QProxyStyle)
+            assert qt.style_name(menu.style()) == "windows11"
+        assert menus[0].style() is menus[1].style()             # one style for all
+        assert other.style() is application.style()
+        application.setStyle("Fusion")
+        assert not gui_qt.radio_menus(menus)
+        assert all(menu.style() is application.style() for menu in menus)
+    finally:
+        application.setStyle(style)
+        _settle_events(application)
+
+
+def test_new_ui_mode_renews_the_style_of_the_menus(loaded):
+    """windows11 takes some colors from the UI mode when it is made: after a
+    new mode the result window's menus get a new style with dots."""
+    import gui_qt
+    from gui_qt import QtGui, QtWidgets, qt
+    controller, view, panel = loaded
+    _windows11()
+    application = QtWidgets.QApplication.instance()
+    style = qt.style_name(application.style())
+    palette = QtGui.QPalette(QtWidgets.QApplication.palette())
+    menus = (QtWidgets.QMenu(),)
+    kept = view._result_menus
+    try:
+        application.setStyle("windows11")
+        view._result_menus = menus
+        view._refresh_ui_mode()
+        before = menus[0].style()
+        assert isinstance(before, QtWidgets.QProxyStyle)
+        application.setPalette(gui_qt.ui_palette(not gui_qt.is_dark_palette(palette),
+                                                 application.style()))
+        view._refresh_ui_mode()
+        assert isinstance(menus[0].style(), QtWidgets.QProxyStyle)
+        assert menus[0].style() is not before
+    finally:
+        view._result_menus = kept
+        application.setStyle(style)
+        application.setPalette(palette)
+        _settle_events(application)

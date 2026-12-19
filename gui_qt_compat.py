@@ -213,7 +213,11 @@ class QtBinding(object):
     @staticmethod
     def style_name(style):
         """The name of a ``QStyle`` ("fusion", "windows11", ...), lower case
-        (``QStyle.name()`` since Qt 6.1; its object name before)."""
+        (``QStyle.name()`` since Qt 6.1; its object name before).  A
+        ``QProxyStyle`` has no name of its own: that of the style it wraps."""
+        base = getattr(style, "baseStyle", None)
+        if base is not None:
+            style = base()
         name = style.name() if hasattr(style, "name") else style.objectName()
         return str(name or type(style).__name__).lower()
 

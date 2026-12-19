@@ -29,7 +29,32 @@ python NanoPeriod.py --no-gui a.tif --figure a.png # ... and save the figure
 python NanoPeriod.py --help
 ```
 
-Python 3.6 or later; NumPy, SciPy (1.1+), Matplotlib (3.1+) and Pillow.
+Python 3.6 or later; NumPy (1.13+), SciPy (1.1+), Matplotlib (3.1+) and Pillow.
+
+<details>
+<summary>Which SciPy version is more performant</summary>
+
+The analysis spends most of its time in Fourier transforms, and how fast they
+are depends on SciPy (with an old SciPy, also on NumPy):
+
+* SciPy 1.18 or later is preferred: its transforms (from the ducc library)
+  are about three times as fast as those of earlier versions on one processor
+  core. They may not get faster with more cores, though: in a test on
+  Windows, asking for several cores changed nothing (likely a bug in SciPy).
+  Even so, they take about as long as those of an older SciPy on all cores,
+  and use far less of the computer (one core instead of all).
+* SciPy 1.4 to 1.17: the transforms use all processor cores, which makes them
+  several times faster than on one. They use pocketfft, which is faster than
+  the FFTPACK of earlier versions (much faster for a width or height with a
+  large prime factor).
+* Older SciPy: one core, in double precision, with the Fourier transforms
+  taken from NumPy and the cosine transforms of the high-pass filter from
+  SciPy's own FFTPACK. The program says so at its start. For a region at most
+  about 10 spacings across whose width or height has a large prime factor,
+  the high-pass filter can then take many seconds; so can every transform if
+  NumPy is older than 1.17, which uses the equally slow fftpack_lite.
+
+</details>
 
 ## Using the window
 
@@ -319,7 +344,8 @@ The UI mode (`--ui-mode`) is a feature of the Qt interface, with Qt 5 or 6:
   (`darkmode=0`). `--ui-mode dark` asks Qt for the dark mode (Qt 6.8 and
   later, title bars included); where Qt cannot be asked, or the style does not
   follow, the windows take the `fusion` style with the program's own dark
-  colors.
+  colors, and Windows is asked for dark title bars (Windows 10 1809 and
+  later).
 * A style chosen with `QT_STYLE_OVERRIDE` is kept. If it cannot draw the mode
   asked for, the option is ignored with a remark; the same if the toolkit has
   no UI modes. A platform chosen with `QT_QPA_PLATFORM` (for
@@ -332,8 +358,8 @@ The UI mode (`--ui-mode`) is a feature of the Qt interface, with Qt 5 or 6:
   controls staying light.) For dark windows, leave `QT_STYLE_OVERRIDE` unset,
   or set it to `fusion`.
 * What Windows draws itself can stay as it is: when dark is forced on a light
-  system, the title bars stay light, and the file and color dialogs follow the
-  Windows setting rather than the program.
+  system, the file and color dialogs follow the Windows setting rather than
+  the program.
 
 </details>
 
@@ -370,6 +396,7 @@ All modules live in the repository root.
 | `gui_result_panel.py` | result figure: hiding and showing what the fit drew, the color range under the wheel (pure Matplotlib) |
 | `gui_qt.py` | the Qt backend |
 | `gui_qt_compat.py` | differences between Qt bindings |
+| `gui_win32_compat.py` | what only Windows needs: dark title bars where Qt does not ask for them; round marks for the single-choice menu entries of the windows11 style |
 | `tools/build_glyph_data.py` | regenerates `_glyph_data.py` (developer tool) |
 | `tools/build_cursors.py` | regenerates `data/rotate_*.png`, the rotation cursor |
 | `tools/build_icons.py` | regenerates `data/app_*.png`, the program icon |

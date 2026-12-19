@@ -303,6 +303,9 @@ def run_gui(arguments):
 def main(argv=None):
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    from compat import slow_fft_warnings
+    for warning in slow_fft_warnings():
+        print(u"Warning: %s" % warning, file=sys.stderr)
     if arguments.no_gui:
         if not arguments.images:
             parser.error("--no-gui needs at least one image")

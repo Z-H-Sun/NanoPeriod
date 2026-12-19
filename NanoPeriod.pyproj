@@ -36,6 +36,7 @@
     <Compile Include="gui_result_panel.py" />
     <Compile Include="gui_qt.py" />
     <Compile Include="gui_qt_compat.py" />
+    <Compile Include="gui_win32_compat.py" />
     <Compile Include="metadata.py" />
     <Compile Include="plotting.py" />
     <Compile Include="roi.py" />

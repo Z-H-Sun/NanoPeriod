@@ -46,6 +46,9 @@ from gui_base import (COLORMAP_CHOICES, COLORMAP_HINT_NOTE, COLORMAP_HINTS, LABE
                       MODEL_CHOICES, MODEL_HINTS, SCALE_CHOICES, SCALE_HINTS, SCHEME_CHOICES, SCHEME_HINTS, SHORTCUTS,
                       WEIGHTING_CHOICES, WEIGHTING_HINTS, WEIGHTING_SHORTCUTS, Backend, View)
 
+if os.name == "nt":
+    import gui_win32_compat
+
 __all__ = ["QtBackend", "QtView"]
 
 qt = gui_qt_compat.load()
@@ -1263,6 +1266,70 @@ def ui_palette(dark, style):
     return palette
 
 
+class _DarkTitleBars(QtCore.QObject):
+    """Windows: a dark title bar for each window of the program, given before
+    the window first appears (see dark_title_bars)."""
+
+    def __init__(self, parent):
+        super(_DarkTitleBars, self).__init__(parent)
+        self._show = qt.enum(QtCore.QEvent, "Type", "Show")
+        # Windows and dialogs, not menus or tooltips (Popup and ToolTip).
+        self._kinds = (qt.qt_enum("WindowType", "Window"), qt.qt_enum("WindowType", "Dialog"))
+        self._done = set()
+
+    def eventFilter(self, watched, event):
+        # The show event comes before Windows shows the window, which by then
+        # exists (its handle is known).
+        if (event.type() == self._show and isinstance(watched, QtWidgets.QWidget)
+                and watched.isWindow() and watched.windowType() in self._kinds):
+            handle = int(watched.winId())
+            if handle not in self._done:
+                self._done.add(handle)
+                gui_win32_compat.darken_title_bar(handle)
+        return False
+
+
+def dark_title_bars(application):
+    """Have Windows draw the title bars of all windows shown from now on dark
+    (gui_win32_compat), for the program's own dark palette: Windows draws
+    the title bars, and on a light system it keeps them light.  Only on
+    Windows, with Qt's Windows platform; nothing changes the windows already
+    shown.  Returns whether it was set up."""
+    if (os.name != "nt" or application.platformName() != "windows"
+            or not gui_win32_compat.dark_title_bars_possible()):
+        return False
+    gui_win32_compat.prefer_dark()
+    application.installEventFilter(_DarkTitleBars(application))
+    return True
+
+
+#: The style of radio_menus, made once and kept here: a widget does not own
+#: the style it is given.
+_RADIO_MENU_STYLE = []
+
+
+def radio_menus(menus, renew=False):
+    """Where the application's style is windows11 (Windows only), give the
+    *menus* a windows11 that marks the chosen entry of a single-choice group
+    with a dot rather than its check mark (gui_win32_compat.radio_menu_style);
+    with any other style, the application's again.  Only the menus get it:
+    each thing a style draws costs a call into Python with it.  (A widget's
+    own style is not passed on to its children: each menu, submenus too.)
+
+    windows11 takes some of its colors (the text's) from the UI mode when it
+    is made, and Qt renews only the application's style when the mode
+    changes; so after a change, *renew* makes a new one for the menus.
+    Returns whether the menus have the style with dots."""
+    dots = (os.name == "nt"
+            and qt.style_name(QtWidgets.QApplication.style()) == "windows11")
+    old = list(_RADIO_MENU_STYLE)               # alive until no menu has it
+    if dots and (renew or not old):
+        _RADIO_MENU_STYLE[:] = [gui_win32_compat.radio_menu_style(qt, "windows11")]
+    for menu in menus:
+        menu.setStyle(_RADIO_MENU_STYLE[0] if dots else None)
+    return dots
+
+
 #: The tips under the two pictures of the calibration dialog, and their
 #: colors: those of the pictures (gui_image_panel), with a plain line above.
 FRAME_TIP = (u"Drag: in the margin for the panel to crop; on the image for the scalebar region. "
@@ -1512,6 +1579,7 @@ class QtView(View):
         self._cursor_shape = None
         self._watching_screen = False
         self._ui_state = None                   # (window color, style) of the last refresh
+        self._result_menus = ()                 # the menus of the result window (radio_menus)
         self._ui_refresh_pending = False
         self._framed = False                    # class palettes set for Fusion's frames
 
@@ -1655,6 +1723,9 @@ class QtView(View):
         if state == self._ui_state:
             return
         first = self._ui_state is None
+        if not first:
+            # A new windows11 for the mode, or none with another style.
+            radio_menus(self._result_menus, renew=True)
         self._ui_state = state
         dark = is_dark_palette(palette)
         fusion_dark = dark and style == "fusion"
@@ -2016,6 +2087,8 @@ class QtView(View):
                 action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
             action.triggered.connect(lambda checked=False, callback=callback: callback())
             self._graph_actions[name] = action
+        self._result_menus = (processing_menu, fitting_menu, scale_menu, theme_menu, graph_menu)
+        radio_menus(self._result_menus)
         self._add_menu_hints(bar)
         return canvas
 
@@ -2289,7 +2362,20 @@ class QtBackend(Backend):
         and dark is always the program's own palette, with Fusion (Qt 5's
         dark palette leaves disabled buttons unreadable); see _fix_ui_mode.
 
+        Dark where Qt cannot be asked for it (before Qt 6.8): Windows is
+        asked for dark title bars (dark_title_bars), which it otherwise
+        keeps light on a light system.  To be called before the first window
+        is shown.
+
         Returns None if done, else why not (see gui_base.Backend)."""
+        problem = self._set_ui_mode(mode)
+        if (mode == "dark" and problem is None and self.dark_mode()
+                and not qt.can_request_color_scheme(self.application)):
+            dark_title_bars(self.application)
+        return problem
+
+    def _set_ui_mode(self, mode):
+        """set_ui_mode, but the title bars."""
         self.ui_mode = mode
         application = self.application
         if not qt.follows_system_live:
