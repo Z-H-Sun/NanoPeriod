@@ -54,6 +54,35 @@ def test_format_length_picks_a_handy_unit():
     assert units.format_number(0.017275, 4) == "0.01728" or units.format_number(0.017275, 4) == "0.01727"
 
 
+def test_scalebar_length_is_a_round_number_that_fits():
+    """1 to 5 times a power of ten, as long as fits, in the largest unit in
+    which it is at least 1 (else the smallest); long numbers as 1E-5."""
+    px = (("px", 1.0),)
+    assert units.scalebar_length(999.9) == (u"500 nm", 500.0)
+    assert units.scalebar_length(1000.0) == (u"1 " + MICRO + "m", 1000.0)
+    assert units.scalebar_length(1999.0) == (u"1 " + MICRO + "m", 1000.0)
+    assert units.scalebar_length(64000.0) == (u"50 " + MICRO + "m", 50000.0)
+    assert units.scalebar_length(0.75) == (u"5 \u00c5", 0.5)
+    assert units.scalebar_length(0.1) == (u"1 \u00c5", 0.1)
+    assert units.scalebar_length(1e-3) == (u"1 pm", 1e-3)
+    assert units.scalebar_length(3.4e18) == (u"3E+9 m", 3e18)
+    assert units.scalebar_length(4.5e-7) == (u"0.4 fm", 4e-7)      # below the smallest unit
+    assert units.scalebar_length(57.0, px) == (u"50 px", 50.0)
+    assert units.scalebar_length(0.07, px) == (u"0.05 px", 0.05)
+    # Plain up to SCALEBAR_DIGITS characters.
+    assert units.SCALEBAR_DIGITS == 5
+    assert units.scalebar_length(0.001, px) == (u"0.001 px", 0.001)
+    assert units.scalebar_length(1e-4, px) == (u"1E-4 px", 1e-4)
+    assert units.scalebar_length(3e-5, px) == (u"3E-5 px", 3e-5)    # (3 * 10.0**-5 > 3e-5)
+    assert units.scalebar_length(10000.0, px) == (u"10000 px", 1e4)
+    assert units.scalebar_length(1.2e5, px) == (u"1E+5 px", 1e5)
+    for longest in (0.0, -1.0, float("inf"), float("nan")):
+        assert units.scalebar_length(longest, px) is None
+    # Every unit of UNIT_TO_NM, smallest first.
+    assert sorted(size for label, size in units.SCALEBAR_UNITS) == \
+        [size for label, size in units.SCALEBAR_UNITS] == sorted(units.UNIT_TO_NM.values())
+
+
 # ---------------------------------------------------------------------------
 # metadata
 # ---------------------------------------------------------------------------

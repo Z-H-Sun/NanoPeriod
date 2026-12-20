@@ -20,7 +20,8 @@ Main window::
     +-----------------------------------------------------------------+
     |                 micrograph with region of interest              |
     +-----------------------------------------------------------------+
-    Region: 1024 x 702 px (1.905 x 1.306 um)
+    Region ...                Line ...                                 500 nm
+                                                                   ==========
     hint / latest result
 
 The result figure appears in a second window, which is reused for every
@@ -33,6 +34,7 @@ Buttons, options and menu entries have an underlined letter that works with
 Alt (``&`` in :data:`gui_base.LABELS`).
 """
 
+import math
 import os
 
 from matplotlib.backend_bases import MouseEvent
@@ -66,8 +68,10 @@ _APPLICATION_PALETTE_CHANGE = qt.enum(QtCore.QEvent, "Type", "ApplicationPalette
 _PALETTE_CHANGE = qt.enum(QtCore.QEvent, "Type", "PaletteChange")
 _MID_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Mid")
 _RICH_TEXT = qt.qt_enum("TextFormat", "RichText")
+_PLAIN_TEXT = qt.qt_enum("TextFormat", "PlainText")
 _EXPANDING = qt.enum(QtWidgets.QSizePolicy, "Policy", "Expanding")
 _FIXED = qt.enum(QtWidgets.QSizePolicy, "Policy", "Fixed")
+_IGNORED = qt.enum(QtWidgets.QSizePolicy, "Policy", "Ignored")
 _ACCEPT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "AcceptRole")
 _REJECT_ROLE = qt.enum(QtWidgets.QDialogButtonBox, "ButtonRole", "RejectRole")
 _WARNING_ICON = qt.enum(QtWidgets.QMessageBox, "Icon", "Warning")
@@ -81,6 +85,9 @@ _WAIT_CURSOR = qt.qt_enum("CursorShape", "WaitCursor")
 CONTROL_SPACING = 2
 PATH_MINIMUM_WIDTH = 150
 ANALYZE_PADDING = 20
+#: Thickness of the scalebar of the main window in logical pixels (rounded
+#: to half screen pixels).
+SCALEBAR_THICKNESS = 2.0
 #: Smallest size of the result figure in the result window, in pixels.
 RESULT_MINIMUM = (620, 340)
 #: Margins (left, top, right, bottom) of the footer of the result window:
@@ -1162,7 +1169,7 @@ class _Tip(QtWidgets.QLabel):
         self.setContentsMargins(*self.PADDING)
         self.setWordWrap(False)
         self.setTextFormat(qt.qt_enum("TextFormat", "PlainText"))
-        self.setSizePolicy(qt.enum(QtWidgets.QSizePolicy, "Policy", "Ignored") if elide
+        self.setSizePolicy(_IGNORED if elide
                            else qt.enum(QtWidgets.QSizePolicy, "Policy", "Preferred"), _FIXED)
         left, top, right, bottom = self.PADDING
         self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + top + bottom)
@@ -1188,6 +1195,115 @@ class _Tip(QtWidgets.QLabel):
             return
         left, top, right, bottom = self.PADDING
         self.setText(_elided(self, self._full, max(0, self.width() - left - right)))
+
+
+class _Line(QtWidgets.QLabel):
+    """A line of text in the main window that never wraps: too long for
+    the width, it is cut short with "..." at its end and the whole text is
+    its tooltip; its width never pushes the layout.  Its text can be
+    selected with the mouse (and copied: what is shown).  A *heading*
+    (:meth:`show_text`) goes before the text, in bold; only the text is cut
+    short, which is why the heading is not simply part of a rich text
+    (cutting that short could cut a tag).  :meth:`text` is the whole text,
+    :meth:`shown_text` what fits."""
+
+    def __init__(self):
+        super(_Line, self).__init__()
+        self.setWordWrap(False)
+        self.setTextInteractionFlags(qt.qt_enum("TextInteractionFlag", "TextSelectableByMouse"))
+        self.setSizePolicy(_IGNORED, _FIXED)
+        self.setFixedHeight(self.fontMetrics().lineSpacing())
+        self._full = u""
+        self._heading = None
+        self.show_text(u"")
+
+    def show_text(self, text, heading=None):
+        """Show *text* (cut short to the width if need be), after *heading*
+        in bold if there is one."""
+        self._full, self._heading = text, heading
+        self.setTextFormat(_RICH_TEXT if heading else _PLAIN_TEXT)
+        self._fit()
+
+    def text(self):
+        """The whole text with its heading (as rich text, if there is a
+        heading), also where it is cut short on the screen."""
+        return self._composed(self._full)
+
+    def shown_text(self):
+        """What is shown: :meth:`text` as cut short to the width."""
+        return super(_Line, self).text()
+
+    def resizeEvent(self, event):
+        super(_Line, self).resizeEvent(event)
+        self._fit()
+
+    def _composed(self, text):
+        if not self._heading:
+            return text
+        # (Neither contains "<", ">" or "&".)
+        return u"<b>%s</b>&nbsp; %s" % (self._heading, text)
+
+    def _fit(self):
+        room = self.contentsRect().width()
+        if self._heading:
+            bold = QtGui.QFont(self.font())
+            bold.setBold(True)
+            room -= qt.text_width(QtGui.QFontMetrics(bold), self._heading) + \
+                qt.text_width(self.fontMetrics(), u"\u00a0 ")
+        shown = _elided(self, self._full, max(0, room))
+        super(_Line, self).setText(self._composed(shown))
+        self.setToolTip(self.text() if shown != self._full else u"")
+
+class _Scalebar(QtWidgets.QLabel):
+    """The scalebar of the main window, *width* logical pixels wide: what
+    the bar stands for in bold at the top right, on a line *line_height*
+    high (that of the line beside it), and the bar itself
+    (:data:`SCALEBAR_THICKNESS`) drawn by the label below it, ending at the
+    right too, in the middle of the *gap* below that line.  Nothing without
+    a text.  The mouse goes through it (to what lies under the bar)."""
+
+    def __init__(self, width, line_height, gap):
+        super(_Scalebar, self).__init__()
+        self.setFixedWidth(width)
+        self.setAttribute(qt.qt_enum("WidgetAttribute", "WA_TransparentForMouseEvents"))
+        font = self.font()
+        font.setBold(True)
+        self.setFont(font)
+        self.setWordWrap(False)
+        self.setAlignment(qt.qt_enum("AlignmentFlag", "AlignRight") |
+                          qt.qt_enum("AlignmentFlag", "AlignTop"))
+        self._line_height = line_height
+        self._gap = gap
+        self._length = 0.0
+
+    def set_bar(self, text, length):
+        """Show a bar *length* logical pixels long with *text*; none if
+        *text* is None."""
+        self.setText(text or u"")
+        self._length = float(length) if text is not None else 0.0
+        self.update()
+
+    def length(self):
+        """How long the bar is, in logical pixels (0 without one)."""
+        return self._length
+
+    def paintEvent(self, event):
+        super(_Scalebar, self).paintEvent(event)            # the text
+        if self._length <= 0.0:
+            return
+        ratio = qt.pixel_ratio(self)
+        # Screen pixels: the thickness to half ones, the top to whole ones.
+        thickness = max(1.0, math.floor(2.0 * SCALEBAR_THICKNESS * ratio + 0.5) / 2.0)
+        middle = (self._line_height + 0.5 * self._gap) * ratio
+        top = math.floor(middle - 0.5 * thickness + 0.5)
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(qt.enum(QtGui.QPainter, "RenderHint", "Antialiasing"))
+        painter.setPen(qt.qt_enum("PenStyle", "NoPen"))
+        painter.setBrush(self.palette().color(qt.enum(QtGui.QPalette, "ColorRole",
+                                                      "WindowText")))
+        painter.drawRect(QtCore.QRectF(self.width() - self._length, top / ratio,
+                                       self._length, thickness / ratio))
+        painter.end()
 
 
 def _picture_group(tip):
@@ -1692,10 +1808,9 @@ class QtView(View):
         info.setHorizontalSpacing(8)
         info.setVerticalSpacing(self._layout.spacing())
         self._layout.addLayout(info)
-        labels = [self._label(selectable=True) for _ in range(4)]
+        labels = [_Line() for _ in range(4)]
         self._scale, self._scalebar, self._viewport, self._original = labels
         for index, label in enumerate(labels):
-            label.setTextFormat(_RICH_TEXT)
             info.addWidget(label, index // 2, index % 2)
         info.setColumnStretch(0, 1)
         info.setColumnStretch(1, 1)
@@ -1715,9 +1830,23 @@ class QtView(View):
         # -- text below the image ---------------------------------------------
         # Region on the left half, measuring line on the right half.
         self._image_row = self._layout.count()           # the canvas is inserted here
-        self._roi, self._line = self._label_row()
-        self._status = self._label(selectable=True)
-        self._layout.addWidget(self._status)
+        # The columns of the lines above: the region, the measuring line
+        # (under Scalebar and Original), and under Analyze the scalebar; the
+        # status line below them all.  The bar lies between the two lines
+        # (its widget spans both, letting the mouse through to the status).
+        below = QtWidgets.QGridLayout()
+        below.setHorizontalSpacing(info.horizontalSpacing())
+        below.setVerticalSpacing(self._layout.spacing())
+        self._layout.addLayout(below)
+        self._roi, self._line, self._status = _Line(), _Line(), _Line()
+        below.addWidget(self._roi, 0, 0)
+        below.addWidget(self._line, 0, 1)
+        below.addWidget(self._status, 1, 0, 1, 3)
+        self._bar = _Scalebar(self._analyze.minimumWidth(), self._line.height(),
+                              below.verticalSpacing())
+        below.addWidget(self._bar, 0, 2, 2, 1)
+        below.setColumnStretch(0, 1)
+        below.setColumnStretch(1, 1)
 
         screen = QtWidgets.QApplication.primaryScreen()
         available = screen.availableGeometry() if screen is not None else None
@@ -1818,16 +1947,6 @@ class QtView(View):
                 qt.qt_enum("TextInteractionFlag", "TextSelectableByMouse"))
         return label
 
-    def _label_row(self):
-        """Add a line of two rich-text labels, each taking half of the width."""
-        row = QtWidgets.QHBoxLayout()
-        labels = (self._label(selectable=True), self._label(selectable=True))
-        for label in labels:
-            label.setTextFormat(_RICH_TEXT)
-            row.addWidget(label, 1)
-        self._layout.addLayout(row)
-        return labels
-
     # -- window --------------------------------------------------------------
     def show(self):
         self.window.show()
@@ -1919,20 +2038,25 @@ class QtView(View):
 
     # -- text ----------------------------------------------------------------
     def set_info(self, scale, scalebar, viewport, original):
-        # (Rich text; the texts themselves never contain "<", ">" or "&".)
-        self._scale.setText(u"<b>Scale</b>&nbsp; " + scale)
-        self._scalebar.setText(u"<b>Scalebar</b>&nbsp; " + scalebar)
-        self._viewport.setText(u"<b>Viewport</b>&nbsp; " + viewport)
-        self._original.setText(u"<b>Original</b>&nbsp; " + original)
+        self._scale.show_text(scale, u"Scale")
+        self._scalebar.show_text(scalebar, u"Scalebar")
+        self._viewport.show_text(viewport, u"Viewport")
+        self._original.show_text(original, u"Original")
 
     def set_roi_text(self, text):
-        self._roi.setText(u"<b>Region</b>&nbsp; " + text)
+        self._roi.show_text(text, u"Region")
 
     def set_line_text(self, text):
-        self._line.setText(u"<b>Line</b>&nbsp; " + text)
+        self._line.show_text(text, u"Line")
 
     def set_status(self, text):
-        self._status.setText(text)
+        self._status.show_text(text)
+
+    def scalebar_room(self):
+        return self._bar.width()
+
+    def set_scalebar(self, text, length=0.0):
+        self._bar.set_bar(text, length)
 
     # -- controls ------------------------------------------------------------
     def set_image_loaded(self, loaded):

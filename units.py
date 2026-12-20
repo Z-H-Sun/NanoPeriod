@@ -13,7 +13,7 @@ import re
 
 __all__ = ["UNIT_TO_NM", "normalize_unit", "parse_length", "find_length",
            "pick_unit", "format_length", "format_number", "format_significant",
-           "format_compact"]
+           "format_compact", "SCALEBAR_UNITS", "SCALEBAR_DIGITS", "scalebar_length"]
 
 #: Multiplication factor that converts one unit into nanometres.
 UNIT_TO_NM = {
@@ -31,6 +31,14 @@ UNIT_TO_NM = {
 #: (label, plain ASCII label as in :data:`UNIT_TO_NM`, nanometres per unit).
 #: Anything below 1 nm stays in nm, anything above 1000 mm in mm.
 _DISPLAY_UNITS = (("nm", "nm", 1.0), (u"µm", "um", 1e3), ("mm", "mm", 1e6))
+
+#: Units a scalebar may be given in (:func:`scalebar_length`): all of
+#: :data:`UNIT_TO_NM`, as (label, nanometres per unit), smallest first.
+SCALEBAR_UNITS = tuple(sorted(((({"um": u"µm", "a": u"Å"}).get(key, key), size)
+                               for key, size in UNIT_TO_NM.items()), key=lambda unit: unit[1]))
+#: The most characters the number of a scalebar is written with plainly
+#: ("0.001", "10000"); a longer one is written as "1E-4" or "1E+5".
+SCALEBAR_DIGITS = 5
 
 _MICRO = u"µμ"
 
@@ -171,6 +179,56 @@ def format_compact(values_nm, digits=3):
     values = [float(value) for value in values_nm]
     label, factor = pick_unit(max(abs(value) for value in values) if values else 0.0)
     return [format_significant(value / factor, digits) for value in values], label
+
+
+def scalebar_length(longest, units=SCALEBAR_UNITS):
+    """The longest scalebar up to *longest*: a number whose first digit is
+    1, 2, 3, 4 or 5 and whose other digits are zeros (..., 0.5, 1, 2, ...,
+    5, 10, 20, ...), in the largest of the *units* in which it is at least 1
+    (1 µm, not 1000 nm), else in the smallest.  Written plainly up to
+    :data:`SCALEBAR_DIGITS` characters, else as ``"1E-5"`` or ``"1E+6"``.
+
+    Parameters
+    ----------
+    longest : float
+        In the measure of the units (nanometres for :data:`SCALEBAR_UNITS`).
+    units : sequence of (str, float)
+        Label and size of each unit, smallest first, every size a power of
+        ten; ``(("px", 1.0),)`` for a scalebar in pixels.
+
+    Returns
+    -------
+    (str, float) or None
+        The text (number and unit) and the length; None if *longest* is
+        not a positive number.
+    """
+    if not 0.0 < longest < float("inf"):
+        return None
+    # The first digit and the power of ten of the length: from one power above
+    # what log10 says (which may come out a little high or low) down.  Each
+    # is the float nearest to it, as "3E-5" is read (3 * 10.0**-5 is more).
+    top = int(math.floor(math.log10(longest))) + 1
+    digit = exponent = None
+    for power in range(top, top - 3, -1):
+        for first in (5, 4, 3, 2, 1):
+            if float(u"%dE%d" % (first, power)) <= longest:
+                digit, exponent = first, power
+                break
+        if digit is not None:
+            break
+    # The unit by its power of ten.
+    label, size = units[0]
+    for unit in units:
+        if exponent >= int(round(math.log10(unit[1]))):
+            label, size = unit
+    power = exponent - int(round(math.log10(size)))     # in that unit
+    if power >= 0:
+        number = str(digit) + u"0" * power
+    else:
+        number = u"0." + u"0" * (-power - 1) + str(digit)
+    if len(number) > SCALEBAR_DIGITS:
+        number = u"%dE%+d" % (digit, power)
+    return u"%s %s" % (number, label), float(u"%dE%d" % (digit, exponent))
 
 
 def format_length(value_nm, digits=4, unit=None):

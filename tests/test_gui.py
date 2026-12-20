@@ -19,6 +19,7 @@ pytest.importorskip("pytestqt")
 
 import gui_base  # noqa: E402
 import synthetic  # noqa: E402
+import units  # noqa: E402
 from compat import pixel_ratio  # noqa: E402
 from roi import RotatedRect  # noqa: E402
 
@@ -554,6 +555,7 @@ def test_backend_contract():
                               ("ask_open_path", ("",)), ("make_result_canvas", (None,)),
                               ("show_result", ("", "", [])), ("set_result_note", (None,)),
                               ("snapshot", ("x.png",)), ("show_message", ("x", "y")),
+                              ("scalebar_room", ()), ("set_scalebar", (None,)),
                               ("set_busy", (True,))):
         with pytest.raises(NotImplementedError):
             getattr(view, method)(*arguments)
@@ -817,6 +819,39 @@ def test_double_click_zooms_in_and_out(loaded):
     assert controller.viewport is None and controller.gray is whole
     assert panel.roi == RotatedRect.from_bounds(100 + x0, 80 + y0, 100 + x1, 80 + y1)
     assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm (full image)"
+
+
+def test_overview_of_a_zoomed_view(loaded):
+    """Zoomed in, the top left of the image shows where the view lies in the
+    whole micrograph (turned with it); only there does the picture change."""
+    import gui_image_panel
+    controller, view, panel = loaded
+    assert panel._overview is None                          # the whole micrograph
+    tilted = RotatedRect(240, 160, 160, 100, 25.0)
+    assert controller.zoom(panel.set_roi(tilted))
+    shape, shown = panel._overview
+    assert shape == controller.micrograph.shape and shown == controller.viewport
+
+    def picture():
+        panel.canvas.draw()
+        return np.asarray(panel.canvas.buffer_rgba())[:, :, :3].astype(int)
+
+    with_overview = picture()
+    panel.show_overview(shape, None)
+    without = picture()
+    rows, columns = np.nonzero(np.abs(with_overview - without).sum(axis=2))
+    assert rows.size
+    # Within the corner: margin and size from the painted corner of the image.
+    ratio = panel._device_ratio()
+    low, high, painted_low, painted_high = panel._painted_image()
+    reach = (gui_image_panel.OVERVIEW_MARGIN + gui_image_panel.OVERVIEW_SIZE) * ratio
+    height = with_overview.shape[0]
+    assert columns.min() >= painted_low[0] + gui_image_panel.OVERVIEW_MARGIN * ratio - 1
+    assert columns.max() <= painted_low[0] + reach
+    assert rows.min() >= (height - painted_high[1]) + gui_image_panel.OVERVIEW_MARGIN * ratio - 1
+    assert rows.max() <= (height - painted_high[1]) + reach
+    # Back to the whole micrograph: none.
+    assert controller.zoom(None) and panel._overview is None
 
 
 def test_zoom_into_a_rotated_region(loaded):
@@ -1496,6 +1531,61 @@ def test_result_physical_unit_option(loaded):
     option.trigger()
     assert controller.result_physical_unit and " nm" in view._result_headline.text()
     assert calibrated.with_pixel_size(calibrated.nm_per_pixel) is calibrated
+
+
+def test_scalebar_of_the_main_window(loaded, qtbot, tmp_path):
+    """A round length that fits in the room under Analyze, right-aligned,
+    in a physical unit with "Physical unit", else in pixels, as for an
+    uncalibrated image; it follows the zoom."""
+    controller, view, panel = loaded
+    bar = view._bar
+
+    def shown():
+        panel.canvas.draw()
+        qtbot.wait(10)
+        return bar.text(), bar.length()
+
+    def box(widget):
+        corner = widget.mapTo(view.window, widget.rect().topLeft())
+        return corner.x(), corner.y(), corner.x() + widget.width(), corner.y() + widget.height()
+
+    text, length = shown()
+    number, unit = text.split()
+    assert number[0] in "12345" and set(number[1:]) <= set("0") and unit != "px"
+    room = view.scalebar_room()
+    assert 0 < length <= room and room == view._analyze.width()
+    # It stands for its text: the length in image pixels times the pixel size,
+    # the longest that fits.
+    scale = panel.screen_scale()
+    size = dict(units.SCALEBAR_UNITS)[unit]
+    assert length / scale * controller.calibration.nm_per_pixel == pytest.approx(int(number) * size)
+    assert units.scalebar_length(room / scale * controller.calibration.nm_per_pixel)[0] == text
+    # In pixels with "Physical unit" off.
+    controller.set_physical_unit(False)
+    pixels = shown()
+    assert pixels[0].endswith(" px") and pixels[0] == units.scalebar_length(
+        room / panel.screen_scale(), (("px", 1.0),))[0]
+    controller.set_physical_unit(True)
+    assert shown() == (text, length)
+    # Beside the measuring line, which is under Scalebar and Original; at the right
+    # of the window, as Analyze is.
+    assert box(view._line)[0] == box(view._scalebar)[0] == box(view._original)[0]
+    assert box(bar)[1] == box(view._line)[1] and box(bar)[2] == box(view._analyze)[2]
+    assert box(view._status)[2] == box(bar)[2]                # (the status line goes on below)
+    # Zoomed in: shorter in the image, so another length or number.
+    controller.zoom(RotatedRect.from_bounds(20, 20, 140, 110))
+    zoomed = shown()
+    assert zoomed != (text, length) and 0 < zoomed[1] <= room
+    controller.zoom(None)
+    assert shown() == (text, length)
+    # Uncalibrated: pixels.
+    micro = synthetic.to_uint8(synthetic.ring_texture((300, 420), 0.08, 0.008, seed=4))
+    path = str(tmp_path / "bare.tif")
+    synthetic.save_tiff(path, micro)
+    assert controller.open_image(path) and not controller.calibration.is_calibrated
+    text, length = shown()
+    assert text.endswith(" px")
+    assert length == pytest.approx(float(text.split()[0]) * panel.screen_scale())
 
 
 def test_result_physical_unit_needs_a_calibration(program, tmp_path):
@@ -3480,6 +3570,18 @@ def test_main_window_layout(program, frame_path, qtbot):
     view.window.resize(100, 100)
     qtbot.wait(30)
     assert view._path.width() >= gui_qt.PATH_MINIMUM_WIDTH
+    # The lines below never wrap: too long, they are cut short at the end,
+    # the heading kept, and the whole text is the tooltip.
+    height = view._status.height()
+    view.set_status(u"A long status line " * 20)
+    view.set_roi_text(u"a long region text " * 10)
+    for label in (view._status, view._roi):
+        assert label.shown_text().endswith((u"…", u"..."))
+        assert label.toolTip() == label.text() and label.height() == height
+    assert view._roi.shown_text().startswith(u"<b>Region</b>&nbsp; a long")
+    assert view._roi.text() == u"<b>Region</b>&nbsp; " + u"a long region text " * 10
+    view.set_status(u"Short")
+    assert view._status.shown_text() == u"Short" and view._status.toolTip() == u""
     # No wider than its text needs.  (Compared with the text itself, not with
     # another button: with a wide fallback font both can come out equal.)
     metrics = view._analyze.fontMetrics()

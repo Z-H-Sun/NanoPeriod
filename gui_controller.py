@@ -387,7 +387,8 @@ class Controller(object):
         self.panel = ImagePanel(self.view, self._roi_changed, self._line_changed,
                                 self._context_changed, self.zoom, self.wheel, self.reset_roi,
                                 roi_options=dict(snap=True), drag_hints=True,
-                                on_pointer_moved=self._pointer_moved)
+                                on_pointer_moved=self._pointer_moved,
+                                on_scale_changed=lambda scale: self._show_scalebar())
         self.view.set_title(u"NanoPeriod")
         self.view.set_path(u"")
         self.view.set_image_loaded(False)
@@ -1442,6 +1443,7 @@ class Controller(object):
             gray = roi.extract(self.micrograph, self.viewport)
         self.gray = gray
         self.panel.show_image(gray, self._display_limits(), quick)
+        self.panel.show_overview(self.micrograph.shape, self.viewport)
         self._show_readout()
         self._set_status(self._result_line())
 
@@ -1566,7 +1568,27 @@ class Controller(object):
         self.view.set_info(*self._info_texts())
         self.view.set_roi_text(self._region_readout(self.panel.roi))
         self.view.set_line_text(self._line_readout(self.panel.line))
+        self._show_scalebar()
         self._show_stale()
+
+    def _show_scalebar(self):
+        """Show the scalebar of the main window for the image as it is shown:
+        the longest that fits in its room (``View.scalebar_room``), in a
+        physical unit as the other sizes around the image are
+        (:attr:`physical_unit`), else in pixels; none without an image."""
+        scale = self.panel.screen_scale() if self.gray is not None else None
+        found = None
+        if scale:
+            if self.physical_unit:
+                size, choices = self.calibration.nm_per_pixel, units.SCALEBAR_UNITS
+            else:
+                size, choices = 1.0, ((u"px", 1.0),)
+            found = units.scalebar_length(self.view.scalebar_room() / scale * size, choices)
+        if found is None:
+            self.view.set_scalebar(None)
+            return
+        text, length = found
+        self.view.set_scalebar(text, length / size * scale)
 
     def _size_readout(self, width, height):
         """``"(953,715) nm"`` or ``"(512,384) px"`` for a size in pixels.

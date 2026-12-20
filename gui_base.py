@@ -400,6 +400,16 @@ class View(object):
         in the right half of the read-out line."""
         raise NotImplementedError
 
+    def scalebar_room(self):
+        """How long the scalebar may be, in logical pixels."""
+        raise NotImplementedError
+
+    def set_scalebar(self, text, length=0.0):
+        """Show a scalebar *length* logical pixels long, with *text* (what
+        it stands for) above it, at the right of the read-out line; none
+        if *text* is None."""
+        raise NotImplementedError
+
     def set_status(self, text):
         """Show a hint for what the mouse can do here, or the latest result."""
         raise NotImplementedError

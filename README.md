@@ -91,6 +91,12 @@ enough to grab them (not while dragging). Below the image, the size and angle
 of the region and the length and angle of the line are shown side by side,
 and the line under them says what the mouse can do at its current position,
 and while dragging what the keys do in that drag (Shift, Ctrl, Esc).
+At the right, under Analyze, a scalebar for the image as shown: the longest
+1, 2, 3, 4 or 5 times a power of ten that fits, in the largest unit in which
+that is at least 1 (in pixels with Physical unit off or without a pixel
+size, as the other sizes). The lines above and below the image never wrap: a line
+too long for the window is cut short with "...", and its tooltip shows all
+of it.
 
 Both angles lie between -180° and 180° and refer to the white handle: the
 angle of the region tells how far its top side (white handle in the middle)
@@ -103,7 +109,10 @@ the scale bar that was found and how far it is from that pixel size
 (**Scalebar**), the size of what is displayed (**Viewport**) and of the file
 (**Original**). The viewport is the whole micrograph (marked "(full image)"),
 or the region that was zoomed into; everything works the same in a zoomed
-view, including zooming in further.
+view, including zooming in further. While zoomed in, the top left of the
+image shows where the view lies in the whole micrograph, as in ImageJ: the
+micrograph as a translucent white rectangle, the view in it in orange (turned
+if the view is).
 
 Shift means "square" whenever a corner is dragged, and it is followed live:
 pressing it during the drag snaps the region to a square under the pointer,

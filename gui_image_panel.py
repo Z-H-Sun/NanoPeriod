@@ -104,7 +104,8 @@ from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
-from matplotlib.transforms import Affine2D, Bbox
+from matplotlib.colors import to_rgba
+from matplotlib.transforms import Affine2D, Bbox, IdentityTransform
 
 import gui_base
 import plotting
@@ -173,6 +174,17 @@ MIN_VIEW_PIXELS = 8
 #: The handle that tells the direction: middle of the region's top side,
 #: start of the line.
 MARK_COLOR = "#ffffff"
+#: The overview of a view zoomed into (ImagePanel.show_overview), as ImageJ
+#: has it, at the top left of the image: the whole micrograph in this color,
+#: the view within it in HOT_COLOR.  The length of its longer side and its
+#: distance from the corner of the image, in logical pixels ...
+OVERVIEW_SIZE = 80
+OVERVIEW_MARGIN = 8
+OVERVIEW_COLOR = "#ffffff"
+#: ... and the opacity of the fill and of the border of both (one logical
+#: pixel wide; 0 for none).
+OVERVIEW_FILL_ALPHA = 0.3
+OVERVIEW_BORDER_ALPHA = 0.8
 
 EMPTY_HINT = u"Open a micrograph to begin"
 
@@ -294,6 +306,10 @@ class ImagePanel(object):
     drag_hints : bool
         Whether ``on_context_changed`` also tells what a drag is when it
         starts (see there), for a hint about the keys during the drag.
+    on_scale_changed : callable, optional
+        ``on_scale_changed(scale)`` is called after a drawing that shows the
+        image at another scale than the one before (:meth:`screen_scale`;
+        None without an image): another zoom, size of the canvas or screen.
 
     The mouse wheel
     ---------------
@@ -319,7 +335,7 @@ class ImagePanel(object):
                  on_context_changed=None, on_zoom=None, on_wheel=None, on_middle_click=None,
                  regions=True, lines=True, line_buttons=(3,), margin=0.0, interpolation=None,
                  roi_options=None, ruler_options=None, on_pointer_moved=None,
-                 drag_hints=False):
+                 drag_hints=False, on_scale_changed=None):
         self.view = view
         self.regions, self.lines = bool(regions), bool(lines)
         self.line_buttons = tuple(line_buttons)
@@ -335,6 +351,9 @@ class ImagePanel(object):
         self.on_wheel = on_wheel
         self.on_middle_click = on_middle_click
         self.on_pointer_moved = on_pointer_moved
+        self.on_scale_changed = on_scale_changed
+        self._scale = None                  # the scale last reported (on_scale_changed)
+        self._overview = None               # (shape of the whole, view) (show_overview)
         self._wheel = 0.0                   # fraction of a wheel notch not yet reported
         self._context = None
         self.figure = Figure(facecolor=BACKGROUND)
@@ -540,6 +559,17 @@ class ImagePanel(object):
             step = int(math.ceil(math.sqrt(data.size / float(PREVIEW_PIXELS))))
             self._region_image.set_data(data[::step, ::step])
             self._region_image.set_interpolation("nearest")
+
+    def show_overview(self, shape, view):
+        """Show where the image displayed lies in a larger one, at the top
+        left of the image (see :data:`OVERVIEW_SIZE`): the whole as a
+        rectangle with the proportions of *shape* (height, width), and in it
+        the rectangle *view* (a :class:`roi.RotatedRect` in the whole's
+        pixels, turned if the view is) that the image displayed shows.
+        None: no overview (all of it is displayed).  The outlines of the
+        region and of the line are drawn over it."""
+        self._overview = None if view is None else (tuple(shape), view.copy())
+        self.canvas.draw_idle()
 
     def set_limits(self, low, high):
         """Change the grey levels shown as black and white."""
@@ -998,7 +1028,14 @@ class ImagePanel(object):
         return low, high, painted_low, painted_high
 
     def _on_draw(self, event):
-        """After every full redraw: remember the picture, then add the outlines."""
+        """After every full redraw: report a new scale, add the overview,
+        remember the picture, then add the outlines."""
+        scale = self.screen_scale()
+        if scale != self._scale:
+            self._scale = scale
+            if self.on_scale_changed is not None:
+                self.on_scale_changed(scale)
+        self._draw_overview()
         if not self._overlay:
             return
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
@@ -1008,6 +1045,32 @@ class ImagePanel(object):
         for artist in self._overlay:
             self.ax.draw_artist(artist)
         self._overlay_box = self._outline_box()
+
+    def _draw_overview(self):
+        """Draw the overview (:meth:`show_overview`) on the picture just
+        drawn, in screen pixels: the whole on whole pixels from the painted
+        corner of the image, its border inside it."""
+        if self._overview is None or self._image is None:
+            return
+        (height, width), view = self._overview
+        ratio = self._device_ratio()
+        unit = self._line_unit()
+        size = OVERVIEW_SIZE * ratio / float(max(height, width))
+        across, down = max(1.0, round(width * size)), max(1.0, round(height * size))
+        low, high, painted_low, painted_high = self._painted_image()
+        margin = round(OVERVIEW_MARGIN * ratio)
+        left, top = painted_low[0] + margin, painted_high[1] - margin     # (y up)
+        inset = 0.5 * unit if OVERVIEW_BORDER_ALPHA else 0.0
+        whole = [(left + inset, top - inset), (left + across - inset, top - inset),
+                 (left + across - inset, top - down + inset), (left + inset, top - down + inset)]
+        shown = [(left + x * across / width, top - y * down / height) for x, y in view.corners()]
+        for outline, color in ((whole, OVERVIEW_COLOR), (shown, HOT_COLOR)):
+            patch = Polygon(outline, closed=True, facecolor=to_rgba(color, OVERVIEW_FILL_ALPHA),
+                            edgecolor=to_rgba(color, OVERVIEW_BORDER_ALPHA),
+                            linewidth=unit * 72.0 / self.figure.dpi if OVERVIEW_BORDER_ALPHA else 0)
+            patch.set_transform(IdentityTransform())
+            patch.set_figure(self.figure)
+            self.figure.draw_artist(patch)
 
     def _refresh(self):
         """Redraw only the outlines, on top of the remembered picture.
@@ -1088,6 +1151,13 @@ class ImagePanel(object):
         rounded to half screen pixels (1 at 100 %, 1.5 at 125 % and 150 %,
         2 at 175 % and 200 %), never less than one pixel."""
         return max(1.0, math.floor(2.0 * self._device_ratio() + 0.5) / 2.0)
+
+    def screen_scale(self):
+        """Logical screen pixels per pixel of the image as it is shown now;
+        None without an image."""
+        if self._image is None:
+            return None
+        return 1.0 / (self._image_per_screen() * self._device_ratio())
 
     def _image_per_screen(self):
         """Image pixels per screen pixel, as the image is shown now."""
