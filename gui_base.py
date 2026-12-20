@@ -47,8 +47,9 @@ CURSORS = ("arrow", "cross", "resize_ew", "resize_ns", "resize_nwse", "resize_ne
 #: such mnemonics removes the ``&``).  An entry that opens a dialog ends with
 #: three full stops: plain ASCII, as Windows and Qt themselves write it.
 LABELS = {
-    "open": u"&Open...",
+    "open": u"...",
     "full": u"&Full viewport",
+    "copy": u"Copy &region",
     "calibrate": u"Ca&librate...",
     "contrast": u"Auto &contrast",
     "physical": u"&Physical unit",
@@ -87,8 +88,8 @@ LABELS = {
 #: window is active.  "Ctrl" is the Control key on macOS too (the Qt
 #: interface turns off Qt's swapping it for Command there).
 SHORTCUTS = {
-    "open": "Ctrl+O", "full": "Ctrl+A", "calibrate": "Ctrl+L", "contrast": "Ctrl+B",
-    "physical": "Ctrl+U", "analyze": "Ctrl+Return",          # main window
+    "open": "Ctrl+O", "full": "Ctrl+A", "copy": "Ctrl+C", "calibrate": "Ctrl+L",
+    "contrast": "Ctrl+B", "physical": "Ctrl+U", "analyze": "Ctrl+Return",    # main window
     "auto": "F5", "crop": "Ctrl+X",                           # calibration dialog
     "high_pass_filter": "Ctrl+B", "spectral_subtraction": "Ctrl+R",    # result window
     "show_processed": "F2", "fit_color": "Ctrl+I", "show_grid": "F3", "show_legend": "F4",
@@ -274,12 +275,15 @@ class View(object):
     ==========================  ===========================================
     user action                 controller method
     ==========================  ===========================================
-    "Open" button, Ctrl+O       ``open_dialog()``
+    "..." button, Ctrl+O        ``open_dialog()`` (the button is at the right
+                                end of the path of the image)
     file dropped on the window  ``open_image(path)``
     "Auto contrast", Ctrl+B     ``set_auto_contrast(bool)``
     "Physical unit", Ctrl+U     ``set_physical_unit(bool)``
     "Full viewport", Ctrl+A     ``reset_roi()`` (the image panel calls it for a
                                 middle click on the image as well)
+    "Copy region", Ctrl+C       ``copy_region()`` (enabled while an image is
+                                shown)
     "Calibrate...", Ctrl+L      ``calibrate_dialog()`` (enabled while an image
                                 is shown)
     double click on the image   handled by the image panel (zoom in and out)
@@ -421,10 +425,16 @@ class View(object):
         """Let the user choose an image file; return its path or ``""``."""
         raise NotImplementedError
 
-    def show_error(self, title, message, on_result=False):
-        """Report a problem in a modal box, which belongs to the result
-        window if *on_result* (and that window exists), else to the main
-        window."""
+    def show_message(self, title, message, on_result=False, warning=True):
+        """Tell the user something in a modal box, which belongs to the
+        result window if *on_result* (and that window exists), else to the
+        main window: with *warning*, as a warning (a problem), else as
+        information."""
+        raise NotImplementedError
+
+    def copy_picture(self, picture):
+        """Put *picture*, a 2-D array of 8-bit gray levels (row 0 at the
+        top), on the clipboard as an image."""
         raise NotImplementedError
 
     def ask_font(self, families, current):

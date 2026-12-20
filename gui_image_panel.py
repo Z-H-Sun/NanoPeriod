@@ -553,6 +553,7 @@ class ImagePanel(object):
             return None
         rect = self.interaction.reset()
         self._refresh()
+        self._update_hover()                # the frame may have left the pointer
         return rect
 
     def set_roi(self, rect):
@@ -561,6 +562,7 @@ class ImagePanel(object):
             return None
         rect = self.interaction.set_roi(rect)
         self._refresh()
+        self._update_hover()                # the frame may have left the pointer
         return rect
 
     def set_line(self, line):

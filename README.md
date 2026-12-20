@@ -60,7 +60,7 @@ are depends on SciPy (with an old SciPy, also on NumPy):
 
 | Action | Effect |
 |---|---|
-| **Open...** (Ctrl+O), or drop a file | load an image; the whole micrograph is selected |
+| **...** at the right end of the path (Ctrl+O), or drop a file | load an image; the whole micrograph is selected |
 | drag on the image | draw a new upright region |
 | ... holding Shift | constrain it to a square |
 | drag a corner handle | resize (the opposite corner stays put) |
@@ -79,6 +79,7 @@ are depends on SciPy (with an old SciPy, also on NumPy):
 | mouse wheel | zoom in or out by 10% per notch around the pointer, between the whole micrograph and 8 pixels; the view never leaves the micrograph, and the region is kept as far as it lies in the new view |
 | Esc while dragging | cancel |
 | **Full viewport** (Ctrl+A), or a middle click on the image | select everything that is displayed again |
+| **Copy region** (Ctrl+C) | copy the region to the clipboard as an 8-bit gray image (see below) |
 | **Calibrate...** (Ctrl+L) | check or change where the annotation panel is cut off and the pixel size (see below) |
 | **Auto contrast** (Ctrl+B) | automatic brightness/contrast (display only); on by default |
 | **Physical unit** (Ctrl+U) | show sizes in nm, µm or mm (whichever fits, three significant digits) instead of pixels; on at first, kept for the next images, and unchecked (disabled) while the image has no pixel size. Off, no image opens the calibration dialog by itself |
@@ -123,6 +124,15 @@ line.)
 The region always stays inside the image: resizing stops at the border, and a
 region that is turned shrinks just enough to fit. A rotated region is
 resampled into an upright image before the Fourier transform.
+
+**Copy region** puts the region on the clipboard as an 8-bit gray image with
+one pixel for each pixel of the micrograph, upright as the analysis sees it:
+its top side (white handle) is the top row, also for a region turned by a
+quarter turn, and a freely turned one is resampled as for the analysis. It is
+the region as the analysis corrected it while that is shown over the image
+(Show processed), else the region as it is, in the levels of the file (not
+those of Auto contrast). A box then tells its size, the pixel size and which
+of the two was copied; the pixel size is not part of the image itself.
 
 ### Calibration dialog
 

@@ -128,7 +128,9 @@ def test_start_without_image(program):
     controller, view, panel = program
     assert controller.image is None and panel.roi is None
     assert not view._analyze.isEnabled() and not view._contrast.isEnabled()
+    assert not view._copy.isEnabled()
     assert view._open.isEnabled()
+    controller.copy_region()                  # nothing to do, and no box
     assert controller.analyze() is None       # nothing to do, and no crash
     controller.reset_roi()
     controller.set_auto_contrast(True)
@@ -301,6 +303,16 @@ def test_cursor_tells_what_a_click_would_do(loaded):
     finally:
         view.set_cursor = original
     assert shapes == ["move"]
+    # The whole viewport again under a resting pointer (Ctrl+A): the cursor
+    # shows what is under it now, not the handle that was there.
+    mouse(panel, "motion_notify_event", *panel.roi.handle_point("e"))
+    shapes = []
+    view.set_cursor = lambda shape: (shapes.append(shape), original(shape))
+    try:
+        controller.reset_roi()
+    finally:
+        view.set_cursor = original
+    assert shapes == ["cross"]                                # inside: a new region
     # Every cursor name of the contract can be shown.
     for shape in gui_base.CURSORS:
         view.set_cursor(shape)
@@ -541,7 +553,7 @@ def test_backend_contract():
     for method, arguments in (("show", ()), ("set_title", ("x",)), ("set_cursor", ("arrow",)),
                               ("ask_open_path", ("",)), ("make_result_canvas", (None,)),
                               ("show_result", ("", "", [])), ("set_result_note", (None,)),
-                              ("snapshot", ("x.png",)),
+                              ("snapshot", ("x.png",)), ("show_message", ("x", "y")),
                               ("set_busy", (True,))):
         with pytest.raises(NotImplementedError):
             getattr(view, method)(*arguments)
@@ -700,7 +712,8 @@ def test_slow_failure_returns_to_the_start_screen(program, frame_path, monkeypat
     controller, view, panel = program
     assert controller.open_image(frame_path)
     errors = []
-    view.show_error = lambda title, message, on_result=False: errors.append(message)
+    view.show_message = lambda title, message, on_result=False, warning=True: \
+        errors.append(message)
     shown = _watch_loading(view, panel)
     _slowly(monkeypatch, 0.5e-3 * controller.backend.double_click_interval() + 0.3, fail=True)
     assert not controller.open_image(frame_path)
@@ -2112,15 +2125,16 @@ def test_underlined_letters_and_shortcuts(loaded, qtbot):
     """Alt+letter for every button and option; Ctrl+... still work."""
     from gui_qt import qt
     controller, view, panel = loaded
-    texts = [view._open.text(), view._full.text(), view._calibrate.text(), view._contrast.text(),
+    texts = [view._full.text(), view._copy.text(), view._calibrate.text(), view._contrast.text(),
              view._physical.text(), view._analyze.text()]
-    assert texts == ["&Open...", "&Full viewport", "Ca&librate...", "Auto &contrast",
+    assert texts == ["&Full viewport", "Copy &region", "Ca&librate...", "Auto &contrast",
                      "&Physical unit", "&Analyze"]
+    assert view._open.text() == "..."                         # (no letter: Ctrl+O only)
     letters = [t[t.index("&") + 1].lower() for t in texts]
     assert len(set(letters)) == len(letters)
     # The letter is the button's own shortcut (it was not replaced by Ctrl+...).
     assert view._analyze.shortcut().toString().lower() == "alt+a"
-    assert view._open.shortcut().toString().lower() == "alt+o"
+    assert view._copy.shortcut().toString().lower() == "alt+r"
     opened = []
     controller.open_dialog = lambda: opened.append(True)
     view.window.activateWindow()
@@ -2140,6 +2154,24 @@ def test_underlined_letters_and_shortcuts(loaded, qtbot):
     panel.set_roi(RotatedRect.from_bounds(40, 30, 200, 150))
     press("A")
     qtbot.waitUntil(lambda: panel.roi == RotatedRect.full(MICRO_SHAPE), timeout=2000)
+    # Ctrl+O opens an image, Ctrl+C copies the region.
+    press("O")
+    qtbot.waitUntil(lambda: bool(opened), timeout=2000)
+    copied = []
+    view.show_message = lambda title, message, on_result=False, warning=True: \
+        copied.append((title, warning))
+    press("C")
+    qtbot.waitUntil(lambda: bool(copied), timeout=2000)
+    # ... unless a label with selected text has the focus: that text is copied.
+    from gui_qt import QtWidgets
+    view._scale.setFocus()
+    view._scale.setSelection(0, 5)
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.focusWidget() is view._scale, timeout=2000)
+    QtWidgets.QApplication.clipboard().setText("before")
+    qtbot.keyClick(view._scale, qt.qt_enum("Key", "Key_C"), control)
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.clipboard().text() == "Scale", timeout=2000)
+    assert copied == [("Copy Region", False)]
+    view.canvas.setFocus()
     # Ctrl+L opens the calibration dialog.
     shown = []
     view._exec_dialog = lambda dialog: shown.append(dialog) and False
@@ -2569,6 +2601,65 @@ def test_turned_region_kept_until_the_image_changes(loaded, frame_path, monkeypa
     assert controller._turned_pixels is pixels and controller._analyzed_pixels() is pixels
     assert controller.open_image(frame_path)                # another image
     assert controller._turned_pixels is None
+
+
+def test_copy_region(loaded, monkeypatch):
+    """Copy region: the region upright, one pixel per pixel, in 8 bits; the
+    picture shown over it if processed, else the levels of the file; a box
+    says what was copied."""
+    import gui_controller
+    controller, view, panel = loaded
+    copied, boxes = [], []
+    view.copy_picture = copied.append
+    view.show_message = lambda title, message, on_result=False, warning=True: \
+        boxes.append((message, warning))
+    controller.set_auto_contrast(True)                      # (not used for the copy)
+    # Upright: the slice as it is (an 8-bit file).
+    panel.set_roi(RotatedRect.from_bounds(40, 30, 240, 180))
+    picture = controller.copy_region()
+    assert copied[-1] is picture and picture.dtype == np.uint8
+    assert np.array_equal(picture, controller.micrograph[30:180, 40:240])
+    scale = controller.calibration.nm_per_pixel
+    (value,), unit = gui_controller.units.format_compact([scale])
+    assert boxes[-1] == (u"Copied the region to clipboard (200\u00d7150 px at %s %s/px)\n"
+                         u"as an unprocessed image." % (value, unit), False)
+    # A quarter turn: its top side is the top row.
+    panel.set_roi(RotatedRect(140, 105, 200, 150, 90.0))
+    picture = controller.copy_region()
+    assert picture.shape == (150, 200)
+    assert np.array_equal(picture, gui_controller.roi.extract(
+        controller.micrograph, controller._absolute(panel.roi)))
+    # Processed, as shown over the region: that very picture.
+    controller.set_flat_field(True)
+    controller.set_spectral_subtraction(True)
+    controller.set_show_processed(True)
+    controller.analyze()
+    shown = controller._region_images[gui_controller._corrections(controller.result)][0]
+    assert controller.copy_region() is shown
+    assert boxes[-1][0].endswith(u"\nas a processed image (high-pass filter; "
+                                 u"spectral subtraction).")
+    # Not with Show processed off, nor for another region.
+    controller.set_show_processed(False)
+    assert controller.copy_region() is not shown
+    assert boxes[-1][0].endswith(u"unprocessed image.")
+    controller.set_show_processed(True)
+    panel.set_roi(RotatedRect.from_bounds(40, 30, 240, 180))
+    assert controller.copy_region().shape == (150, 200)
+    assert boxes[-1][0].endswith(u"unprocessed image.")
+    # Freely turned: resampled for each copy, except the analyzed region,
+    # which is at hand (see test_turned_region_kept_until_the_image_changes).
+    cut = []
+    original = gui_controller.roi.extract
+    monkeypatch.setattr(gui_controller.roi, "extract",
+                        lambda *arguments, **options: cut.append(1) or original(*arguments,
+                                                                                **options))
+    controller.set_show_processed(False)
+    panel.set_roi(RotatedRect(210, 150, 200, 150, 30.0))
+    first = controller.copy_region()
+    assert first.shape == (150, 200) and cut == [1]
+    controller.analyze()
+    assert cut == [1, 1]
+    assert np.array_equal(controller.copy_region(), first) and cut == [1, 1]
 
 
 def cropped(controller, left=0, top=0, bottom=None):
@@ -3258,7 +3349,8 @@ def test_spectrum_title_never_runs_into_its_legend(spectrum, qtbot):
         qtbot.wait(canvas.SETTLE_MS + 50)
         assert drawn()[0] is False, width
     # Without the legend the title stays on its line.
-    controller.view.show_error = lambda title, message, on_result=False: None   # (its warning)
+    controller.view.show_message = \
+        lambda title, message, on_result=False, warning=True: None    # (its warning)
     controller.set_show_legend(False)
     canvas.draw()
     assert getattr(figure, "nanoperiod_title_raised") is False
@@ -3363,6 +3455,15 @@ def test_main_window_layout(program, frame_path, qtbot):
     assert view._path.palette().color(qt.enum(roles, "ColorRole", "Base")) == \
         view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
     assert view._path.cursor().shape() == qt.qt_enum("CursorShape", "IBeamCursor")
+    # The button that opens an image: inside the field at its right end, with
+    # an arrow, and the text stops short of it.
+    button = view._open.geometry()
+    assert view._open.parent() is view._path and view._path.rect().contains(button)
+    assert view._path.width() - button.right() - 1 < 6 and button.left() > 0
+    assert abs(button.center().y() - view._path.rect().center().y()) <= 1
+    assert view._open.cursor().shape() == qt.qt_enum("CursorShape", "ArrowCursor")
+    assert view._path.textMargins().right() == button.width()
+    assert view._copy.isEnabled()
     # The painted background is checked with the text taken out for a moment:
     # how far the path reaches depends on its length (the temporary folder)
     # and on the font, which off-screen is whatever the font folder offers.
@@ -3371,7 +3472,7 @@ def test_main_window_layout(program, frame_path, qtbot):
     picture = view._path.grab().toImage()
     view._path.setText(path)
     view._path.setCursorPosition(0)
-    assert picture.pixelColor(picture.width() - 6, picture.height() // 2) == \
+    assert picture.pixelColor(button.left() - 6, picture.height() // 2) == \
         view.window.palette().color(qt.enum(roles, "ColorRole", "Window"))
     assert view._calibrate.isEnabled()                        # with an image: the dialog
     # Even the smallest window leaves the path a useful width.
@@ -3396,8 +3497,8 @@ def test_main_window_layout(program, frame_path, qtbot):
         corner = widget.mapTo(view.window, widget.rect().topLeft())
         return corner.x(), corner.y(), corner.x() + widget.width(), corner.y() + widget.height()
 
-    # One row: path, Open, Full viewport, Calibrate, Auto contrast, Physical unit.
-    row = [box(w) for w in (view._path, view._open, view._full, view._calibrate, view._contrast,
+    # One row: path, Full viewport, Copy region, Calibrate, Auto contrast, Physical unit.
+    row = [box(w) for w in (view._path, view._full, view._copy, view._calibrate, view._contrast,
                             view._physical)]
     assert all(a[2] <= b[0] for a, b in zip(row, row[1:]))    # left to right, no overlap
     assert len(set((a[1] + a[3]) // 2 for a in row)) <= 2     # on one line (centers agree)
@@ -3405,7 +3506,7 @@ def test_main_window_layout(program, frame_path, qtbot):
     widths = [b[2] - b[0] for b in row]
     view.window.resize(1300, 800)
     qtbot.wait(30)
-    wider = [box(w)[2] - box(w)[0] for w in (view._path, view._open, view._full, view._calibrate,
+    wider = [box(w)[2] - box(w)[0] for w in (view._path, view._full, view._copy, view._calibrate,
                                              view._contrast, view._physical)]
     assert wider[0] == widths[0] + 300 and wider[1:] == widths[1:]
 
@@ -3454,7 +3555,7 @@ def test_graph_options(loaded):
     from gui_controller import LEGEND_OFF_WARNING
     controller, view, panel = loaded
     shown = []
-    view.show_error = lambda title, message, on_result=False: shown.append(
+    view.show_message = lambda title, message, on_result=False, warning=True: shown.append(
         (title, message, on_result))
     view._analyze.click()
     results, canvas = controller.result_panel, view._result_canvas
@@ -3601,7 +3702,8 @@ def test_save_plots(loaded, tmp_path):
     choose(u"", -1)
     assert controller.save_plot("profile") is None
     errors = []
-    view.show_error = lambda title, message, on_result=False: errors.append((message, on_result))
+    view.show_message = lambda title, message, on_result=False, warning=True: \
+        errors.append((message, on_result))
     assert controller.save_plot("profile", str(tmp_path / "profile.pdf")) is None
     assert errors[0][1] is True
     assert len(errors) == 1 and not (tmp_path / "profile.pdf").exists()
@@ -3708,7 +3810,7 @@ def test_save_data(loaded, tmp_path):
     # as it is, which np.savez alone would not do.)  An uncalibrated result
     # has no pixel size.
     errors = []
-    view.show_error = lambda title, message, on_result=False: errors.append(title)
+    view.show_message = lambda title, message, on_result=False, warning=True: errors.append(title)
     assert controller.save_plot("spectrum", str(tmp_path / "plain.dat")) is None
     assert errors == ["Save Power Spectrum"] and not (tmp_path / "plain.dat").exists()
     import spectrum
@@ -4027,10 +4129,10 @@ def test_messages_belong_to_the_window_they_arise_in(loaded):
         pytest.skip("Qt 5 crashes when a QMessageBox is shown on the off-screen platform")
     controller, view, panel = loaded
     view._analyze.click()
-    view.show_error(u"Test", u"in the result window", on_result=True)
+    view.show_message(u"Test", u"in the result window", on_result=True)
     assert view._message.parent() is view._result_window
     view._message.close()
-    view.show_error(u"Test", u"in the main window")
+    view.show_message(u"Test", u"in the main window")
     assert view._message.parent() is view.window
     view._message.close()
 

@@ -13,7 +13,7 @@ fails with :class:`gui_qt_compat.QtUnavailable` (an ``ImportError``), which
 
 Main window::
 
-    [path of the image file.....] [Open...] [Full viewport] [Calibrate...]
+    [path of the image file....[...]] [Full viewport] [Copy region] [Calibrate...]
                                               [x] Auto contrast [x] Physical unit
     Scale ...                 Scalebar ...                         [         ]
     Viewport ...              Original ...                         [ Analyze ]
@@ -58,6 +58,7 @@ QtCore, QtGui, QtWidgets, Qt = qt.QtCore, qt.QtGui, qt.QtWidgets, qt.Qt
 # repaint (the others are looked up where they are used; ``qt.enum`` keeps
 # every value it has looked up).
 _RGBA8888 = qt.enum(QtGui.QImage, "Format", "Format_RGBA8888")
+_GRAYSCALE8 = qt.enum(QtGui.QImage, "Format", "Format_Grayscale8")
 _SMOOTH_PIXMAPS = qt.enum(QtGui.QPainter, "RenderHint", "SmoothPixmapTransform")
 _BASE_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Base")
 _WINDOW_ROLE = qt.enum(QtGui.QPalette, "ColorRole", "Window")
@@ -922,15 +923,28 @@ def _make_default(button):
     button.setDefault(True)
 
 
-def _click_on_key(window, name, button, tip):
+def _click_on_key(window, name, button, tip, selection_first=False):
     """Have the key ``SHORTCUTS[name]`` click *button* (or toggle a check
     box) while *window* is active, and give the button the tooltip *tip*
     below that key.  A shortcut of the window, not of the button: a button
     has one shortcut only, and that is the underlined letter of its text.
-    (animateClick does nothing while the button is disabled.)"""
+    (animateClick does nothing while the button is disabled.)
+
+    With *selection_first* (a key that copies), a label with text selected
+    that has the keyboard focus copies that text instead: a text field
+    claims the key for itself, a label does not."""
     shortcut = SHORTCUTS[name]
     key = qt.QShortcut(QtGui.QKeySequence(shortcut), window)
-    key.activated.connect(button.animateClick)
+    if selection_first:
+        def activated():
+            focus = QtWidgets.QApplication.focusWidget()
+            if isinstance(focus, QtWidgets.QLabel) and focus.hasSelectedText():
+                QtWidgets.QApplication.clipboard().setText(focus.selectedText())
+            else:
+                button.animateClick()
+        key.activated.connect(activated)
+    else:
+        key.activated.connect(button.animateClick)
     button.setToolTip(shortcut + u"\n" + tip)
 
 
@@ -1194,6 +1208,35 @@ def _picture_group(tip):
     column.addWidget(_Separator(TIP_LINE_COLOR, PICTURE_BACKGROUND))
     column.addWidget(tip)
     return group, canvas_place
+
+
+class _PathField(QtWidgets.QLineEdit):
+    """The path of the image, with the button that opens another image (its
+    *button*) inside it at its right end, within its frame.  The text stops
+    short of the button."""
+
+    def __init__(self, button):
+        super(_PathField, self).__init__()
+        self.button = button
+        button.setParent(self)
+        # (A child takes the cursor of its parent, the text cursor here.)
+        button.setCursor(QtGui.QCursor(qt.qt_enum("CursorShape", "ArrowCursor")))
+
+    def resizeEvent(self, event):
+        super(_PathField, self).resizeEvent(event)
+        self._place_button()
+
+    def changeEvent(self, event):
+        super(_PathField, self).changeEvent(event)
+        self._place_button()                # (another font or style: another size)
+
+    def _place_button(self):
+        frame = self.style().pixelMetric(
+            qt.enum(QtWidgets.QStyle, "PixelMetric", "PM_DefaultFrameWidth"), None, self)
+        width = self.button.sizeHint().width()
+        height = max(0, self.height() - 2 * frame)
+        self.button.setGeometry(self.width() - frame - width, frame, width, height)
+        self.setTextMargins(0, 0, width, 0)
 
 
 def _looks_read_only(box):
@@ -1599,7 +1642,13 @@ class QtView(View):
         controls = QtWidgets.QHBoxLayout()
         controls.setSpacing(CONTROL_SPACING)
         self._layout.addLayout(controls)
-        self._path = QtWidgets.QLineEdit()
+        # The button that opens an image is inside the field, at its right.
+        self._open = QtWidgets.QToolButton()
+        self._open.setText(LABELS["open"])
+        self._open.clicked.connect(lambda checked=False: controller.open_dialog())
+        _click_on_key(self.window, "open", self._open,
+                      u"Open a micrograph; files can also be dropped here")
+        self._path = _PathField(self._open)
         # Wide enough to be of use in the smallest window (this is what
         # sets the minimum width of the window).
         self._path.setMinimumWidth(PATH_MINIMUM_WIDTH)
@@ -1613,12 +1662,13 @@ class QtView(View):
         # text cursor says so.
         _looks_read_only(self._path)
         controls.addWidget(self._path, 1)
-        self._open = self._button(controls, "open", controller.open_dialog,
-                                  u"Open a micrograph; files can also be dropped here")
         self._full = self._button(controls, "full", controller.reset_roi,
                                   u"Select everything that is displayed as the region to analyze\n"
                                   u"A click with the middle mouse button on the image does the "
                                   u"same")
+        self._copy = self._button(controls, "copy", controller.copy_region,
+                                  u"Copy the image in the region to the clipboard",
+                                  selection_first=True)
         self._calibrate = self._button(controls, "calibrate", controller.calibrate_dialog,
                                        u"Check or change where the annotation panel is "
                                        u"cut off and the pixel size")
@@ -1748,12 +1798,13 @@ class QtView(View):
             self.controller.ui_mode_changed(dark)
 
     # -- construction helpers ----------------------------------------------
-    def _button(self, layout, name, callback, tip):
-        """A push button ``LABELS[name]`` with the key ``SHORTCUTS[name]``."""
+    def _button(self, layout, name, callback, tip, selection_first=False):
+        """A push button ``LABELS[name]`` with the key ``SHORTCUTS[name]``
+        (*selection_first*: see :func:`_click_on_key`)."""
         button = QtWidgets.QPushButton(LABELS[name])
         # ``clicked`` passes a "checked" flag, which the callbacks do not take.
         button.clicked.connect(lambda checked=False: callback())
-        _click_on_key(self.window, name, button, tip)
+        _click_on_key(self.window, name, button, tip, selection_first)
         if layout is not None:
             layout.addWidget(button)
         return button
@@ -1885,7 +1936,7 @@ class QtView(View):
 
     # -- controls ------------------------------------------------------------
     def set_image_loaded(self, loaded):
-        for widget in (self._full, self._calibrate, self._contrast, self._analyze):
+        for widget in (self._full, self._copy, self._calibrate, self._contrast, self._analyze):
             widget.setEnabled(bool(loaded))
 
     def set_auto_contrast(self, enabled):
@@ -1924,21 +1975,27 @@ class QtView(View):
         dialog.deleteLater()
         return chosen
 
-    def show_error(self, title, message, on_result=False):
+    def show_message(self, title, message, on_result=False, warning=True):
         # Shown window-modal instead of with exec(): the box blocks the window
         # but does not start a nested event loop.  (Note for testing: with
         # Qt 5, showing a QMessageBox crashes the *off-screen* platform.)
-        # It belongs to the window the problem arose in.
+        # It belongs to the window the message arose in.
         parent = self._result_window if on_result and self._result_window is not None \
             else self.window
         box = QtWidgets.QMessageBox(parent)
-        box.setIcon(_WARNING_ICON)
+        box.setIcon(_WARNING_ICON if warning else _INFORMATION_ICON)
         box.setWindowTitle(title)
         box.setText(message)
         box.setAttribute(qt.qt_enum("WidgetAttribute", "WA_DeleteOnClose"))
         box.setWindowModality(qt.qt_enum("WindowModality", "WindowModal"))
         self._message = box
         box.show()
+
+    def copy_picture(self, picture):
+        rows, columns = picture.shape
+        # (A copy: the image must not depend on the bytes, which go.)
+        image = QtGui.QImage(picture.tobytes(), columns, rows, columns, _GRAYSCALE8).copy()
+        QtWidgets.QApplication.clipboard().setImage(image)
 
     def _exec_dialog(self, dialog):
         """Run a modal dialog; True if it was accepted.  (Tests replace this

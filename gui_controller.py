@@ -419,7 +419,7 @@ class Controller(object):
         try:
             image, layout, scale = self._load(path)
         except (ImageLoadError, ValueError, OSError, MemoryError) as error:
-            self.view.show_error(u"Open Image", u"%s" % error)
+            self.view.show_message(u"Open Image", u"%s" % error)
             return False
         self.image, self.layout, self.calibration = image, layout, scale
         self._detected = layout
@@ -836,6 +836,65 @@ class Controller(object):
             self.panel.reset_roi()
             self._show_readout()
 
+    @_busily
+    def copy_region(self):
+        """Copy the selected region to the clipboard as an 8-bit gray
+        picture, one pixel for each of the micrograph, upright as
+        :func:`roi.extract` cuts it out (its top side as the first row), and
+        say so in a box.
+
+        It is the region as the analysis corrected it if that is what the
+        image shows over the region (see :meth:`_show_region_image`), else
+        the region as it is, with the levels of the file (0 ... its maximum
+        level as black ... white, not those of Auto contrast).
+
+        Returns
+        -------
+        ndarray of uint8 or None
+            The picture copied; None without an image or if the region
+            cannot be cut out.
+        """
+        if self.gray is None or self.panel.roi is None:
+            return None
+        rect = self.panel.roi
+        self._show_stale()                      # (whether the result is still of this region)
+        analyzed = self.result is not None and not self._stale
+        picture = None
+        if analyzed and self._shows_processed(self.result):
+            entry = self._region_images.get(_corrections(self.result))
+            if entry is not None:
+                picture = entry[0]
+        processed = picture is not None
+        if not processed:
+            try:
+                # (A freely turned region analyzed is at hand, see
+                # _analyzed_pixels; any other one is cut out.)
+                pixels = self._analyzed_pixels() if analyzed else None
+                if pixels is None:
+                    pixels = roi.extract(self.micrograph, self._absolute(rect))
+            except ValueError as error:
+                self.view.show_message(u"Copy Region", u"%s" % error)
+                return None
+            picture = display.apply_limits(pixels, *display.native_limits(self.image.max_level))
+            del pixels
+        self.view.copy_picture(picture)
+        rows, columns = picture.shape
+        size = u"%d\u00d7%d px" % (columns, rows)
+        scale = self.calibration
+        if scale.is_calibrated:
+            (value,), unit = units.format_compact([scale.nm_per_pixel])
+            size += u" at %s %s/px" % (value, unit)
+        if processed:
+            flat_field, noise_floor = _corrections(self.result)
+            names = [name for name, done in ((u"high-pass filter", flat_field),
+                                             (u"spectral subtraction", noise_floor)) if done]
+            kind = u"a processed image (%s)" % u"; ".join(names)
+        else:
+            kind = u"an unprocessed image"
+        self.view.show_message(u"Copy Region", u"Copied the region to clipboard (%s)\nas %s."
+                               % (size, kind), warning=False)
+        return picture
+
     def analyze(self):
         """Analyse the selected region and show the result.
 
@@ -1134,7 +1193,7 @@ class Controller(object):
         self.show_legend = bool(enabled)
         self._show_result()
         if not self.show_legend:
-            self.view.show_error(u"Show Legend", LEGEND_OFF_WARNING, on_result=True)
+            self.view.show_message(u"Show Legend", LEGEND_OFF_WARNING, on_result=True)
 
     def set_full_range(self, enabled):
         """Show the whole 2-D spectrum and the whole azimuthal profile (all
@@ -1165,8 +1224,9 @@ class Controller(object):
             self.font = previous
             plotting.use_font(previous)
             self._show_result()
-            self.view.show_error(u"Graph Font Family", u"The font %s cannot be used: %s" % (family, error),
-                                 on_result=True)
+            self.view.show_message(u"Graph Font Family",
+                                   u"The font %s cannot be used: %s" % (family, error),
+                                   on_result=True)
             return False
         return True
 
@@ -1235,7 +1295,7 @@ class Controller(object):
                 spectrum.write_table(self._shown_result(), path, u"\t" if tabs else u",",
                                      title=self._result_context[4])    # the full path of the image
         except (ValueError, OSError) as error:
-            self.view.show_error(title, u"%s" % error, on_result=True)
+            self.view.show_message(title, u"%s" % error, on_result=True)
             return None
         finally:
             self.panel.restore_cursor()
