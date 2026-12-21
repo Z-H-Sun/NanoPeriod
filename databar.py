@@ -169,8 +169,9 @@ class Layout(object):
             return "with %s panel" % places[0]
         return "with %s and %s panels" % (", ".join(places[:-1]), places[-1])
 
-    def describe(self):
-        """One-line description of what was cropped, for the user interface."""
+    def describe(self, ascii=False):
+        """One-line description of what was cropped, for the user interface;
+        with *ascii* in plain ASCII (for the console)."""
         if not self.panels:
             return "no annotation panel found; whole frame used"
         height, width = self.shape
@@ -180,11 +181,13 @@ class Layout(object):
             if r.width >= r.height:
                 centre = 0.5 * (r.y0 + r.y1) / height
                 where = "bottom" if centre > 0.6 else ("top" if centre < 0.4 else "middle")
-                parts.append("%s panel (rows %d\u2013%d)" % (where, r.y0, r.y1 - 1))
+                parts.append((u"%s panel (rows %d-%d)" if ascii else u"%s panel (rows %d\u2013%d)")
+                             % (where, r.y0, r.y1 - 1))
             else:
                 centre = 0.5 * (r.x0 + r.x1) / width
                 where = "right" if centre > 0.6 else ("left" if centre < 0.4 else "middle")
-                parts.append("%s panel (columns %d\u2013%d)" % (where, r.x0, r.x1 - 1))
+                parts.append((u"%s panel (columns %d-%d)" if ascii
+                              else u"%s panel (columns %d\u2013%d)") % (where, r.x0, r.x1 - 1))
         return "; ".join(parts)
 
     def __repr__(self):
@@ -194,6 +197,40 @@ class Layout(object):
 # ---------------------------------------------------------------------------
 # Flat mask
 # ---------------------------------------------------------------------------
+#: The sides of the frame a panel can be cut off from (:func:`cropped_layout`).
+CROP_SIDES = ("top", "bottom", "left", "right")
+
+
+def cropped_layout(codes, side, size):
+    """A layout with *size* rows or columns cut off at *side* (one of
+    :data:`CROP_SIDES`) of the frame as its panel, as the calibration dialog
+    makes one; for *size* 0 the whole frame, without a panel.
+
+    Raises :class:`ValueError` if *size* leaves nothing of the frame.
+    """
+    height, width = codes.shape[:2]
+    if side not in CROP_SIDES:
+        raise ValueError("Unknown side %r; one of %s." % (side, ", ".join(CROP_SIDES)))
+    across = side in ("top", "bottom")
+    limit = height if across else width
+    if not 0 <= size < limit:
+        raise ValueError("Cannot crop %d %s from the %s of a %d x %d px image."
+                         % (size, "rows" if across else "columns", side, width, height))
+    if side == "top":
+        panel, content = Rect(0, 0, width, size), Rect(0, size, width, height)
+    elif side == "bottom":
+        panel, content = Rect(0, height - size, width, height), Rect(0, 0, width, height - size)
+    elif side == "left":
+        panel, content = Rect(0, 0, size, height), Rect(size, 0, width, height)
+    else:
+        panel, content = Rect(width - size, 0, width, height), Rect(0, 0, width - size, height)
+    panels = []
+    if size:
+        values, counts = np.unique(codes[panel.slices], return_counts=True)
+        panels.append(DataBar(panel, values[np.argmax(counts)], 1.0))
+    return Layout((height, width), panels, content)
+
+
 def run_lengths(codes):
     """Length of the horizontal run of identical values each pixel belongs to.
 

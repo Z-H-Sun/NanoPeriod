@@ -135,6 +135,7 @@ import math
 import numpy as np
 from scipy import ndimage, optimize, signal
 
+import display
 import units
 from compat import dct2, fft, irfft2, rfft2, rfftfreq
 
@@ -227,7 +228,19 @@ _FWHM_PER_SIGMA = 2.0 * math.sqrt(2.0 * math.log(2.0))
 
 
 class AnalysisError(ValueError):
-    """The region cannot be analysed (too small, no peak, fit failed)."""
+    """The region cannot be analysed (too small, no peak, fit failed).
+
+    The message may come with the same in plain ASCII as a second argument
+    (:attr:`plain`, for the console).
+    """
+
+    def __str__(self):
+        return u"%s" % self.args[0] if self.args else u""
+
+    @property
+    def plain(self):
+        """The message in plain ASCII (the message itself if it has no other)."""
+        return self.args[1] if len(self.args) > 1 else str(self)
 
 
 class Peak(object):
@@ -456,7 +469,8 @@ def power_spectrum(region):
     """
     region = np.asarray(region)
     if region.ndim != 2 or min(region.shape) < MIN_SIDE:
-        raise AnalysisError(u"The region must be at least %d\u00d7%d pixels." % (MIN_SIDE, MIN_SIDE))
+        raise AnalysisError(u"The region must be at least %d\u00d7%d pixels." % (MIN_SIDE, MIN_SIDE),
+                            u"The region must be at least %d x %d pixels." % (MIN_SIDE, MIN_SIDE))
     height, width = region.shape
     # The window is the product of two 1-D ones, so its sums follow from
     # theirs; no full-size temporary arrays beyond what is needed.
@@ -1334,6 +1348,16 @@ class SpectrumResult(object):
         first_pass = self.first_pass.remodeled(model) if self.first_pass else None
         return self._replace(fit=fit, problem=problem, model=model, first_pass=first_pass)
 
+    def peak_index(self, number):
+        """The index into :attr:`peaks` of the peak numbered *number*: 0 for
+        the primary peak, 1, 2, ... for the others in order of frequency
+        (as the notes list them); None if there is no such peak."""
+        if self.primary is None or number < 0:
+            return None
+        order = [self.primary] + [index for index in range(len(self.peaks))
+                                  if index != self.primary]
+        return order[number] if number < len(order) else None
+
     def with_peak(self, index):
         """The same analysis with the peak *index* (into :attr:`peaks`)
         fitted instead of the one fitted now: the fit and, if
@@ -1424,25 +1448,30 @@ class SpectrumResult(object):
         plain = self.first_pass or self
         return plain.profile if plain.noise_floor is None else plain.profile + plain.floor_values
 
-    def corrections(self):
+    def corrections(self, ascii=False):
         """What was done to the region and the profile beyond the plain
         analysis, as two texts in the unit of the result: ``(background,
         noise)``, the flat field (with the peaks it made ignored and a fit
-        window it cut short) and the noise floor."""
-        unit, per_pixel = self.length_unit
+        window it cut short) and the noise floor.  With *ascii* in plain
+        ASCII (for the console)."""
+        unit, per_pixel = self._length_unit(ascii)
         if self.filter_off:
             filtered = u"Gaussian high-pass filter off"
         elif self.flat_field is None:
             filtered = u"no filter (no peak in a first pass to set the blur)"
         else:
-            filtered = u"Gaussian high-pass filter, \u03c3 = %s %s" % (
-                units.format_number(self.flat_field * per_pixel, 3), unit)
+            blur = units.format_number(self.flat_field * per_pixel, 3)
+            filtered = (u"Gaussian high-pass filter, sigma = %s %s" if ascii
+                        else u"Gaussian high-pass filter, \u03c3 = %s %s") % (blur, unit)
             if self.ignored_peaks:
-                filtered += u"; %d peak%s below 1/\u03c3 ignored" % (
+                filtered += (u"; %d peak%s below 1/sigma ignored" if ascii
+                             else u"; %d peak%s below 1/\u03c3 ignored") % (
                     self.ignored_peaks, "" if self.ignored_peaks == 1 else "s")
             if self.fit is not None and self.fit.cut:
-                filtered += u"; fit window cut at %s/\u03c3" % PASSBAND_EDGE
-        above = u"%s %s\u207b\u00b9" % (units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3), unit)
+                filtered += (u"; fit window cut at %s/sigma" if ascii
+                             else u"; fit window cut at %s/\u03c3") % PASSBAND_EDGE
+        frequency = units.format_number(NOISE_FLOOR_FREQUENCY / per_pixel, 3)
+        above = (u"%s 1/%s" if ascii else u"%s %s\u207b\u00b9") % (frequency, unit)
         if self.subtraction_off:
             noise = u"spectral subtraction off"
         elif self.noise_floor is None:
@@ -1532,16 +1561,17 @@ class SpectrumResult(object):
         without a fit)."""
         return self.spacing_sd_px * self.length_unit[1] if self.fit is not None else None
 
-    def summary(self):
+    def summary(self, ascii=False):
         """Result in one line, e.g. ``"Spacing 29.99 nm, SD 5.93 nm (20%)"``;
-        without a fit ``"No result: "`` and why (:attr:`problem`).
+        without a fit ``"No result: "`` and why (:attr:`problem`).  With
+        *ascii* the unit in plain ASCII (``"um"``, for the console).
 
         The spacing is given with four significant digits and the standard
         deviation with the same number of decimals.
         """
         if self.fit is None:
             return u"No result: " + (self.problem or u"No fit.")
-        label = self.length_unit[0]
+        label = self._length_unit(ascii)[0]
         decimals = max(0, 3 - int(math.floor(math.log10(abs(self.spacing)))))
         return u"Spacing %.*f %s, SD %.*f %s (%.0f%%)" % (
             decimals, self.spacing, label, decimals, self.spacing_sd, label,
@@ -1838,7 +1868,7 @@ def corrected_region(region, result):
     """
     region = np.asarray(region)
     if region.shape != result.shape:
-        raise ValueError("The region (%d x %d px) is not the one analyzed (%d x %d px)."
+        raise ValueError(u"The region (%d\u00d7%d px) is not the one analyzed (%d\u00d7%d px)."
                          % (region.shape[1], region.shape[0], result.shape[1], result.shape[0]))
     if result.flat_field is None:
         data = region.astype(np.float32)        # (a copy)
@@ -1939,9 +1969,10 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
     remarks : sequence of str
         Further lines for the head of the file, e.g. the analyzed region.
 
-    The table itself is plain ASCII (``um`` for micrometers), so it opens
-    correctly whatever encoding a program assumes.  The file is UTF-8, which
-    only matters for a *title* or *remarks* with other characters.
+    The file is plain ASCII (``um`` for micrometers), so it opens correctly
+    whatever encoding a program assumes: a *title* or *remarks* with other
+    characters (a file name) have them written as escapes such as
+    ``\\u00e9``.
     """
     unit, per_pixel = result.ascii_length_unit
     fit = result.fit
@@ -2039,9 +2070,15 @@ def write_table(result, path, delimiter=",", title=None, remarks=()):
         row.append(number(float(fit(frequency))) if inside else u"")
         row.append(number(float(fit.background(frequency))) if inside else u"")
         lines.append(delimiter.join(row))
-    with io.open(path, "w", encoding="utf-8", newline="") as stream:
+    with io.open(path, "w", encoding="ascii", errors="backslashreplace", newline="") as stream:
         stream.write(u"\n".join(lines) + u"\n")
 
+
+
+def corrected_picture(region, result):
+    """:func:`corrected_region` in 8 bits (:func:`display.to_uint8`), as the
+    main window shows it over the region and Copy region copies it."""
+    return display.to_uint8(corrected_region(region, result))
 
 
 def write_spectrum(result, path):

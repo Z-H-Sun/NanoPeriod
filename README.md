@@ -26,6 +26,7 @@ python NanoPeriod.py                   # start the program
 python NanoPeriod.py image.tif         # ... with an image
 python NanoPeriod.py --no-gui a.tif b.tif          # no window: print the results
 python NanoPeriod.py --no-gui a.tif --figure a.png # ... and save the figure
+python NanoPeriod.py --no-gui *.tif --save-1d "out/%s.csv"   # a table for each image
 python NanoPeriod.py --help
 ```
 
@@ -338,15 +339,19 @@ result window to begin with, and apply to `--no-gui` with `--figure` as well:
 | Option | Menu | Meaning |
 |---|---|---|
 | `--filter`, `--no-subtraction` | Processing | switch the high-pass filter on; switch the spectral subtraction off |
-| `--no-processed` | Processing | do not show the processed image within the analyzed region in the main window ("Show processed" off; no effect with `--no-gui`) |
+| `--no-processed` | Processing | do not show the processed image within the analyzed region in the main window ("Show processed" off); with `--no-gui`, `--save-region` saves the region unprocessed |
+| `--no-overview` | N/A | do not show where a zoomed view lies in the whole micrograph at the top left of the image in the main window (no effect with `--no-gui`) |
 | `--weighting N` | Fitting | fit the peak to k^N I(k), N = 0 to 3, 1 by default |
 | `--paracrystal` | Fitting | fit Hosemann's paracrystal model instead of a Gaussian |
+| `--peak N` | N/A | fit peak #N, as a click on its marker does: #0 is the primary peak (the default), #1, #2, ... the others in order of frequency; if there is no such peak, the primary one is fitted, and a note says so (with the window: with `--analyze`, in the status line) |
 | `--logscale xy\|y\|none` | Scale | which axes of the profile are logarithmic: both, power only (default), none |
 | `--pixel` | Scale | results and the sizes in the main window in pixels ("Physical unit" off in both); an image then never opens the calibration dialog by itself |
 | `--ui-mode light\|dark` | N/A | light or dark windows, with the Qt 5 or Qt 6 interface only; by default as the system is set up, with Qt 6 also following a change while the program runs (see below) |
 | `--plot-mode light\|dark` | Theme | color scheme of the plots; by default as the windows are drawn, following a change of their mode (light with `--no-gui`) |
 | `--colormap NAME` | Theme | colors of the spectrum, case-sensitive (see below); default `Default` |
+| `--fit-color COLOR` | Theme | color of what the fit draws ("Fitted line..."), anything Matplotlib takes: `#3366cc`, `tab:green`, ... |
 | `--no-grid`, `--no-legend` | Graph | no grid lines in the profile; no legends |
+| `--full-range` | Graph | the whole spectrum and profile instead of the neighborhood of the peak ("Full range" on) |
 | `--font NAME` | Graph | font family of the plots, upper or lower case alike; an unknown name falls back to the default font |
 
 For `--colormap`, a capitalized preset (`Default`, `Grayscale`, `Viridis`,
@@ -357,6 +362,39 @@ Default in Light and in Dark), `grayscale` (that is,
 ...). Only the first letter of a preset tells the two apart: `--plot-mode
 light --colormap Viridis` is `viridis_r`, while `--colormap viridis` is
 `viridis` in either mode. An unknown name falls back to `Default`.
+
+How an image is cut and which region is analyzed can be given too, for
+`--no-gui` and the window alike (coordinates in pixels of the file, as an
+image viewer such as ImageJ shows them):
+
+| Option | Meaning |
+|---|---|
+| `--crop SIDE:N` | cut N rows or columns off one side (`top`, `bottom`, `left` or `right`) as the annotation panel, instead of looking for the panel (as the border line of the calibration dialog does) |
+| `--no-crop` | keep the whole frame ("Crop" off in the calibration dialog) |
+| `--scalebar X,Y,W,H` | look for the scalebar in this rectangle instead of in the panel, e.g. a bar drawn over the image |
+| `--roi X,Y,W,H[,ANGLE]` | the region to analyze, turned by ANGLE degrees (clockwise, as the window shows angles) about its center; with the window, the region selected at the start (analyzed with `--analyze`) |
+
+`--no-gui` prints, once, what is fitted and how (e.g. `Fit: Gaussian to kI(k)
+for the primary peak; high-pass filter off; spectral subtraction
+on`), and then a block for each image, separated by blank lines. All of it is
+plain ASCII (`um`, `1/nm`, `sigma`), so it reads the same whatever the
+console or a file it is redirected to expects; a character of a file name that
+the console cannot show is written as an escape such as `\u00e9`. The table
+of `--save-1d` is plain ASCII in the same way. With `--no-gui` it can save:
+
+| Option | Saves |
+|---|---|
+| `--figure FILE` | the whole result figure (`.png`, `.svg`, ...) |
+| `--save-1d FILE` | the profile, as Save 1D... does: a table (`.csv`, `.tsv`) or a plot (`.png`, `.svg`) |
+| `--save-2d FILE` | the spectrum, as Save 2D... does: all of it with its axes (`.npz`) or a plot (`.png`, `.svg`) |
+| `--save-region FILE` | the region analyzed, as Copy region copies it: an 8-bit `.png`, upright, processed if a correction was applied (unless `--no-processed`) |
+| `--dpi N` | the resolution of pictures, also of the spectrum inside an SVG file (default 300; 150 for `--figure`) |
+| `--svg-outlines` | letters as shapes in SVG files |
+
+With several images, each file name must contain `%s`, which stands for the
+name of each image without its extension (`--save-1d "out/%s.csv"`);
+otherwise every image would overwrite the file of the one before, and the
+program stops at once. A percent sign in a file name is written `%%`.
 
 The UI mode (`--ui-mode`) is a feature of the Qt interface, with Qt 5 or 6:
 

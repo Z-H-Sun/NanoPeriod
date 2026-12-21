@@ -201,6 +201,10 @@ def test_flat_field_ignores_the_hump_it_makes():
     assert result.fit.center == pytest.approx(0.05, rel=0.02)
     assert result.ignored_peaks >= 1 and all(p.frequency >= 0.025 for p in result.peaks)
     assert u"; 1 peak below 1/\u03c3 ignored" in result.corrections()[0]
+    # In plain ASCII for the console.
+    filtered, noise = result.corrections(ascii=True)
+    assert u"; 1 peak below 1/sigma ignored" in filtered and u", sigma = " in filtered
+    assert u" 1/px" in noise and all(ord(c) < 128 for c in filtered + noise)
     # A broad peak: the window stops at the passband instead of 2.5 FWHM down.
     broad = synthetic.ring_texture((500, 600), 0.06, 0.016, seed=13, noise_sigma=3.0, slow=30.0)
     wide = spectrum.analyze(broad)
@@ -208,6 +212,7 @@ def test_flat_field_ignores_the_hump_it_makes():
     assert wide.fit.cut and wide.frequency[wide.fit.first] >= limit
     assert wide.frequency[wide.fit.first - 1] < limit
     assert wide.corrections()[0].endswith(u"; fit window cut at 0.5/\u03c3")
+    assert wide.corrections(ascii=True)[0].endswith(u"; fit window cut at 0.5/sigma")
     assert wide.reweighted(1).fit.first >= wide.fit.first          # (also when refitted)
 
 
@@ -434,6 +439,11 @@ def test_harmonics_fundamental_is_primary():
     assert strongest.frequency == pytest.approx(2 * fundamental, rel=0.02)
     assert any("further peak" in note for note in result.notes)
     assert any("resolution" in note for note in result.notes)            # perfectly sharp lines
+    # Peak numbers (--peak): #0 the primary peak, then the others by frequency.
+    others = [index for index in range(len(result.peaks)) if index != result.primary]
+    assert result.peak_index(0) == result.primary
+    assert [result.peak_index(n) for n in range(1, len(result.peaks))] == others
+    assert result.peak_index(len(result.peaks)) is None and result.peak_index(-1) is None
 
 
 def test_interference_spike_is_not_the_primary_peak():
@@ -643,6 +653,11 @@ def test_table_head_of_either_model(tmp_path):
                                                u"Parameters:"]
         assert head[start].endswith(u" 1/nm")
         assert not any(u"," in line for line in head), [line for line in head if u"," in line]
+    # Plain ASCII, whatever the title: other characters as escapes.
+    spectrum.write_table(gaussian, path, title=u"C:\\data\\sample_\u0151.tif")
+    raw = open(path, "rb").read()
+    assert all(byte < 128 for byte in bytearray(raw))
+    assert b"# Image: C:\\data\\sample_\\u0151.tif\n" in raw
 
 
 def test_weighting_refits_the_same_peak():

@@ -230,7 +230,7 @@ def _region_picture(pixels, result):
     """The analyzed region (*pixels*) as the analysis of *result* corrected
     it, in 8 bits, and its auto-contrast limits (see
     ``Controller._show_region_image``)."""
-    picture = display.to_uint8(spectrum.corrected_region(pixels, result))
+    picture = spectrum.corrected_picture(pixels, result)
     return picture, display.auto_contrast_limits(picture)
 
 
@@ -357,6 +357,13 @@ class Controller(object):
         self.flat_field = False
         self.spectral_subtraction = True
         self.show_processed = True
+        # Whether a zoomed view shows where it lies in the whole (--no-overview).
+        self.overview = True
+        # How an image is cropped: None to detect the panel, else (side, rows
+        # or columns) for databar.cropped_layout (--crop, --no-crop); and
+        # where its scalebar is looked for, None for the panels (--scalebar).
+        self.crop = None
+        self.scalebar_region = None
         # The analyses of the last region, with the filter (True) and without
         # (False), as far as made: switching the filter shows the other one,
         # made the first time it is needed (see _switch_result).
@@ -466,13 +473,17 @@ class Controller(object):
         """
         outcome = {}
         user_nm_per_pixel = self.user_nm_per_pixel
+        crop, bar_region = self.crop, self.scalebar_region
 
         def work():
             try:
                 image = SEMImage.load(path)
-                layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
-                outcome["result"] = (image, layout,
-                                     calibration.calibrate(image, layout, user_nm_per_pixel))
+                if crop is None:
+                    layout = databar.analyze_layout(image.codes, image.gray, image.max_level)
+                else:
+                    layout = databar.cropped_layout(image.codes, *crop)
+                outcome["result"] = (image, layout, calibration.calibrate(
+                    image, layout, user_nm_per_pixel, bar_region))
             except BaseException as error:              # handed over to this thread
                 outcome["error"] = error
 
@@ -831,6 +842,28 @@ class Controller(object):
             self._show_result(front=False)
         self._show_stale()
 
+    def select_region(self, rect):
+        """Select *rect*, a :class:`roi.RotatedRect` in pixels of the file
+        (as ``--roi`` gives it), as the region, with the whole micrograph
+        shown.  False (and nothing changed) without an image or if it does
+        not lie inside the micrograph."""
+        if self.gray is None:
+            return False
+        content = self.layout.content
+        region = roi.RotatedRect(rect.cx - content.x0, rect.cy - content.y0, rect.width,
+                                 rect.height, rect.angle)
+        if not region.inside(self.micrograph.shape):
+            return False
+        if self.viewport is not None:
+            self.zoom(None)
+        self.panel.set_roi(region)
+        self._show_readout()
+        return True
+
+    def say(self, message):
+        """Show *message* in the status line (as a result or a failure is)."""
+        self._set_status(message)
+
     def reset_roi(self):
         """Select everything that is displayed (the whole viewport) again."""
         if self.gray is not None:
@@ -1046,6 +1079,14 @@ class Controller(object):
         self._show_region_image()
         self.view.set_processing_options(self.flat_field, self.spectral_subtraction,
                                          self.show_processed)
+
+    def set_overview(self, enabled):
+        """Show where a zoomed view lies in the whole micrograph, at the top
+        left of the image (``ImagePanel.show_overview``), or not."""
+        self.overview = bool(enabled)
+        if self.gray is not None:
+            self.panel.show_overview(self.micrograph.shape,
+                                     self.viewport if self.overview else None)
 
     def _shows_processed(self, result):
         """Whether the region as the analysis of *result* corrected it is to
@@ -1443,7 +1484,7 @@ class Controller(object):
             gray = roi.extract(self.micrograph, self.viewport)
         self.gray = gray
         self.panel.show_image(gray, self._display_limits(), quick)
-        self.panel.show_overview(self.micrograph.shape, self.viewport)
+        self.panel.show_overview(self.micrograph.shape, self.viewport if self.overview else None)
         self._show_readout()
         self._set_status(self._result_line())
 

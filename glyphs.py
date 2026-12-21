@@ -378,6 +378,13 @@ class LabelReading(object):
         self.similarity = float(similarity)
 
     @property
+    def ascii_text(self):
+        """:attr:`text` in plain ASCII, the unit as :data:`units.UNIT_TO_NM`
+        spells it (``"1 um"``)."""
+        number, unit = self.text.rsplit(u" ", 1)
+        return u"%s %s" % (number, units.normalize_unit(unit))
+
+    @property
     def confident(self):
         """True if the reading is good enough to be used without asking."""
         return self.probability >= MIN_PROBABILITY and self.similarity >= MIN_SIMILARITY

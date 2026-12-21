@@ -54,6 +54,28 @@ def test_format_length_picks_a_handy_unit():
     assert units.format_number(0.017275, 4) == "0.01728" or units.format_number(0.017275, 4) == "0.01727"
 
 
+def test_console_texts_are_plain_ascii():
+    """Each text the console shows has a plain ASCII form: micrometers as
+    um, the en dash of a range as a hyphen, the multiplication sign as x."""
+    assert units.format_length(1905.0, ascii=True) == "1.905 um"
+    tag = synthetic.zeiss_tag(5.824988e-9, None, "5.825 nm", store=(1024, 768))
+    found = metadata.pixel_size_from_metadata({metadata.TAG_CZ_SEM: tag}, (384, 512))
+    # (The stored resolution differs from the file: a note with the sizes.)
+    assert any(u"1024\u00d7768 px" in note for note in found.notes)
+    assert any(u"1024 x 768 px" in note for note in found.ascii_notes)
+    assert len(found.notes) == len(found.ascii_notes)
+    scale = calibration.Calibration(1905.0, calibration.SOURCE_METADATA, found.detail,
+                                    [(calibration.NOTE, note) for note in found.notes], None,
+                                    found.ascii_detail,
+                                    [(calibration.NOTE, note) for note in found.ascii_notes])
+    assert scale.describe().startswith(u"1.905 \u00b5m/px") and u"\u00d7" in scale.describe()
+    plain = scale.describe(ascii=True) + u"".join(note for title, note in scale.ascii_notes)
+    assert plain.startswith(u"1.905 um/px") and all(ord(c) < 128 for c in plain)
+    # Without other forms, the ASCII ones are the texts themselves.
+    simple = calibration.Calibration(2.0, calibration.SOURCE_USER, u"entered by the user")
+    assert simple.describe(ascii=True) == simple.describe() == u"2 nm/px (entered by the user)"
+
+
 def test_scalebar_length_is_a_round_number_that_fits():
     """1 to 5 times a power of ten, as long as fits, in the largest unit in
     which it is at least 1 (else the smallest); long numbers as 1E-5."""
@@ -113,6 +135,10 @@ def test_zeiss_without_image_pixel_size_rescales_pixel_size():
     found = metadata.pixel_size_from_metadata({metadata.TAG_CZ_SEM: tag}, (384, 512))
     assert found.nm_per_pixel == pytest.approx(11.649976, rel=1e-6)
     assert u"5.825×1024/512 nm" in found.detail
+    assert u"5.825 x 1024/512 nm" in found.ascii_detail               # (for the console)
+    assert [option.ascii_detail for option in found.options] == [
+        u'Zeiss metadata, tag preamble 5.824988 x 1024/512 nm',
+        u'Zeiss metadata, "Pixel Size": 5.825 x 1024/512 nm']
 
 
 def test_zeiss_preamble_only_and_no_preamble():
@@ -215,6 +241,26 @@ def test_panel_that_does_not_reach_the_border():
     layout = databar.analyze_layout(SEMImage.from_array(frame).codes)
     assert [p.rect for p in layout.panels] == [Rect(0, 230, 399, 299)]
     assert layout.content == Rect(0, 0, 400, 230)
+
+
+def test_cropped_layout_cuts_one_side():
+    """--crop SIDE:N: that many rows or columns as the panel; 0 (--no-crop)
+    keeps the whole frame."""
+    micro = synthetic.noise((300, 400), seed=3)
+    codes = SEMImage.from_array(synthetic.compose(micro, synthetic.render_panel(400, 60))).codes
+    expected = {"bottom": (Rect(0, 300, 400, 360), Rect(0, 0, 400, 300)),
+                "top": (Rect(0, 0, 400, 60), Rect(0, 60, 400, 360)),
+                "left": (Rect(0, 0, 60, 360), Rect(60, 0, 400, 360)),
+                "right": (Rect(340, 0, 400, 360), Rect(0, 0, 340, 360))}
+    for side, (panel, content) in expected.items():
+        layout = databar.cropped_layout(codes, side, 60)
+        assert [p.rect for p in layout.panels] == [panel] and layout.content == content, side
+    whole = databar.cropped_layout(codes, "bottom", 0)
+    assert whole.panels == [] and whole.content == Rect(0, 0, 400, 360)
+    with pytest.raises(ValueError):
+        databar.cropped_layout(codes, "bottom", 360)
+    with pytest.raises(ValueError):
+        databar.cropped_layout(codes, "middle", 10)
 
 
 def test_annotation_box_on_the_micrograph_is_not_a_panel():

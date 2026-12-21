@@ -231,7 +231,7 @@ def scalebar_length(longest, units=SCALEBAR_UNITS):
     return u"%s %s" % (number, label), float(u"%dE%d" % (digit, exponent))
 
 
-def format_length(value_nm, digits=4, unit=None):
+def format_length(value_nm, digits=4, unit=None, ascii=False):
     """Format a length given in nanometres, e.g. ``"28.39 nm"`` or ``"1.905 µm"``.
 
     Parameters
@@ -241,9 +241,11 @@ def format_length(value_nm, digits=4, unit=None):
         Significant digits.
     unit : str, optional
         Force a unit instead of choosing one automatically.
+    ascii : bool
+        Label a chosen unit in plain ASCII (``"um"``), see :func:`pick_unit`.
     """
     if unit is None:
-        label, factor = pick_unit(value_nm)
+        label, factor = pick_unit(value_nm, ascii)
     else:
         label, factor = unit, UNIT_TO_NM[normalize_unit(unit)]
     return u"%s %s" % (format_number(value_nm / factor, digits), label)

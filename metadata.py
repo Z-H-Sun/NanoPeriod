@@ -218,7 +218,9 @@ class ZeissMetadata(object):
 #: *kind* ``"precise"`` (at full precision, e.g. Zeiss's tag preamble) or
 #: ``"text"`` (as printed); *name* of the field it comes from (e.g.
 #: ``"Image Pixel Size"``); the value; and the provenance as shown to the user.
-PixelSizeOption = namedtuple("PixelSizeOption", "kind name nm_per_pixel detail")
+#: A pixel size the metadata states; *detail* as :attr:`MetadataPixelSize.detail`,
+#: *ascii_detail* the same in plain ASCII.
+PixelSizeOption = namedtuple("PixelSizeOption", "kind name nm_per_pixel detail ascii_detail")
 
 
 class MetadataPixelSize(object):
@@ -231,20 +233,37 @@ class MetadataPixelSize(object):
         Human-readable provenance, shown to the user.
     notes : list of str
         Warnings, e.g. a mismatch between metadata and image dimensions.
+    ascii_detail, ascii_notes
+        The same in plain ASCII, for the console (by default *detail* and
+        *notes* themselves).
     options : list of PixelSizeOption
         Every pixel size the metadata states, the one chosen
         (*nm_per_pixel*) first.
     """
 
-    def __init__(self, nm_per_pixel, detail, notes=None, options=None):
+    def __init__(self, nm_per_pixel, detail, notes=None, options=None, ascii_detail=None,
+                 ascii_notes=None):
         self.nm_per_pixel = float(nm_per_pixel)
         self.detail = detail
         self.notes = list(notes or [])
+        self.ascii_detail = detail if ascii_detail is None else ascii_detail
+        self.ascii_notes = list(self.notes if ascii_notes is None else ascii_notes)
         self.options = list(options or [PixelSizeOption("text", u"metadata", self.nm_per_pixel,
-                                                        detail)])
+                                                        detail, self.ascii_detail)])
 
     def __repr__(self):
         return "MetadataPixelSize(%.7g nm/px, %r)" % (self.nm_per_pixel, self.detail)
+
+
+def _ascii_unit(unit_text):
+    """A unit as the file writes it, in plain ASCII as :data:`units.UNIT_TO_NM`
+    spells it (``"um"``; ``"A"`` for angstroms); as it is if it is no known
+    unit of length."""
+    try:
+        key = units.normalize_unit(unit_text)
+    except ValueError:
+        return unit_text
+    return u"A" if key == "a" else key
 
 
 def _printed_step_nm(number_text, unit_text):
@@ -301,52 +320,67 @@ def zeiss_pixel_size(texts, shape=None):
         if image is None and frame is None and header_nm is None:
             continue
 
-        notes = []
+        notes = []                          # (text, the same in ASCII)
         # Conversion from the 1024-pixel reference frame to the stored bitmap.
         if shape is not None:
             rescale = ZEISS_REFERENCE_WIDTH / float(shape[1])
         else:
             rescale = 1.0
             if image is None:
-                notes.append(u"The image width is unknown, so the metadata value could not be "
-                             u"converted from SmartSEM's 1024-pixel reference frame.")
-        suffix = u"" if rescale == 1.0 else u"\u00d7%d/%d" % (ZEISS_REFERENCE_WIDTH, shape[1])
+                note = (u"The image width is unknown, so the metadata value could not be "
+                        u"converted from SmartSEM's 1024-pixel reference frame.")
+                notes.append((note, note))
+        if rescale == 1.0:
+            suffix = ascii_suffix = u""
+        else:
+            suffix = u"\u00d7%d/%d" % (ZEISS_REFERENCE_WIDTH, shape[1])
+            ascii_suffix = u" x %d/%d" % (ZEISS_REFERENCE_WIDTH, shape[1])
 
         if image is not None:
             value, number_text, unit_text = image
             step = _printed_step_nm(number_text, unit_text)
             name = u"Image Pixel Size"
             detail = u'Zeiss metadata, "%s": %s %s' % (name, number_text, unit_text)
+            ascii_detail = u'Zeiss metadata, "%s": %s %s' % (name, number_text,
+                                                             _ascii_unit(unit_text))
         elif frame is not None:
             value, number_text, unit_text = frame
             step = _printed_step_nm(number_text, unit_text) * rescale
             value *= rescale
             name = u"Pixel Size"
             detail = u'Zeiss metadata, "%s": %s%s %s' % (name, number_text, suffix, unit_text)
+            ascii_detail = u'Zeiss metadata, "%s": %s%s %s' % (name, number_text, ascii_suffix,
+                                                               _ascii_unit(unit_text))
         else:
             value, step = None, None
-        options = [PixelSizeOption("text", name, value, detail)] if value is not None else []
+        options = [PixelSizeOption("text", name, value, detail, ascii_detail)] \
+            if value is not None else []
 
         if header_nm is not None:
             precise = header_nm * rescale
-            common_text = u"tag preamble %s%s nm" % (units.format_number(header_nm, 7), suffix)
+            number = units.format_number(header_nm, 7)
+            common_text = u"tag preamble %s%s nm" % (number, suffix)
+            ascii_common_text = u"tag preamble %s%s nm" % (number, ascii_suffix)
             preamble = PixelSizeOption("precise", u"tag preamble", precise,
-                                       u"Zeiss metadata, " + common_text)
+                                       u"Zeiss metadata, " + common_text,
+                                       u"Zeiss metadata, " + ascii_common_text)
             if value is None:
-                value, detail = precise, preamble.detail
+                value, detail, ascii_detail = precise, preamble.detail, preamble.ascii_detail
                 options.insert(0, preamble)
             elif abs(precise - value) <= step * (1 + 1e-9):
                 value = precise
                 detail += u"; " + common_text
+                ascii_detail += u"; " + ascii_common_text
                 options.insert(0, preamble)
             else:
-                notes.append(u"The tag preamble implies %s nm/px, which disagrees with the "
-                             u"named value; the named value is used."
-                             % units.format_number(precise, 7))
+                note = (u"The tag preamble implies %s nm/px, which disagrees with the "
+                        u"named value; the named value is used." % units.format_number(precise, 7))
+                notes.append((note, note))
                 options.append(preamble)
 
         notes.extend(_consistency_notes(meta, value, shape))
-        return MetadataPixelSize(value, detail, notes, options)
+        return MetadataPixelSize(value, detail, [note for note, plain in notes], options,
+                                 ascii_detail, [plain for note, plain in notes])
     return None
 
 
@@ -357,29 +391,40 @@ def _angle(text):
 
 
 def _consistency_notes(meta, nm_per_pixel, shape):
-    """Compare the pixel size with other metadata fields; return warnings."""
+    """Compare the pixel size with other metadata fields; return warnings,
+    each as (text, the same in plain ASCII)."""
     notes = []
     tilt = _angle(meta.value("AP_STAGE_AT_T", "Stage at T"))
     correction = (meta.value("DP_TILT_CORRECTION", "Tilt Corrn.") or "").strip().lower()
     if tilt is not None and abs(tilt) >= 1.0 and correction != "on":
-        notes.append(u"The stage was tilted by %s° without tilt correction: distances "
-                     u"across the tilt axis appear shortened in the image, which the pixel "
-                     u"size does not account for." % units.format_number(tilt, 3))
+        angle = units.format_number(tilt, 3)
+        notes.append((u"The stage was tilted by %s° without tilt correction: distances "
+                      u"across the tilt axis appear shortened in the image, which the pixel "
+                      u"size does not account for." % angle,
+                      u"The stage was tilted by %s deg without tilt correction: distances "
+                      u"across the tilt axis appear shortened in the image, which the pixel "
+                      u"size does not account for." % angle))
     if shape is None:
         return notes
     height, width = shape
     stored = meta.store_resolution()
     if stored is not None and stored != (width, height):
-        notes.append(u"Metadata describes a %d\u00d7%d px image but the file is %d\u00d7%d px; "
-                     u"the image may have been resized or cropped, so the pixel size "
-                     u"may not apply." % (stored[0], stored[1], width, height))
+        sizes = (stored[0], stored[1], width, height)
+        notes.append((u"Metadata describes a %d\u00d7%d px image but the file is %d\u00d7%d px; "
+                      u"the image may have been resized or cropped, so the pixel size "
+                      u"may not apply." % sizes,
+                      u"Metadata describes a %d x %d px image but the file is %d x %d px; "
+                      u"the image may have been resized or cropped, so the pixel size "
+                      u"may not apply." % sizes))
     field = units.parse_length(meta.value("AP_WIDTH", "Width") or "")
     if field is not None and stored in (None, (width, height)):
         implied = field / float(width)
         if abs(implied - nm_per_pixel) > 0.02 * nm_per_pixel:
-            notes.append(u"Field width %s over %d px implies %s nm/px, which differs from "
-                         u"the stated pixel size." % (units.format_length(field), width,
-                                                      units.format_number(implied)))
+            note = u"Field width %s over %d px implies %s nm/px, which differs from " \
+                u"the stated pixel size."
+            notes.append((note % (units.format_length(field), width, units.format_number(implied)),
+                          note % (units.format_length(field, ascii=True), width,
+                                  units.format_number(implied))))
     return notes
 
 

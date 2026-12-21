@@ -821,6 +821,25 @@ def test_double_click_zooms_in_and_out(loaded):
     assert view._viewport.text() == u"<b>Viewport</b>&nbsp; (840,600) nm (full image)"
 
 
+def test_crop_scalebar_and_region_given(program, frame_path):
+    """--crop, --no-crop and --scalebar decide how an image is cut and
+    calibrated; --roi selects a region given in pixels of the file."""
+    from geometry import Rect
+    controller, view, panel = program
+    controller.crop = ("bottom", 80)
+    assert controller.open_image(frame_path)
+    assert controller.layout.content == Rect(0, 0, 420, 290)
+    controller.crop, controller.scalebar_region = ("bottom", 0), Rect(0, 300, 420, 370)
+    assert controller.open_image(frame_path)
+    assert controller.layout.content == Rect(0, 0, 420, 370)
+    assert controller.calibration.scalebar is not None
+    # --roi: in pixels of the file, here the micrograph's own (nothing cut off).
+    turned = RotatedRect(200, 150, 120, 80, 30.0)
+    assert controller.select_region(turned) and panel.roi == turned
+    assert not controller.select_region(RotatedRect(400, 150, 120, 80, 0.0))
+    assert panel.roi == turned
+
+
 def test_overview_of_a_zoomed_view(loaded):
     """Zoomed in, the top left of the image shows where the view lies in the
     whole micrograph (turned with it); only there does the picture change."""
@@ -852,6 +871,14 @@ def test_overview_of_a_zoomed_view(loaded):
     assert rows.max() <= (height - painted_high[1]) + reach
     # Back to the whole micrograph: none.
     assert controller.zoom(None) and panel._overview is None
+    # None at all after set_overview(False) (--no-overview), also when zoomed.
+    assert controller.zoom(panel.set_roi(tilted)) and panel._overview is not None
+    controller.set_overview(False)
+    assert panel._overview is None
+    assert controller.zoom(panel.set_roi(RotatedRect(80, 60, 60, 40, 0.0)))
+    assert panel._overview is None
+    controller.set_overview(True)
+    assert panel._overview[1] == controller.viewport
 
 
 def test_zoom_into_a_rotated_region(loaded):

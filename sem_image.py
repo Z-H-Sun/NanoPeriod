@@ -48,7 +48,19 @@ _READ_ERRORS = (OSError, ValueError, SyntaxError,
 
 
 class ImageLoadError(ValueError):
-    """The file could not be interpreted as a usable micrograph."""
+    """The file could not be interpreted as a usable micrograph.
+
+    The message may come with the same in plain ASCII as a second argument
+    (:attr:`plain`, for the console).
+    """
+
+    def __str__(self):
+        return u"%s" % self.args[0] if self.args else u""
+
+    @property
+    def plain(self):
+        """The message in plain ASCII (the message itself if it has no other)."""
+        return self.args[1] if len(self.args) > 1 else str(self)
 
 
 class SEMImage(object):
@@ -111,7 +123,7 @@ class SEMImage(object):
         return os.path.basename(self.path) if self.path else "<array>"
 
     def __repr__(self):
-        return "SEMImage(%r, %dx%d, mode=%r)" % (self.name, self.width, self.height, self.mode)
+        return "SEMImage(%r, %d x %d, mode=%r)" % (self.name, self.width, self.height, self.mode)
 
     # -- colour helpers ----------------------------------------------------
     def rgb(self, region=None):
@@ -253,7 +265,10 @@ class SEMImage(object):
     @classmethod
     def _checked(cls, codes, gray, colored, max_level, path, mode, texts, codes_are_rgb=True):
         if gray.ndim != 2 or min(gray.shape) < MIN_SIDE:
+            sizes = [str(n) for n in gray.shape[::-1]]
             raise ImageLoadError(u"The image must be at least %d\u00d7%d pixels (got %s)."
-                                 % (MIN_SIDE, MIN_SIDE, " x ".join(str(n) for n in gray.shape[::-1])))
+                                 % (MIN_SIDE, MIN_SIDE, u"\u00d7".join(sizes)),
+                                 u"The image must be at least %d x %d pixels (got %s)."
+                                 % (MIN_SIDE, MIN_SIDE, u" x ".join(sizes)))
         return cls(np.ascontiguousarray(codes), np.ascontiguousarray(gray), colored,
                    max_level, path, mode, texts, codes_are_rgb)

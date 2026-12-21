@@ -98,7 +98,7 @@ def test_batch_mode(frame, tmp_path, capsys):
     # --pixel: the same result in pixels (2 nm per pixel here).
     assert NanoPeriod.main(["--no-gui", frame, "--pixel", "--figure", figure]) == 0
     out = capsys.readouterr().out
-    assert "frame.tif: Spacing 12." in out and " px" in out.splitlines()[0]
+    assert "frame.tif: Spacing 12." in out and " px" in out.splitlines()[2]   # (below the fit line)
     # --no-grid, --no-legend, --font: as in the menu Graph.
     import matplotlib
     import plotting
@@ -176,12 +176,107 @@ def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
                            "--analyze", "--snapshot", target, "--quit-after", "30",
-                           "--no-processed", "--pixel", "--paracrystal"],
+                           "--no-processed", "--pixel", "--paracrystal", "--no-overview"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                           env=environment)
     assert done.returncode == 0, done.stderr.decode(errors="replace")
     assert os.path.getsize(target) > 2000
     assert os.path.getsize(str(tmp_path / "shot_result.png")) > 2000
+
+
+def test_batch_output_is_ascii_and_never_fails_to_print(frame, tmp_path, capsys):
+    """--no-gui prints plain ASCII; a file name the console's encoding cannot
+    write comes out as escapes (as with the output redirected on a system
+    whose code page lacks a character), not as a failure."""
+    import io
+    import shutil
+    import NanoPeriod
+    assert NanoPeriod.main(["--no-gui", frame, "--filter"]) == 0
+    out = capsys.readouterr().out
+    assert all(ord(c) < 128 for c in out) and u"sigma = " in out
+    named = str(tmp_path / u"sample_\u0151.tif")
+    shutil.copy(frame, named)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="gbk", newline="\n")
+    NanoPeriod.say(u"%s: done" % os.path.basename(named), stream)
+    stream.flush()
+    assert stream.buffer.getvalue() == b"sample_\\u0151.tif: done\n"
+
+
+def test_batch_mode_choices_and_files(frame, tmp_path, capsys):
+    """The line of the fit above the blocks; --crop, --no-crop, --scalebar,
+    --roi and --peak; the files, named after each image with %s."""
+    import shutil
+    from PIL import Image
+    import NanoPeriod
+    assert NanoPeriod.main(["--no-gui", frame]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(u"Fit: Gaussian to kI(k) for the primary peak; high-pass "
+                          u"filter off; spectral subtraction on\n\nframe.tif: Spacing")
+    detected = [line for line in out.splitlines() if "Pixel size" in line]
+    # The panel given (70 rows at the bottom) instead of detected: the same.
+    assert NanoPeriod.main(["--no-gui", frame, "--crop", "bottom:70"]) == 0
+    out = capsys.readouterr().out
+    assert "removed bottom panel (rows 300-369)" in out
+    assert [line for line in out.splitlines() if "Pixel size" in line] == detected
+    # The whole frame: no panel, so no scalebar either ...
+    assert NanoPeriod.main(["--no-gui", frame, "--no-crop"]) == 0
+    out = capsys.readouterr().out
+    assert "(420 x 370 px retained)\n" in out and "uncalibrated" in out
+    # ... unless told where it is.
+    assert NanoPeriod.main(["--no-gui", frame, "--no-crop", "--scalebar", "0,300,420,70"]) == 0
+    assert "scalebar, 100 nm over 50 px" in capsys.readouterr().out
+    # A region of the file, upright or turned.
+    assert NanoPeriod.main(["--no-gui", frame, "--roi", "50,40,200,150"]) == 0
+    assert "    Region: 200 x 150 px at (50,40) of the file\n" in capsys.readouterr().out
+    assert NanoPeriod.main(["--no-gui", frame, "--roi", "100,60,160,120,30"]) == 0
+    assert "of the file, turned by +30.0 deg\n" in capsys.readouterr().out
+    assert NanoPeriod.main(["--no-gui", frame, "--roi", "300,200,200,150"]) == 1
+    assert "FAILED: The region given with --roi reaches outside" in capsys.readouterr().out
+    # A peak that is not there: the primary one, saying so.
+    assert NanoPeriod.main(["--no-gui", frame, "--peak", "9"]) == 0
+    out = capsys.readouterr().out
+    assert "for peak #9;" in out and "Note: Peak #9 was asked for, but only " in out
+    # Files for two images, named after each.
+    second = str(tmp_path / "second.tif")
+    shutil.copy(frame, second)
+    target = str(tmp_path / "out_%s")
+    assert NanoPeriod.main(["--no-gui", frame, second, "--roi", "50,40,200,150",
+                            "--save-1d", target + ".csv", "--save-2d", target + ".npz",
+                            "--save-region", target + "_region.png",
+                            "--figure", target + ".svg", "--svg-outlines"]) == 0
+    out = capsys.readouterr().out
+    for name in ("frame", "second"):
+        for suffix in (".csv", ".npz", "_region.png", ".svg"):
+            assert os.path.getsize(str(tmp_path / ("out_" + name + suffix))) > 1000, suffix
+        picture = Image.open(str(tmp_path / ("out_" + name + "_region.png")))
+        assert picture.mode == "L" and picture.size == (200, 150)
+    assert out.count("    Region picture: ") == 2 and "(processed: spectral subtraction)" in out
+    assert "<text" not in open(str(tmp_path / "out_frame.svg"), encoding="utf-8").read()
+    # Pictures of the plots, at a resolution of their own.
+    assert NanoPeriod.main(["--no-gui", frame, "--save-1d", str(tmp_path / "plot.png"),
+                            "--dpi", "50", "--full-range", "--fit-color", "tab:green"]) == 0
+    small = Image.open(str(tmp_path / "plot.png")).size
+    assert NanoPeriod.main(["--no-gui", frame, "--save-1d", str(tmp_path / "plot.png")]) == 0
+    assert Image.open(str(tmp_path / "plot.png")).size[0] > 5 * small[0]
+    # %% is a percent sign.
+    assert NanoPeriod.main(["--no-gui", frame, second, "--save-1d",
+                            str(tmp_path / "at 100%%_%s.csv")]) == 0
+    assert os.path.exists(str(tmp_path / "at 100%_second.csv"))
+    capsys.readouterr()
+    # Refused at once: several images without %s, a wrong file type, no --no-gui.
+    for arguments in (["--no-gui", frame, second, "--save-1d", str(tmp_path / "one.csv")],
+                      ["--no-gui", frame, "--save-2d", str(tmp_path / "x.csv")],
+                      ["--no-gui", frame, "--save-region", str(tmp_path / "x.jpg")],
+                      [frame, "--figure", str(tmp_path / "x.png")],
+                      ["--no-gui", frame, "--crop", "middle:5"],
+                      ["--no-gui", frame, "--roi", "1,2,3"],
+                      ["--no-gui", frame, "--peak", "-1"],
+                      ["--no-gui", frame, "--save-1d", str(tmp_path / "x%d.csv")],
+                      ["--no-gui", frame, second, "--save-1d", str(tmp_path / "x%%s.csv")],
+                      ["--no-gui", frame, "--crop", "top:5", "--no-crop"]):
+        with pytest.raises(SystemExit):
+            NanoPeriod.main(arguments)
+    assert "%s" in capsys.readouterr().err
 
 
 def test_batch_mode_corrections(frame, capsys):
