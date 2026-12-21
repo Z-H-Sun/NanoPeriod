@@ -22,12 +22,12 @@ Open an image, optionally drag a region, click **Analyze**. The program
 python -m pip install -r requirements.txt
 python -m pip install PyQt6            # or PySide6 / PyQt5 / PySide2
 
-python NanoPeriod.py                   # start the program
-python NanoPeriod.py image.tif         # ... with an image
-python NanoPeriod.py --no-gui a.tif b.tif          # no window: print the results
-python NanoPeriod.py --no-gui a.tif --figure a.png # ... and save the figure
-python NanoPeriod.py --no-gui *.tif --save-1d "out/%s.csv"   # a table for each image
-python NanoPeriod.py --help
+python src/NanoPeriod.py                   # start the program
+python src/NanoPeriod.py image.tif         # ... with an image
+python src/NanoPeriod.py --no-gui a.tif b.tif          # no window: print the results
+python src/NanoPeriod.py --no-gui a.tif --figure a.png # ... and save the figure
+python src/NanoPeriod.py --no-gui *.tif --save-1d "out/%s.csv"   # a table for each image
+python src/NanoPeriod.py --help
 ```
 
 Python 3.6 or later; NumPy (1.13+), SciPy (1.1+), Matplotlib (3.1+) and Pillow.
@@ -453,11 +453,11 @@ Each step is documented in detail at the top of its module.
 
 ## Layout of the code
 
-All modules live in the repository root.
+The program's modules live in `src/`, in one flat folder.
 
 | File or folder | Purpose |
 |---|---|
-| `NanoPeriod.py` | entry point: command line, starts the GUI |
+| `src/NanoPeriod.py` | entry point: command line, starts the GUI |
 | `sem_image.py`, `metadata.py`, `databar.py`, `scalebar.py`, `glyphs.py`, `_glyph_data.py`, `calibration.py`, `display.py`, `roi.py`, `ruler.py`, `spectrum.py`, `plotting.py`, `geometry.py`, `units.py`, `compat.py` | numerical core, no GUI imports |
 | `gui_base.py` | the contract between program logic and a GUI toolkit |
 | `gui_controller.py` | what the program does (toolkit-neutral) |
@@ -467,10 +467,10 @@ All modules live in the repository root.
 | `gui_qt.py` | the Qt backend |
 | `gui_qt_compat.py` | differences between Qt bindings |
 | `gui_win32_compat.py` | what only Windows needs: dark title bars where Qt does not ask for them; round marks for the single-choice menu entries of the windows11 style |
-| `tools/build_glyph_data.py` | regenerates `_glyph_data.py` (developer tool) |
-| `tools/build_cursors.py` | regenerates `data/rotate_*.png`, the rotation cursor |
-| `tools/build_icons.py` | regenerates `data/app_*.png`, the program icon |
-| `data/` | pre-rendered cursor and icon images |
+| `tools/build_glyph_data.py` | regenerates `src/_glyph_data.py` (developer tool) |
+| `tools/build_cursors.py` | regenerates `src/data/rotate_*.png`, the rotation cursor |
+| `tools/build_icons.py` | regenerates `src/data/app_*.png`, the program icon |
+| `src/data/` | pre-rendered cursor and icon images |
 | `tests/` | pytest suite |
 
 Everything that is drawn is a Matplotlib figure and all mouse handling goes
@@ -503,7 +503,7 @@ On a machine without a display, check the interface with
 ```
 set QT_QPA_PLATFORM=offscreen
 set QT_QPA_FONTDIR=C:\Windows\Fonts
-python NanoPeriod.py image.tif --analyze --snapshot shot.png --quit-after 30
+python src/NanoPeriod.py image.tif --analyze --snapshot shot.png --quit-after 30
 ```
 
 which writes `shot.png` and `shot_result.png` and exits.

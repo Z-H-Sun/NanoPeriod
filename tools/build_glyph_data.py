@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build ``_glyph_data.py``, the trained data of the label reader.
+"""Build ``src/_glyph_data.py``, the trained data of the label reader.
 
 This is a developer tool; NanoPeriod itself never runs it.  It renders the
 ten digits and the units (nm, um, µm, mm) with every font it can find, in
@@ -41,11 +41,11 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import optimize
 from scipy.cluster.vq import kmeans2
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+sys.path.insert(0, SRC)
 
 import glyphs
-import units  # noqa: E402  (needs ROOT on the path)
+import units  # noqa: E402  (needs SRC on the path)
 
 MICRO = glyphs.MICRO
 DIGITS = u"0123456789"
@@ -384,7 +384,7 @@ def main():
         evaluate(digit_samples, unit_samples)
         return
     classifier = build_classifier(digit_samples, unit_samples)
-    target = os.path.join(ROOT, "_glyph_data.py")
+    target = os.path.join(SRC, "_glyph_data.py")
     write_module(classifier, target, families, len(digit_samples) + len(unit_samples))
     print("wrote %s (%.1f kB)" % (target, os.path.getsize(target) / 1024.0))
 

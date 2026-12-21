@@ -11,10 +11,11 @@ import pytest
 import synthetic
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src")
 
 
 def _sources():
-    return sorted(glob.glob(os.path.join(ROOT, "*.py")) + glob.glob(os.path.join(ROOT, "tools", "*.py"))
+    return sorted(glob.glob(os.path.join(SRC, "*.py")) + glob.glob(os.path.join(ROOT, "tools", "*.py"))
                   + glob.glob(os.path.join(ROOT, "tests", "*.py")))
 
 
@@ -30,7 +31,7 @@ def test_syntax_is_valid_python_3_6(path):
         ast.parse(handle.read(), filename=path, feature_version=(3, 6))
 
 
-@pytest.mark.parametrize("path", [p for p in _sources() if os.path.dirname(p) == ROOT],
+@pytest.mark.parametrize("path", [p for p in _sources() if os.path.dirname(p) == SRC],
                          ids=lambda p: os.path.basename(p))
 def test_no_modern_only_constructs(path):
     """Things the 3.6 grammar accepts but that are not available at run time."""
@@ -55,7 +56,7 @@ def test_numerical_core_does_not_import_a_gui():
             "spectrum, plotting; "
             "bad = [m for m in sys.modules if m.split('.')[0] in "
             "('PyQt6', 'PySide6', 'PyQt5', 'PySide2', 'PyQt4', 'tkinter', 'gui_qt')]; "
-            "print(bad); sys.exit(1 if bad else 0)" % ROOT)
+            "print(bad); sys.exit(1 if bad else 0)" % SRC)
     done = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE)
     assert done.returncode == 0, done.stdout.decode() + done.stderr.decode()
@@ -174,7 +175,7 @@ def test_gui_start_with_snapshot_and_timed_quit(frame, tmp_path):
     import subprocess
     target = str(tmp_path / "shot.png")
     environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-    done = subprocess.run([sys.executable, os.path.join(ROOT, "NanoPeriod.py"), frame,
+    done = subprocess.run([sys.executable, os.path.join(SRC, "NanoPeriod.py"), frame,
                            "--analyze", "--snapshot", target, "--quit-after", "30",
                            "--no-processed", "--pixel", "--paracrystal", "--no-overview"],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,

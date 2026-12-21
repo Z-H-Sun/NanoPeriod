@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build the rotation cursor images in ``data/``.
+"""Build the rotation cursor images in ``src/data/``.
 
 This is a developer tool; NanoPeriod itself never runs it.  GUI toolkits have
 no standard cursor for "rotate", so one is drawn here (a circular arrow,
@@ -8,9 +8,9 @@ black with a white halo so that it shows on any background) and saved as
 PNG files with a transparent background, named after their size in pixels
 (like the icons), one per display scaling:
 
-    data/rotate_24.png   100 %      data/rotate_42.png   175 %
-    data/rotate_30.png   125 %      data/rotate_48.png   200 %
-    data/rotate_36.png   150 %
+    src/data/rotate_24.png   100 %      src/data/rotate_42.png   175 %
+    src/data/rotate_30.png   125 %      src/data/rotate_48.png   200 %
+    src/data/rotate_36.png   150 %
 
 The hot spot is the centre of the image.  Qt loads the PNG directly
 (``gui_qt.py``).  Tk cannot use PNG cursors: a future Tk backend needs a
@@ -27,7 +27,7 @@ import os
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 #: Size in pixels at 100 % scaling, and the scalings to generate (percent).
 BASE_SIZE = 24
 SCALES = (100, 125, 150, 175, 200)
@@ -61,7 +61,7 @@ def draw_cursor(size):
 
 
 def main():
-    folder = os.path.join(ROOT, "data")
+    folder = os.path.join(SRC, "data")
     if not os.path.isdir(folder):
         os.makedirs(folder)
     for scale in SCALES:

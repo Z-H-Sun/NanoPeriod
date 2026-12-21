@@ -4,9 +4,8 @@
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>c908c06d-41fb-451d-a934-9ee562849695</ProjectGuid>
     <ProjectHome>.</ProjectHome>
-    <StartupFile>NanoPeriod.py</StartupFile>
-    <SearchPath>
-    </SearchPath>
+    <StartupFile>src\NanoPeriod.py</StartupFile>
+    <SearchPath>src</SearchPath>
     <WorkingDirectory>.</WorkingDirectory>
     <OutputPath>.</OutputPath>
     <Name>NanoPeriod</Name>
@@ -22,29 +21,29 @@
     <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="NanoPeriod.py" />
-    <Compile Include="calibration.py" />
-    <Compile Include="compat.py" />
-    <Compile Include="databar.py" />
-    <Compile Include="display.py" />
-    <Compile Include="geometry.py" />
-    <Compile Include="glyphs.py" />
-    <Compile Include="_glyph_data.py" />
-    <Compile Include="gui_base.py" />
-    <Compile Include="gui_controller.py" />
-    <Compile Include="gui_image_panel.py" />
-    <Compile Include="gui_result_panel.py" />
-    <Compile Include="gui_qt.py" />
-    <Compile Include="gui_qt_compat.py" />
-    <Compile Include="gui_win32_compat.py" />
-    <Compile Include="metadata.py" />
-    <Compile Include="plotting.py" />
-    <Compile Include="roi.py" />
-    <Compile Include="ruler.py" />
-    <Compile Include="scalebar.py" />
-    <Compile Include="sem_image.py" />
-    <Compile Include="spectrum.py" />
-    <Compile Include="units.py" />
+    <Compile Include="src\NanoPeriod.py" />
+    <Compile Include="src\calibration.py" />
+    <Compile Include="src\compat.py" />
+    <Compile Include="src\databar.py" />
+    <Compile Include="src\display.py" />
+    <Compile Include="src\geometry.py" />
+    <Compile Include="src\glyphs.py" />
+    <Compile Include="src\_glyph_data.py" />
+    <Compile Include="src\gui_base.py" />
+    <Compile Include="src\gui_controller.py" />
+    <Compile Include="src\gui_image_panel.py" />
+    <Compile Include="src\gui_result_panel.py" />
+    <Compile Include="src\gui_qt.py" />
+    <Compile Include="src\gui_qt_compat.py" />
+    <Compile Include="src\gui_win32_compat.py" />
+    <Compile Include="src\metadata.py" />
+    <Compile Include="src\plotting.py" />
+    <Compile Include="src\roi.py" />
+    <Compile Include="src\ruler.py" />
+    <Compile Include="src\scalebar.py" />
+    <Compile Include="src\sem_image.py" />
+    <Compile Include="src\spectrum.py" />
+    <Compile Include="src\units.py" />
     <Compile Include="tools\build_cursors.py" />
     <Compile Include="tools\build_glyph_data.py" />
     <Compile Include="tools\build_icons.py" />
@@ -58,22 +57,23 @@
     <Compile Include="tests\test_spectrum.py" />
   </ItemGroup>
   <ItemGroup>
-    <Folder Include="data\" />
+    <Folder Include="src\" />
+    <Folder Include="src\data\" />
     <Folder Include="tests\" />
     <Folder Include="tools\" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="data\app_16.png" />
-    <Content Include="data\app_24.png" />
-    <Content Include="data\app_32.png" />
-    <Content Include="data\app_48.png" />
-    <Content Include="data\app_64.png" />
-    <Content Include="data\app_256.png" />
-    <Content Include="data\rotate_24.png" />
-    <Content Include="data\rotate_30.png" />
-    <Content Include="data\rotate_36.png" />
-    <Content Include="data\rotate_42.png" />
-    <Content Include="data\rotate_48.png" />
+    <Content Include="src\data\app_16.png" />
+    <Content Include="src\data\app_24.png" />
+    <Content Include="src\data\app_32.png" />
+    <Content Include="src\data\app_48.png" />
+    <Content Include="src\data\app_64.png" />
+    <Content Include="src\data\app_256.png" />
+    <Content Include="src\data\rotate_24.png" />
+    <Content Include="src\data\rotate_30.png" />
+    <Content Include="src\data\rotate_36.png" />
+    <Content Include="src\data\rotate_42.png" />
+    <Content Include="src\data\rotate_48.png" />
     <Content Include="README.md" />
     <Content Include="requirements.txt" />
   </ItemGroup>

@@ -45,7 +45,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))           # the repository root
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))   # the program's modules
 
 # The program's own Qt layer: the binding NanoPeriod picks, and its helpers.
 from gui_qt import (QtCore, QtWidgets, dark_title_bars, is_dark_palette, qt,  # noqa: E402

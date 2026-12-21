@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Build the application icon images ``data/app_<size>.png``.
+"""Build the application icon images ``src/data/app_<size>.png``.
 
 This is a developer tool; NanoPeriod itself never runs it.
 
@@ -26,7 +26,7 @@ Matplotlib) otherwise.
 
 Usage::
 
-    python tools/build_icons.py                 # write data/app_<size>.png
+    python tools/build_icons.py                 # write src/data/app_<size>.png
     python tools/build_icons.py --preview DIR   # write the icons and a contact
                                                 # sheet into DIR instead
 """
@@ -39,7 +39,7 @@ import os
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIZES = (16, 24, 32, 48, 64, 256)
 BOX = getattr(Image, "Resampling", Image).BOX
 NEAREST = getattr(Image, "Resampling", Image).NEAREST
@@ -326,9 +326,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     parser.add_argument("--preview", metavar="DIR",
                         help="write the icons and a contact sheet (sheet.png) into DIR "
-                             "instead of updating data/")
+                             "instead of updating src/data/")
     arguments = parser.parse_args()
-    folder = arguments.preview or os.path.join(ROOT, "data")
+    folder = arguments.preview or os.path.join(SRC, "data")
     if not os.path.isdir(folder):
         os.makedirs(folder)
     for size in SIZES:
