@@ -26,6 +26,8 @@ from roi import RotatedRect  # noqa: E402
 Q0 = 0.08                                   # ring of the test texture, cycles/px
 NM_PER_PIXEL = 2.0
 MICRO_SHAPE = (300, 420)
+#: A settling time that does not end during a test.
+NEVER_MS = 600000
 
 
 @pytest.fixture(scope="module")
@@ -1000,13 +1002,16 @@ def test_large_image_is_simplified_while_resizing(program, tmp_path, qtbot):
     full = panel._image.get_array()
     assert full.shape == (1100, 1300) and not panel._previewing
     smoothing = panel._image.get_interpolation()
+    panel._settle_timer.interval = NEVER_MS                     # however slow the computer is
     view.window.resize(1000, 700)
     qtbot.wait(30)
     assert panel._previewing and panel._image.get_interpolation() == "nearest"
     assert panel._image.get_array().size <= gui_image_panel.PREVIEW_PIXELS
     assert view_spans(panel, (1100, 1300))[0] <= 1.0 + 1e-6     # same extent as the full image
-    qtbot.wait(gui_image_panel.SETTLE_MS + 200)
-    assert not panel._previewing and panel._image.get_array().shape == (1100, 1300)
+    panel._settle_timer.interval = 1                            # now the size has settled
+    panel._settle_timer.start()
+    qtbot.waitUntil(lambda: not panel._previewing, timeout=5000)
+    assert panel._image.get_array().shape == (1100, 1300)
     assert panel._image.get_interpolation() == smoothing
     assert controller.gray.shape == (1100, 1300)                # the data were never touched
 
@@ -1059,35 +1064,35 @@ def test_result_menus(loaded, qtbot):
     # (Axes of the figure: spectrum, profile, colour bar.)
     titles = [action.text().replace("&", "") for action in window.menuBar().actions()]
     assert titles == ["Processing", "Fitting", "Scale", "Theme", "Graph"]
-    processing = window.menuBar().actions()[0].menu().actions()
+    processing = view._result_menus[0].actions()
     assert [a.text() for a in processing] == [u"&High-pass filter", u"&Spectral subtraction",
                                               u"", u"Show &processed"]
     del processing[2]                                               # (the separator)
     assert all(a.isCheckable() for a in processing)
     assert [a.isChecked() for a in processing] == [False, True, True]   # the defaults
-    assert [a.text() for a in window.menuBar().actions()[1].menu().actions()] \
+    assert [a.text() for a in view._result_menus[1].actions()] \
         == [u"&Averaged", u"2D &Lorentz", u"&Kratky", u"2D &Porod", u"",
             u"&Gaussian fit", u"Para&crystal model"]
     # (Ctrl+G sits on the model not chosen.)
-    assert [a.shortcut().toString() for a in window.menuBar().actions()[1].menu().actions()] \
+    assert [a.shortcut().toString() for a in view._result_menus[1].actions()] \
         == ["Ctrl+0", "Ctrl+1", "Ctrl+2", "Ctrl+3", "", "", "Ctrl+G"]
-    assert [a.text() for a in window.menuBar().actions()[2].menu().actions()] \
+    assert [a.text() for a in view._result_menus[2].actions()] \
         == ["Log-lo&g", "&Log-linear", "L&inear-linear", "", "&Physical unit"]
     assert view._result_physical.shortcut().toString() == "Ctrl+U"
     # No line before "Other...", one after it; three full stops, not an ellipsis.
-    assert [a.text() for a in window.menuBar().actions()[3].menu().actions()] \
+    assert [a.text() for a in view._result_menus[3].actions()] \
         == ["&Light", "D&ark", "", "&Default", "&Grayscale", "&Viridis", "&Inferno", "&Other...",
             "", "&Fitted line..."]
-    assert [a.text() for a in window.menuBar().actions()[4].menu().actions()] \
+    assert [a.text() for a in view._result_menus[4].actions()] \
         == ["Show &grid", "Show &legend", "Full &range", "", "&Font...", "",
             "Save &2D...", "Save &1D..."]
-    assert [a.shortcut().toString() for a in window.menuBar().actions()[4].menu().actions()] \
+    assert [a.shortcut().toString() for a in view._result_menus[4].actions()] \
         == ["F3", "F4", "Ctrl+A", "", "Ctrl+F", "", "Ctrl+D", "Ctrl+S"]
-    assert [a.shortcut().toString() for a in window.menuBar().actions()[0].menu().actions()] \
+    assert [a.shortcut().toString() for a in view._result_menus[0].actions()] \
         == ["Ctrl+B", "Ctrl+R", "", "F2"]
     assert view._fit_color_action.shortcut().toString() == "Ctrl+I"
     # Every menu has its own letter for Alt, and so has every entry within a menu.
-    for menu in [None] + [a.menu() for a in window.menuBar().actions()]:
+    for menu in (None,) + view._result_menus:
         texts = [a.text() for a in (menu.actions() if menu else window.menuBar().actions())]
         letters = [t[t.index("&") + 1].lower() for t in texts if t]
         assert len(letters) == len(set(letters)) == len([t for t in texts if t])
@@ -1477,8 +1482,7 @@ def test_menu_entries_tell_what_they_do_in_the_toolbar(loaded, qtbot):
     toolbar = view._result_toolbar
     label = toolbar.locLabel
     toolbar.show_hint(u"plot hint")
-    menus = [action.menu() for action in view._result_window.menuBar().actions()
-             if action.menu() is not None]
+    menus = view._result_menus
     seen = []
     for menu in menus:
         for action in menu.actions():
@@ -1827,7 +1831,8 @@ def test_colormap_dialog(loaded):
         dialog.list.setCurrentRow(rows.index("plasma"))
         picture = dialog.bar.grab().toImage()
         top, bottom = picture.pixelColor(30, 3), picture.pixelColor(30, picture.height() - 4)
-        high, low = plotting.colormap_colors("plasma")[-1], plotting.colormap_colors("plasma")[0]
+        colors = plotting.colormap_colors("plasma").tolist()    # (plain numbers: uint8 wraps)
+        high, low = colors[-1], colors[0]
         assert (top.red(), top.green(), top.blue()) == pytest.approx(tuple(high), abs=6)
         assert (bottom.red(), bottom.green(), bottom.blue()) == pytest.approx(tuple(low), abs=6)
         return True
@@ -1933,8 +1938,7 @@ def test_dark_and_light_result_figure(loaded, tmp_path):
     figure = view._result_canvas.figure
     # Light and Dark come first, then a separator, then the colour maps.
     from gui_base import LABELS
-    theme = [action.menu() for action in view._result_window.menuBar().actions()
-             if action.text() == LABELS["menu_theme"]][0]
+    theme = [menu for menu in view._result_menus if menu.title() == LABELS["menu_theme"]][0]
     entries = theme.actions()
     assert [entry.text() for entry in entries[:2]] == [u"&Light", u"D&ark"]
     assert entries[:2] == [view._scheme_actions["light"], view._scheme_actions["dark"]]
@@ -2316,6 +2320,7 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
                        lambda event: draws.append(controller.result_panel._redrawing))
     before = tuple(figure.bbox.size)
     ratio = pixel_ratio(canvas)
+    canvas.SETTLE_MS = NEVER_MS                               # however slow the computer is
 
     for size in ((1300, 700), (1000, 620), (1250, 680)):
         window.resize(*size)
@@ -2334,6 +2339,7 @@ def test_result_is_not_redrawn_while_resizing(loaded, qtbot):
         assert shown.center().x() == pytest.approx(canvas.width() / 2.0, abs=2)
         assert shown.center().y() == pytest.approx(canvas.height() / 2.0, abs=2)
     assert draws == []
+    canvas._settle.start(1)                                   # now the size has settled
     qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
     qtbot.wait(100)
     assert draws.count(False) == 1, draws
@@ -2380,6 +2386,7 @@ def test_resizing_on_after_the_size_settled(loaded, qtbot):
     draws = []
     canvas.mpl_connect("draw_event",
                        lambda event: draws.append(controller.result_panel._redrawing))
+    canvas.SETTLE_MS = NEVER_MS             # however slow the computer is
     window.resize(1180, 500)
     qtbot.wait(40)
     assert canvas._picture is not None
@@ -2397,6 +2404,7 @@ def test_resizing_on_after_the_size_settled(loaded, qtbot):
     assert len(colors) > 20                 # the drawing, not a blank picture
     qtbot.wait(40)
     assert draws == [] and canvas._picture is not None
+    canvas._settle.start(1)                 # now the size has settled
     qtbot.waitUntil(lambda: canvas._picture is None and False in draws, timeout=5000)
     qtbot.wait(100)
     assert draws.count(False) == 1, draws
@@ -2575,7 +2583,7 @@ def test_show_processed_switches_the_corrected_region(loaded, monkeypatch):
     view._analyze.click()
     shown, subtracted, filtered = (view._processing_actions[name] for name in
                                    ("show_processed", "spectral_subtraction", "high_pass_filter"))
-    actions = view._result_window.menuBar().actions()[0].menu().actions()
+    actions = view._result_menus[0].actions()
     assert actions[2].isSeparator() and actions[3] is shown
     assert controller.show_processed and shown.isChecked()
     assert panel.region_image_shown and made == [1]
@@ -4110,7 +4118,9 @@ def test_font_dialog_previews_and_drops_down(loaded, qtbot):
     """The sample shows the family named in the box (or named last); while a
     list is open, the name under the mouse, else the list's current entry;
     however a list closes, the named family again.  The sample is above the
-    box, and the lists always drop down, no lower than the screen allows."""
+    box, and the lists always drop down, no lower than the screen allows.
+    All that also after a garbage collection while the dialog is open."""
+    import gc
     import plotting
     from gui_qt import DROP_DOWN_ROWS, QtCore, QtWidgets, _drop_below, _FontDialog, qt
     controller, view, panel = loaded
@@ -4129,6 +4139,7 @@ def test_font_dialog_previews_and_drops_down(loaded, qtbot):
         box = dialog.combo
         assert dialog.layout().indexOf(dialog.sample) < dialog.layout().indexOf(box)
         dialog.show()
+        gc.collect()                                    # (before the test refers to the lists)
         list_view = box.view()
         highlighted = qt.text_highlighted(box)
         # Signals from a list that is not open change nothing.
@@ -4489,9 +4500,9 @@ def test_whole_pixels_also_when_only_a_trace_is_missing(loaded):
         pytest.skip("no width at %g dpi comes back short" % dpi)
     for width in lossy[:20]:
         figure.set_size_inches(width / dpi, height, forward=False)
-        assert int(figure.bbox.width) == width - 1               # (what Matplotlib would make)
         panel._whole_pixels()
-        assert int(figure.bbox.width) == width
+        # (The picture itself: Matplotlib 3.11 forgives the missing trace.)
+        assert int(panel.canvas.get_renderer().width) == width
 
 
 def test_pending_note_in_the_scheme_of_the_plots(loaded, monkeypatch):

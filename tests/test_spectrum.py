@@ -993,9 +993,10 @@ def test_note_picture():
             plotting.note_picture(u"Region changed")).all()         # None: the default scheme
     title = plotting.note_picture(u"Region changed")
     assert title.shape[0] < height and title.shape[1] < width
-    # Sizes in points: twice the resolution, twice the pixels.
+    # Sizes in points: twice the resolution, twice the pixels (Matplotlib 3.11
+    # spaces the letters a little differently at each resolution).
     double = plotting.note_picture(u"Region changed", dpi=200.0)
-    assert double.shape[:2] == pytest.approx((2 * title.shape[0], 2 * title.shape[1]), abs=3)
+    assert double.shape[:2] == pytest.approx((2 * title.shape[0], 2 * title.shape[1]), abs=3, rel=0.03)
     plotting.use_font(u"DejaVu Serif")
     try:
         serif = plotting.note_picture(u"Region changed")

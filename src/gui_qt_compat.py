@@ -26,10 +26,20 @@ Matplotlib canvas module     :attr:`QtBinding.FigureCanvas`,
 high-DPI scaling opt-in      :meth:`QtBinding.application` (Qt 5)
 window icon twice too large  :meth:`QtBinding.set_window_icon` (Qt 5 with
                              monitors of different scaling)
+pixels of an image not kept  :meth:`QtBinding.image` (PySide2)
+slots with extra parameters  :meth:`QtBinding.connect_checked` (PySide2)
 ===========================  ==================================================
 
-Only PyQt6 and PySide6 are exercised by the test-suite; PyQt5/PySide2/PyQt4
-support is written to the documented API differences but untested.
+The test suite is run with PyQt6, PySide6, PyQt5 and PySide2; PyQt4 support is
+written to the documented API differences but untested.
+
+Two more pitfalls, to be avoided wherever Qt is used:
+
+* PySide2: ``QAction.menu()`` destroys the menu.  Keep the menus that
+  ``addMenu`` returns.
+* PyQt: an object that Qt made (``combo.view()``, ``combo.completer()``) loses
+  the slots connected to its signals in a garbage collection if nothing but
+  those slots refers to its Python wrapper.  Keep a reference to it.
 
 Two bindings must never be mixed in one process, so once a binding has been
 imported (by this module or by anybody else) it is the only one considered.
@@ -161,6 +171,31 @@ class QtBinding(object):
         if hasattr(event, "position"):
             return event.position().toPoint()
         return event.pos()
+
+    def image(self, pixels, width, height, bytes_per_line, image_format):
+        """A ``QImage`` that shows the buffer *pixels* (bytes, or a contiguous
+        ``memoryview``) without copying it.
+
+        The other bindings keep the buffer alive as long as the image;
+        PySide2 does not, so that an image made from a temporary value reads
+        freed memory (a crash).  Hence the attribute, which does it in any
+        binding.  It belongs to this Python object: an image that Qt goes on
+        using without it (on the clipboard) has to be a ``copy()``."""
+        image = self.QtGui.QImage(pixels, width, height, bytes_per_line, image_format)
+        image.nanoperiod_pixels = pixels
+        return image
+
+    @staticmethod
+    def connect_checked(signal, callback):
+        """Connect a signal that passes a "checked" flag (``triggered`` of a
+        checkable action) to ``callback(checked)``.
+
+        For a slot with more parameters than the signal has, such as
+        ``lambda checked, callback=callback: ...``, PySide2 picks the variant
+        of the signal without the flag; the slot made here has just one."""
+        def receive(checked=False):
+            callback(checked)
+        signal.connect(receive)
 
     def match_anywhere(self, completer):
         """Have a ``QCompleter`` offer the entries that contain the text

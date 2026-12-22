@@ -428,7 +428,7 @@ class _LazyCanvas(qt.FigureCanvas):
                 del self._note_pictures[oldest_key]
             pixels = plotting.note_picture(note[0], note[1], dpi, scheme)
             height, width = pixels.shape[:2]
-            image = QtGui.QImage(pixels.tobytes(), width, height, 4 * width, _RGBA8888).copy()
+            image = qt.image(pixels.tobytes(), width, height, 4 * width, _RGBA8888)
             self._note_pictures[key] = image
         # In the middle, on whole physical pixels (the picture is not scaled).
         ratio = qt.pixel_ratio(self)
@@ -455,9 +455,9 @@ class _LazyCanvas(qt.FigureCanvas):
         try:
             buffer = self._shown.buffer_rgba()
             height, width = buffer.shape[:2]
-            image = QtGui.QImage(bytes(buffer), width, height, 4 * width,
-                                 _RGBA8888)
-            return QtGui.QPixmap.fromImage(image.copy())    # copy(): own the pixels
+            # (The pixmap has pixels of its own, in the format of the screen.)
+            return QtGui.QPixmap.fromImage(
+                qt.image(buffer, width, height, 4 * width, _RGBA8888))
         except Exception:
             return None
 
@@ -805,6 +805,7 @@ class _FontDialog(QtWidgets.QDialog):
         self.sample.setAlignment(qt.qt_enum("AlignmentFlag", "AlignCenter"))
         layout.addWidget(self.sample, 1)
         self._named = None                      # the family the box named last
+        self._lists = []                        # what _preview_list has to keep
         self.combo = _DropDownCombo()
         self.combo.setEditable(True)
         self.combo.setInsertPolicy(qt.enum(QtWidgets.QComboBox, "InsertPolicy", "NoInsert"))
@@ -892,8 +893,13 @@ class _FontDialog(QtWidgets.QDialog):
         mouse tracking in any style.  A list may close without the box
         hearing of it (Esc, a click elsewhere), so the closing is taken from
         the pop-up window itself.  Signals that come while the list is not
-        open (as one closes) are ignored."""
+        open (as one closes) are ignored.
+
+        The dialog keeps *view* and its window: with PyQt, a garbage
+        collection would otherwise disconnect the slots below (see
+        gui_qt_compat), and the preview would stop."""
         window = view.window()
+        self._lists.append((view, window))
 
         def current():
             index = view.currentIndex()
@@ -2117,8 +2123,8 @@ class QtView(View):
 
     def copy_picture(self, picture):
         rows, columns = picture.shape
-        # (A copy: the image must not depend on the bytes, which go.)
-        image = QtGui.QImage(picture.tobytes(), columns, rows, columns, _GRAYSCALE8).copy()
+        # (A copy: the clipboard may ask for the image long after this.)
+        image = qt.image(picture.tobytes(), columns, rows, columns, _GRAYSCALE8).copy()
         QtWidgets.QApplication.clipboard().setImage(image)
 
     def _exec_dialog(self, dialog):
@@ -2218,7 +2224,7 @@ class QtView(View):
             action = processing_menu.addAction(LABELS[name])
             action.setCheckable(True)
             action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
-            action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
+            qt.connect_checked(action.triggered, callback)
             self._processing_actions[name] = action
         fitting_menu = bar.addMenu(LABELS["menu_fitting"])
         self._weighting_actions = self._choice_menu(
@@ -2265,7 +2271,7 @@ class QtView(View):
             action = graph_menu.addAction(LABELS[name])
             action.setCheckable(True)
             action.setShortcut(QtGui.QKeySequence(SHORTCUTS[name]))
-            action.triggered.connect(lambda checked=False, callback=callback: callback(checked))
+            qt.connect_checked(action.triggered, callback)
             self._graph_actions[name] = action
         graph_menu.addSeparator()
         for entry in (("font", controller.choose_font), None,
@@ -2282,10 +2288,10 @@ class QtView(View):
             self._graph_actions[name] = action
         self._result_menus = (processing_menu, fitting_menu, scale_menu, theme_menu, graph_menu)
         radio_menus(self._result_menus)
-        self._add_menu_hints(bar)
+        self._add_menu_hints()
         return canvas
 
-    def _add_menu_hints(self, bar):
+    def _add_menu_hints(self):
         """Have the entries of the result window's menus tell what they do in
         the line of the toolbar while they are highlighted (by the pointer
         or the keyboard), rather than in tooltips: the same place as the
@@ -2306,10 +2312,8 @@ class QtView(View):
         hints += [(action, MENU_HINTS[name]) for name, action in self._graph_actions.items()]
         for action, text in hints:
             action.hovered.connect(lambda text=text: toolbar.show_menu_hint(text))
-        for action in bar.actions():
-            menu = action.menu()
-            if menu is not None:
-                menu.aboutToHide.connect(lambda: toolbar.show_menu_hint(None))
+        for menu in self._result_menus:
+            menu.aboutToHide.connect(lambda: toolbar.show_menu_hint(None))
 
     def set_processing_options(self, filtered, subtracted, processed_shown=True):
         if self._result_window is None:
