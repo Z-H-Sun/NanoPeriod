@@ -10,3 +10,15 @@ insert_final_newline = true
 
 [*.md]
 trim_trailing_whitespace = false
+
+# cmd can misread batch files with LF line endings (labels, goto, blocks)
+[*.{bat,cmd}]
+end_of_line = crlf
+
+# As Visual Studio writes them: solution files with tabs, project files with
+# 2 spaces
+[*.sln]
+indent_style = tab
+
+[*.{vcxproj,vcxproj.filters,pyproj}]
+indent_size = 2
