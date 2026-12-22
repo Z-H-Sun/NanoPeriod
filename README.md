@@ -380,7 +380,12 @@ on`), and then a block for each image, separated by blank lines. All of it is
 plain ASCII (`um`, `1/nm`, `sigma`), so it reads the same whatever the
 console or a file it is redirected to expects; a character of a file name that
 the console cannot show is written as an escape such as `\u00e9`. The table
-of `--save-1d` is plain ASCII in the same way. With `--no-gui` it can save:
+of `--save-1d` is plain ASCII in the same way. An image that cannot be
+analyzed, or a file that cannot be saved, is reported as `FAILED` in its
+block; the other images are still analyzed. If anything failed, the exit code
+is 1, and a last line on standard error names the images (e.g. `2 of 10 images
+failed (a.tif, b.tif); see the messages in the standard output.`), so that it
+is seen with the output redirected to a file. With `--no-gui` it can save:
 
 | Option | Saves |
 |---|---|

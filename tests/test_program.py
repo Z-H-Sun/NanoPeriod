@@ -140,8 +140,23 @@ def test_batch_mode(frame, tmp_path, capsys):
 
     missing = str(tmp_path / "missing.tif")
     assert NanoPeriod.main(["--no-gui", missing, frame]) == 1      # reported, the rest still runs
-    out = capsys.readouterr().out
-    assert "missing.tif: FAILED" in out and "frame.tif: Spacing" in out
+    captured = capsys.readouterr()
+    assert "missing.tif: FAILED" in captured.out and "frame.tif: Spacing" in captured.out
+    # named once more on standard error, which is seen with stdout redirected
+    assert captured.err == ("1 of 2 images failed (missing.tif); "
+                            "see the messages in the standard output.\n")
+    assert NanoPeriod.main(["--no-gui", frame]) == 0
+    assert not capsys.readouterr().err
+
+    # several images, a file that cannot be saved counts too, each image once
+    names = ["m%d.tif" % i for i in range(6)]
+    blocked = str(tmp_path / "no_such_folder" / "%s.csv")
+    assert NanoPeriod.main(["--no-gui"] + [str(tmp_path / n) for n in names] +
+                           [frame, "--save-1d", blocked]) == 1
+    captured = capsys.readouterr()
+    assert "    Profile: FAILED: " in captured.out
+    assert captured.err == ("7 of 7 images failed (m0.tif, m1.tif, m2.tif, m3.tif, m4.tif, ...); "
+                            "see the messages in the standard output.\n")
 
 
 def test_batch_mode_without_a_peak(tmp_path, capsys):

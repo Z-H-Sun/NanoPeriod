@@ -197,6 +197,8 @@ DATA_EXTENSIONS = {u"Profile": (".csv", ".tsv", ".tab"), u"Spectrum": (".npz",)}
 #: What each output may be saved as.
 OUTPUT_EXTENSIONS = {"save_1d": (".csv", ".tsv", ".tab", ".png", ".svg"),
                      "save_2d": (".npz", ".png", ".svg"), "save_region": (".png",)}
+#: How many images with a failure the line on standard error names at most.
+FAILED_NAMES = 5
 
 #: ``--logscale`` -> name of the scale in ``plotting.SCALES`` (power-frequency).
 LOGSCALES = {"xy": "log-log", "y": "log-linear", "none": "linear-linear"}
@@ -409,7 +411,9 @@ def _save_figure(figure, path, dpi, outlines):
 
 def run_batch(arguments):
     """``--no-gui``: analyse micrographs (or the region --roi gives) and
-    print one block per image, after a line with the choices of the fit."""
+    print one block per image, after a line with the choices of the fit.
+    Failures are part of the blocks; if there were any, a line on standard
+    error names the images, so that they are seen with the output redirected."""
     import calibration
     import display
     import plotting
@@ -420,9 +424,10 @@ def run_batch(arguments):
     plotting.use_font(_font(arguments.font))
     colormap = _colormap(arguments.colormap)
     say(_fit_line(arguments))
-    failures = 0
+    failed = []                             # names of the images with a failure
     for path in arguments.images:
         say(u"")
+        name = os.path.basename(path)
         try:
             image = SEMImage.load(path)
             layout = _layout(image, arguments)
@@ -447,8 +452,8 @@ def run_batch(arguments):
                                       subtracted=not arguments.no_subtraction,
                                       model="paracrystal" if arguments.paracrystal else "gaussian")
         except (ImageLoadError, spectrum.AnalysisError, ValueError, OSError) as error:
-            say(u"%s: FAILED: %s" % (os.path.basename(path), _plain(error)))
-            failures += 1
+            say(u"%s: FAILED: %s" % (name, _plain(error)))
+            failed.append(name)
             continue
         missing = None
         if arguments.peak and result.primary is not None:
@@ -464,7 +469,7 @@ def run_batch(arguments):
         else:
             # A failure, as before; the files (spectrum and profile) still follow.
             say(u"%s: FAILED: %s" % (image.name, result.problem))
-            failures += 1
+            failed.append(name)
         removed = (u"; removed %s" % layout.describe(ascii=True)) if layout.has_panel else u""
         say(u"    Image: %d x %d px (%d x %d px retained)%s" % (
             image.width, image.height, kept.width, kept.height, removed))
@@ -541,10 +546,17 @@ def run_batch(arguments):
                                        arguments.dpi, arguments.svg_outlines)
             except (ValueError, OSError) as error:
                 say(u"    %s: FAILED: %s" % (what, _plain(error)))
-                failures += 1
+                if name not in failed[-1:]:
+                    failed.append(name)
                 continue
             say(u"    %s: %s%s" % (what, target, extra))
-    return 1 if failures else 0
+    if not failed:
+        return 0
+    names = u", ".join(failed[:FAILED_NAMES]) + (u", ..." if len(failed) > FAILED_NAMES else u"")
+    count = len(arguments.images)
+    say(u"%d of %d image%s failed (%s); see the messages in the standard output."
+        % (len(failed), count, u"" if count == 1 else u"s", names), sys.stderr)
+    return 1
 
 
 def _save_picture(picture, path):
